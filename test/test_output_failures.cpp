@@ -21,8 +21,8 @@ bool mentions_success_log(const std::string& stderr_text, const std::string& kin
 
 }  // namespace
 
-TEST(OutputFailures, TdgDotMissingParentDiagnosticsMode) {
-  const std::string path = missing_parent_path(".dot");
+TEST(OutputFailures, TdgMermaidMissingParentDiagnosticsMode) {
+  const std::string path = missing_parent_path(".mmd");
   const ptpn_test::CliResult result =
       ptpn_test::run_cli({"tdg", "-f", "test/fixtures/p-bench/initial.json", "--no-analysis",
                           "--export-tdg", path, "--diagnostics", "json"});
@@ -35,18 +35,18 @@ TEST(OutputFailures, TdgDotMissingParentDiagnosticsMode) {
   EXPECT_EQ(diagnostic->at("category"), "internal");
   EXPECT_EQ(diagnostic->at("subject"), "output:" + path);
   EXPECT_EQ(ptpn_test::find_diagnostic(envelope, "E-INT-001"), nullptr);
-  EXPECT_FALSE(mentions_success_log(result.stderr_text, "TDG DOT"));
+  EXPECT_FALSE(mentions_success_log(result.stderr_text, "TDG Mermaid"));
 }
 
-TEST(OutputFailures, TdgDotMissingParentLegacyMode) {
-  const std::string path = missing_parent_path(".dot");
+TEST(OutputFailures, TdgMermaidMissingParentLegacyMode) {
+  const std::string path = missing_parent_path(".mmd");
   const ptpn_test::CliResult result =
       ptpn_test::run_cli({"tdg", "-f", "test/fixtures/p-bench/initial.json", "--no-analysis",
                           "--export-tdg", path});
 
   EXPECT_EQ(result.exit_code, 1);
   EXPECT_EQ(result.stdout_text.find("\"protocol\""), std::string::npos);
-  EXPECT_FALSE(mentions_success_log(result.stderr_text, "TDG DOT"));
+  EXPECT_FALSE(mentions_success_log(result.stderr_text, "TDG Mermaid"));
 }
 
 TEST(OutputFailures, WcetMissingParentDiagnosticsMode) {
@@ -104,15 +104,15 @@ TEST(OutputFailures, PtpnDotMissingParentLegacyMode) {
 }
 
 TEST(OutputFailures, SuccessfulExportsKeepTheirContent) {
-  const std::string dot_path = ptpn_test::test_artifact_name("out_ok_", ".dot");
-  const ptpn_test::CliResult dot =
+  const std::string mmd_path = ptpn_test::test_artifact_name("out_ok_", ".mmd");
+  const ptpn_test::CliResult mmd =
       ptpn_test::run_cli({"tdg", "-f", "test/fixtures/p-bench/initial.json", "--no-analysis",
-                          "--export-tdg", dot_path});
-  ASSERT_EQ(dot.exit_code, 0) << dot.stderr_text;
-  const std::string dot_text = ptpn_test::read_file(dot_path);
-  EXPECT_EQ(dot_text.find("digraph G"), 0U);
-  EXPECT_NE(dot_text.find("A [label"), std::string::npos);
-  EXPECT_NE(dot_text.find("A -> B"), std::string::npos);
+                          "--export-tdg", mmd_path});
+  ASSERT_EQ(mmd.exit_code, 0) << mmd.stderr_text;
+  const std::string mmd_text = ptpn_test::read_file(mmd_path);
+  EXPECT_EQ(mmd_text.find("flowchart LR"), 0U);
+  EXPECT_NE(mmd_text.find("A["), std::string::npos);
+  EXPECT_NE(mmd_text.find("A -- \"0,0\" --> B"), std::string::npos);
 
   const std::string wcet_path = ptpn_test::test_artifact_name("out_ok_", ".json");
   const ptpn_test::CliResult wcet =
@@ -135,16 +135,16 @@ TEST(OutputFailures, DevFullReportsDelayedWriteFailures) {
     GTEST_SKIP() << "/dev/full is not available";
   }
 
-  const ptpn_test::CliResult dot =
+  const ptpn_test::CliResult mmd =
       ptpn_test::run_cli({"tdg", "-f", "test/fixtures/p-bench/initial.json", "--no-analysis",
                           "--export-tdg", "/dev/full", "--diagnostics", "json"});
-  ASSERT_EQ(dot.exit_code, 1) << dot.stderr_text;
-  const nlohmann::json dot_envelope = ptpn_test::parse_envelope(dot.stdout_text);
-  const nlohmann::json* dot_diagnostic =
-      ptpn_test::find_diagnostic(dot_envelope, "E-INT-002");
-  ASSERT_NE(dot_diagnostic, nullptr);
-  EXPECT_EQ(dot_diagnostic->at("subject"), "output:/dev/full");
-  EXPECT_FALSE(mentions_success_log(dot.stderr_text, "TDG DOT"));
+  ASSERT_EQ(mmd.exit_code, 1) << mmd.stderr_text;
+  const nlohmann::json mmd_envelope = ptpn_test::parse_envelope(mmd.stdout_text);
+  const nlohmann::json* mmd_diagnostic =
+      ptpn_test::find_diagnostic(mmd_envelope, "E-INT-002");
+  ASSERT_NE(mmd_diagnostic, nullptr);
+  EXPECT_EQ(mmd_diagnostic->at("subject"), "output:/dev/full");
+  EXPECT_FALSE(mentions_success_log(mmd.stderr_text, "TDG Mermaid"));
 
   const ptpn_test::CliResult wcet =
       ptpn_test::run_cli({"tdg", "-f", "test/fixtures/p-bench/initial.json", "--no-analysis",

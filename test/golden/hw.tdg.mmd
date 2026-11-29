@@ -1,0 +1,7 @@
+flowchart LR
+  subgraph core_0["Core 0"]
+    A["A [start]\nprio=97 period=20\nexec=[4, 6]"]
+    B["B [end]\nprio=98\nexec=[2, 3]"]
+    F["F [start] [end]\nprio=96\nexec=[2, 10]"]
+  end
+  A -- "1" --> B

@@ -128,7 +128,6 @@ class Parser {
   }
 
   ValidationResult validate() const;
-  std::string to_dot_string() const;
 
   // Structured diagnostics collected by the most recent parse/validate call.
   // The string-based ParseResult/ValidationResult APIs are unchanged; this

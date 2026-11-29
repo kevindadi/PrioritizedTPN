@@ -43,7 +43,8 @@ void add_export_target_options(CLI::App* cmd, app::ExportTargets& exports,
     cmd->add_option("--export-tdg", exports.tdg_json,
                     "Write the lowered TDG JSON (round-trippable through ptpn tdg) to PATH");
   } else {
-    cmd->add_option("--export-tdg", exports.tdg_dot, "Write TDG Graphviz DOT to PATH");
+    cmd->add_option("--export-tdg", exports.tdg_mermaid,
+                    "Write TDG Mermaid flowchart (.mmd) to PATH");
   }
   cmd->add_option("--export-wcet", exports.wcet_json, "Write per-task WCET summary JSON to PATH");
   cmd->add_option("--export-ptpn", exports.ptpn_dot, "Write PTPN structure Graphviz DOT to PATH");

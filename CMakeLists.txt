@@ -228,7 +228,7 @@ add_library(ptpn_export STATIC
     src/export/export_ptpn.cpp
     src/export/export_dot.cpp
     src/export/scg_dot.cpp
-    src/export/tdg_dot.cpp
+    src/export/tdg_mermaid.cpp
     src/export/tdg_json_writer.cpp
     src/export/wcet_json.cpp
 )

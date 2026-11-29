@@ -18,34 +18,6 @@ constexpr const char* kNodeTypeFork = "fork";
 constexpr const char* kNodeTypeJoin = "join";
 constexpr const char* kNodeTypeEmpty = "empty";
 
-// Joins values with a delimiter; returns fallback when the range is empty.
-template <typename Range, typename Formatter>
-std::string join(const Range& values, std::string_view delimiter, Formatter formatter,
-                 std::string_view fallback = "none") {
-  if (values.empty()) {
-    return std::string(fallback);
-  }
-
-  std::ostringstream oss;
-  bool first = true;
-  for (const auto& value : values) {
-    if (!first) {
-      oss << delimiter;
-    }
-    first = false;
-    oss << formatter(value);
-  }
-  return oss.str();
-}
-
-std::string format_time_ranges(const std::vector<std::pair<int, int>>& time_ranges) {
-  return join(time_ranges, ", ", format_time_range);
-}
-
-std::string format_locks(const std::vector<std::string>& locks) {
-  return join(locks, ", ", [](const std::string& lock) { return lock; });
-}
-
 StartBinding parse_start_binding(const json& binding_obj) {
   StartBinding binding;
   if (binding_obj.is_string()) {
@@ -93,21 +65,6 @@ bool has_outgoing_edge(const parse::JsonGraph& graph, const std::string& node_id
   return any_edge(graph, [&](const parse::JsonEdge& edge) {
     return edge.source == node_id && edge.target != node_id;
   });
-}
-
-std::string build_node_label(const parse::JsonNode& node) {
-  std::ostringstream oss;
-  oss << node.id << "\\n" << node.type;
-
-  if (node.type == kNodeTypeTask) {
-    oss << "\\nprio=" << node.priority << " core=" << node.core;
-    if (!node.time.empty()) {
-      oss << "\\ntime=" << format_time_ranges(node.time);
-    }
-    oss << "\\nlocks=" << format_locks(node.locks);
-  }
-
-  return oss.str();
 }
 
 // Converts nlohmann's 1-based byte index (see parse_error::byte) into a
@@ -566,41 +523,6 @@ ValidationResult Parser::validate() const {
   }
 
   return result;
-}
-
-std::string Parser::to_dot_string() const {
-  std::ostringstream oss;
-
-  oss << "digraph " << graph_.name << " {\n";
-  oss << "  rankdir=LR;\n";
-  oss << "  node [shape=box];\n\n";
-
-  for (const auto& node : graph_.nodes) {
-    oss << "  " << node.id << " [label=\"" << build_node_label(node) << "\"];\n";
-  }
-
-  oss << "\n";
-
-  for (const auto& edge : graph_.edges) {
-    oss << "  " << edge.source << " -> " << edge.target;
-    if (!edge.label.empty() || !edge.style.empty()) {
-      oss << " [";
-      if (!edge.label.empty()) {
-        oss << "xlabel=\"" << edge.label << "\"";
-      }
-      if (!edge.style.empty()) {
-        if (!edge.label.empty()) {
-          oss << ", ";
-        }
-        oss << "style=\"" << edge.style << "\"";
-      }
-      oss << "]";
-    }
-    oss << ";\n";
-  }
-
-  oss << "}\n";
-  return oss.str();
 }
 
 NodeType JsonNode::to_node_type() const {

@@ -11,8 +11,8 @@
 #include "app/input.h"
 #include "app/logging.h"
 #include "common/diagnostics.h"
-#include "export/tdg_dot.h"
 #include "export/tdg_json_writer.h"
+#include "export/tdg_mermaid.h"
 #include "export/wcet_json.h"
 #include "model/tdg.h"
 #include "parse/json.h"
@@ -57,17 +57,17 @@ int run_tdg_pipeline(const std::string& input_file, PipelineOptions opts, size_t
   spdlog::info("[TDG] Configuration: {} CPUs, {} cores per CPU, policy={}", parser.get_num_cpus(),
                parser.get_cores_per_cpu(), schedule_policy_to_string(tdg.policy));
 
-  if (!opts.exports.tdg_dot.empty()) {
-    if (!tdg::export_to_dot(tdg, opts.exports.tdg_dot)) {
-      spdlog::warn("[OUTPUT] Failed to export TDG DOT to: {}", opts.exports.tdg_dot);
+  if (!opts.exports.tdg_mermaid.empty()) {
+    if (!tdg::export_to_mermaid(tdg, opts.exports.tdg_mermaid)) {
+      spdlog::warn("[OUTPUT] Failed to export TDG Mermaid to: {}", opts.exports.tdg_mermaid);
       if (diagnostics != nullptr) {
-        diagnostics->add("E-INT-002", "failed to write TDG DOT: " + opts.exports.tdg_dot,
-                         "output:" + opts.exports.tdg_dot, std::nullopt,
+        diagnostics->add("E-INT-002", "failed to write TDG Mermaid: " + opts.exports.tdg_mermaid,
+                         "output:" + opts.exports.tdg_mermaid, std::nullopt,
                          "check that the output path is writable");
       }
       return 1;
     }
-    spdlog::info("[OUTPUT] TDG DOT exported to: {}", opts.exports.tdg_dot);
+    spdlog::info("[OUTPUT] TDG Mermaid exported to: {}", opts.exports.tdg_mermaid);
   }
 
   if (!opts.exports.wcet_json.empty() &&

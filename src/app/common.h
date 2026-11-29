@@ -28,7 +28,7 @@ struct DiagnosticsOptions {
 };
 
 struct ExportTargets {
-  std::string tdg_dot;
+  std::string tdg_mermaid;
   // Materialized TDG JSON for the RTSL path (`ptpn rtsl --export-tdg`).
   std::string tdg_json;
   std::string wcet_json;

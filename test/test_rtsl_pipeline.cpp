@@ -270,21 +270,21 @@ TEST(RtslPipelineCli, ExitCodeMatrixMatchesTheDiagnosticsCategories) {
   EXPECT_NE(legacy.stderr_text.find("E-VAL-206"), std::string::npos);
 }
 
-TEST(RtslPipelineCli, TdgExportRemainsDotOutsideTheRtslSubcommand) {
+TEST(RtslPipelineCli, TdgExportRemainsMermaidOutsideTheRtslSubcommand) {
   const std::string source_path = write_temp_file(".rtsl", kAppendix);
   const std::string tdg_path = test_artifact_name(".tdg.json");
-  const std::string dot_path = test_artifact_name(".tdg.dot");
+  const std::string mmd_path = test_artifact_name(".tdg.mmd");
 
   const CliResult rtsl =
       run_cli({"rtsl", "-f", source_path, "--no-analysis", "--export-tdg", tdg_path});
   ASSERT_EQ(rtsl.exit_code, 0) << rtsl.stderr_text;
   EXPECT_EQ(read_file(tdg_path).front(), '{');
 
-  const CliResult tdg = run_cli({"tdg", "-f", tdg_path, "--no-analysis", "--export-tdg", dot_path});
+  const CliResult tdg = run_cli({"tdg", "-f", tdg_path, "--no-analysis", "--export-tdg", mmd_path});
   ASSERT_EQ(tdg.exit_code, 0) << tdg.stderr_text;
-  const std::string dot = read_file(dot_path);
-  EXPECT_EQ(dot.find("digraph"), 0U);
-  EXPECT_NE(dot.find("__fork_sensor__fusion__log"), std::string::npos);
+  const std::string mmd = read_file(mmd_path);
+  EXPECT_EQ(mmd.find("flowchart LR"), 0U);
+  EXPECT_NE(mmd.find("__fork_sensor__fusion__log"), std::string::npos);
 }
 
 TEST(RtslPipelineCli, ExportedGoldenMatchesTheCommittedTdg) {

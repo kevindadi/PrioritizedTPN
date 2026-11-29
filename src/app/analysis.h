@@ -49,7 +49,7 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
 
 // True when at least one export path was requested.
 inline bool has_any_export(const ExportTargets& exports) {
-  return !exports.tdg_dot.empty() || !exports.tdg_json.empty() || !exports.wcet_json.empty() ||
+  return !exports.tdg_mermaid.empty() || !exports.tdg_json.empty() || !exports.wcet_json.empty() ||
          !exports.ptpn_dot.empty() || !exports.scg_dot.empty() || !exports.metrics_json.empty();
 }
 

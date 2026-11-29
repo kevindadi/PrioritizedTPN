@@ -16,7 +16,6 @@
 #include "dsl/validate.h"
 #include "model/tdg.h"
 #include "parse/json.h"
-#include "export/tdg_dot.h"
 #include "export/tdg_json_writer.h"
 #include "test_rtsl_helpers.h"
 
@@ -452,8 +451,6 @@ TEST(RtslLowering, GoldenJsonAndDotAreByteStable) {
   const std::string json = exporting::tdg_to_json(*lowered).dump(2) + "\n";
   EXPECT_EQ(json, read_text("test/golden/rtsl/appendix.tdg.json"))
       << "regenerate test/golden/rtsl/appendix.tdg.json if the change is intentional";
-  EXPECT_EQ(tdg::to_dot_string(*lowered), read_text("test/golden/rtsl/appendix.tdg.dot"))
-      << "regenerate test/golden/rtsl/appendix.tdg.dot if the change is intentional";
 }
 
 TEST(RtslLowering, AlternativeEdgesLowerToTokenConsumingWires) {

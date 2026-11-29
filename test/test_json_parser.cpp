@@ -126,26 +126,6 @@ TEST_F(JsonParserTest, NodeTypeConversion) {
   EXPECT_TRUE(std::holds_alternative<::TaskNode>(node_type));
 }
 
-TEST_F(JsonParserTest, DotExport) {
-  std::string json = R"({
-    "graph": {"name": "ExportTest"},
-    "configuration": {"num_cpus": 1, "cores_per_cpu": 1, "shared_locks": []},
-    "nodes": [
-      {"id": "TaskA", "type": "task", "priority": 97, "core": 0, "time": [[3, 8]], "locks": []}
-    ],
-    "edges": []
-  })";
-
-  Parser parser;
-  auto result = parser.parse_string(json);
-  ASSERT_TRUE(result.success);
-
-  std::string dot = parser.to_dot_string();
-
-  EXPECT_NE(dot.find("digraph ExportTest"), std::string::npos);
-  EXPECT_NE(dot.find("TaskA"), std::string::npos);
-}
-
 TEST_F(JsonParserTest, ParseFileNotFound) {
   Parser parser;
   auto result = parser.parse_file("/nonexistent/path/file.json");

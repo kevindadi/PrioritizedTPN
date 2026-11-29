@@ -16,7 +16,7 @@ void add_priority_wcrt_option(CLI::App* cmd, app::PipelineOptions& opts);
 void add_diagnostics_options(CLI::App* cmd, app::DiagnosticsOptions& diagnostics);
 
 // `--export-tdg`, `--export-wcet`, `--export-ptpn`, `--export-scg` and
-// `--export-metrics`. TDG/PTPN materialize a Graphviz DOT file for
+// `--export-metrics`. TDG/PTPN materialize a Mermaid flowchart file for
 // `--export-tdg`, while the RTSL path materializes the lowered TDG JSON.
 void add_export_target_options(CLI::App* cmd, app::ExportTargets& exports,
                                bool tdg_export_is_json = false);
