@@ -73,6 +73,8 @@ struct JsonGraph {
   int task_place_capacity = 1;
   std::vector<std::string> shared_locks;
   SchedulePolicy policy = SchedulePolicy::FIXED;  // Scheduling policy
+  bool has_policy = false;
+  std::string raw_policy;
   std::vector<StartBinding> start_tasks;
   std::vector<std::string> end_tasks;
   std::vector<PeriodicBinding> periodic_tasks;
@@ -127,7 +129,8 @@ class Parser {
     return graph_.edges;
   }
 
-  ValidationResult validate() const;
+  ValidationResult validate(bool allow_pending_time = false) const;
+  nlohmann::json collect_pending_measurements() const;
 
   // Structured diagnostics collected by the most recent parse/validate call.
   // The string-based ParseResult/ValidationResult APIs are unchanged; this

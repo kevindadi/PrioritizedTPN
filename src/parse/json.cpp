@@ -46,7 +46,8 @@ bool is_task_type(const std::string& type) {
 }
 
 bool is_valid_wcet_kind(const std::string& kind) {
-  return kind == "model" || kind == "certified" || kind == "measured" || kind == "estimated";
+  return kind == "model" || kind == "certified" || kind == "measured" || kind == "estimated" ||
+         kind == "pending";
 }
 
 // Returns true when any edge matches the given predicate.
@@ -200,7 +201,9 @@ void Parser::parse_configuration_object(const json& config) {
     graph_.shared_locks = config["shared_locks"].get<std::vector<std::string>>();
   }
   if (config.contains("policy")) {
-    graph_.policy = parse_schedule_policy(config["policy"].get<std::string>());
+    graph_.has_policy = true;
+    graph_.raw_policy = config["policy"].get<std::string>();
+    graph_.policy = parse_schedule_policy(graph_.raw_policy);
   }
   if (config.contains("start")) {
     for (const auto& start_obj : config["start"]) {
@@ -276,7 +279,7 @@ JsonNode Parser::parse_node_object(const json& node_obj) {
   return node;
 }
 
-ValidationResult Parser::validate() const {
+ValidationResult Parser::validate(bool allow_pending_time) const {
   ValidationResult result;
   diagnostics_.remove_category("validation");
 
@@ -312,6 +315,12 @@ ValidationResult Parser::validate() const {
               "cores_per_cpu must be >= 1, got " + std::to_string(graph_.cores_per_cpu),
               "config:cores_per_cpu",
               "set configuration.cores_per_cpu to a positive value (1 is the supported value)");
+  }
+  if (graph_.has_policy && graph_.policy == SchedulePolicy::UNKNOWN) {
+    add_error("E-VAL-034", "Unknown scheduling policy: '" + graph_.raw_policy + "'",
+              "config:policy",
+              "use fixed, fixed_prior_with_restart, fixed_prior_with_resume, fifo, rm, dm, edf, "
+              "llf, pip, pcp, or srp");
   }
   // Lowering creates exactly num_cpus real-core resource places. The
   // `cores_per_cpu` value is a per-core capacity parameter, not an additional
@@ -383,8 +392,8 @@ ValidationResult Parser::validate() const {
     if (node.type == kNodeTypeTask && !is_valid_wcet_kind(node.wcet_kind)) {
       add_error("E-VAL-012",
                 "Invalid wcet_kind for node " + node.id + ": '" + node.wcet_kind +
-                    "' (expected model, certified, measured, or estimated)",
-                "task:" + node.id, "use model, certified, measured, or estimated");
+                    "' (expected model, certified, measured, estimated, or pending)",
+                "task:" + node.id, "use model, certified, measured, estimated, or pending");
     }
 
     for (const auto& lock : node.locks) {
@@ -403,7 +412,17 @@ ValidationResult Parser::validate() const {
     if (node.type == kNodeTypeTask) {
       const int expected_count = calculate_time_interval_count(static_cast<int>(node.locks.size()));
       const int actual_count = static_cast<int>(node.time.size());
-      if (actual_count != expected_count) {
+      const bool is_pending_without_time = (node.wcet_kind == "pending" && node.time.empty());
+      if (is_pending_without_time) {
+        if (!allow_pending_time) {
+          add_error("E-VAL-015",
+                    "Node " + node.id +
+                        " has pending timing (wcet_kind='pending' with empty time; expected " +
+                        std::to_string(expected_count) + " interval(s))",
+                    "task:" + node.id,
+                    "fill time with 2*lock_count+1 [min, max] intervals and update wcet_kind");
+        }
+      } else if (actual_count != expected_count) {
         add_error("E-VAL-015",
                   "Node " + node.id + " has " + std::to_string(node.locks.size()) +
                       " lock(s) but " + std::to_string(actual_count) +
@@ -414,11 +433,11 @@ ValidationResult Parser::validate() const {
     }
 
     for (const auto& time_range : node.time) {
-      if (time_range.first > time_range.second) {
+      if (time_range.first < 0 || time_range.first > time_range.second) {
         add_error("E-VAL-016",
                   "Invalid time interval for node " + node.id + ": " +
                       format_time_range(time_range),
-                  "task:" + node.id, "ensure each interval is [min, max] with min <= max");
+                  "task:" + node.id, "ensure each interval is [min, max] with 0 <= min <= max");
       }
     }
 
@@ -523,6 +542,28 @@ ValidationResult Parser::validate() const {
   }
 
   return result;
+}
+
+nlohmann::json Parser::collect_pending_measurements() const {
+  nlohmann::json pending = nlohmann::json::array();
+  for (const auto& node : graph_.nodes) {
+    if (node.type != kNodeTypeTask || node.wcet_kind != "pending" || !node.time.empty()) {
+      continue;
+    }
+    nlohmann::json entry = {
+        {"task", node.id},
+        {"expected_segments", calculate_time_interval_count(static_cast<int>(node.locks.size()))},
+        {"locks", node.locks},
+    };
+    if (!node.wcet_method.empty()) {
+      entry["wcet_method"] = node.wcet_method;
+    }
+    if (!node.wcet_artifact.empty()) {
+      entry["wcet_artifact"] = node.wcet_artifact;
+    }
+    pending.push_back(std::move(entry));
+  }
+  return pending;
 }
 
 NodeType JsonNode::to_node_type() const {

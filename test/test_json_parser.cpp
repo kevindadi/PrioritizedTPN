@@ -221,7 +221,7 @@ TEST_F(JsonParserTest, InvalidAllowedCoresAreRejected) {
 }
 
 TEST_F(JsonParserTest, WcetKindAcceptsKnownValuesAndRejectsUnknown) {
-  for (const char* kind : {"model", "certified", "measured", "estimated"}) {
+  for (const char* kind : {"model", "certified", "measured", "estimated", "pending"}) {
     SCOPED_TRACE(kind);
     const auto validation =
         validate_single_task(std::string(R"({"id": "T", "type": "task", "wcet_kind": ")") + kind +
@@ -234,6 +234,76 @@ TEST_F(JsonParserTest, WcetKindAcceptsKnownValuesAndRejectsUnknown) {
       R"({"id": "T", "type": "task", "wcet_kind": "guessed", "time": [[1, 2]], "locks": []})");
   EXPECT_FALSE(unknown.success);
   EXPECT_TRUE(has_error_containing(unknown, "Invalid wcet_kind"));
+}
+
+TEST_F(JsonParserTest, PendingTimingIsAllowedInCheckAndRejectedInStrictValidation) {
+  const std::string json = R"({
+    "configuration": {
+      "num_cpus": 2,
+      "cores_per_cpu": 1,
+      "shared_locks": ["mutex1"],
+      "policy": "fixed"
+    },
+    "nodes": [
+      {
+        "id": "sensor",
+        "type": "task",
+        "core": 0,
+        "time": [[2, 3]],
+        "wcet_kind": "estimated"
+      },
+      {
+        "id": "fusion",
+        "type": "task",
+        "core": 1,
+        "locks": ["mutex1"],
+        "time": [],
+        "wcet_kind": "pending",
+        "wcet_method": "bench"
+      }
+    ],
+    "edges": [{"source": "sensor", "target": "fusion"}]
+  })";
+
+  Parser parser;
+  ASSERT_TRUE(parser.parse_string(json).success);
+
+  const ValidationResult check_validation = parser.validate(/*allow_pending_time=*/true);
+  EXPECT_TRUE(check_validation.success)
+      << (check_validation.errors.empty() ? std::string() : check_validation.errors.front());
+
+  const nlohmann::json pending = parser.collect_pending_measurements();
+  ASSERT_EQ(pending.size(), 1u);
+  EXPECT_EQ(pending[0].at("task"), "fusion");
+  EXPECT_EQ(pending[0].at("expected_segments"), 3);
+  EXPECT_EQ(pending[0].at("locks"), nlohmann::json::array({"mutex1"}));
+  EXPECT_EQ(pending[0].at("wcet_method"), "bench");
+
+  const ValidationResult strict_validation = parser.validate(/*allow_pending_time=*/false);
+  EXPECT_FALSE(strict_validation.success);
+  EXPECT_TRUE(has_error_containing(strict_validation, "pending timing"));
+  EXPECT_FALSE(parser.diagnostics().entries().empty());
+  EXPECT_EQ(parser.diagnostics().entries().front().code, "E-VAL-015");
+}
+
+TEST_F(JsonParserTest, NegativeTimeBoundAndUnknownPolicyAreRejected) {
+  const auto negative_time = validate_single_task(
+      R"({"id": "T", "type": "task", "time": [[-1, 2]], "locks": []})");
+  EXPECT_FALSE(negative_time.success);
+  EXPECT_TRUE(has_error_containing(negative_time, "Invalid time interval"));
+
+  const std::string bad_policy_json = R"({
+    "configuration": {"num_cpus": 1, "cores_per_cpu": 1, "policy": "bogus"},
+    "nodes": [{"id": "A", "type": "task", "time": [[1, 2]]}],
+    "edges": []
+  })";
+  Parser parser;
+  ASSERT_TRUE(parser.parse_string(bad_policy_json).success);
+  const ValidationResult policy_validation = parser.validate();
+  EXPECT_FALSE(policy_validation.success);
+  EXPECT_TRUE(has_error_containing(policy_validation, "Unknown scheduling policy"));
+  ASSERT_FALSE(parser.diagnostics().entries().empty());
+  EXPECT_EQ(parser.diagnostics().entries().front().code, "E-VAL-034");
 }
 
 TEST_F(JsonParserTest, DeadlineParsesAndRejectsNegativeValues) {
