@@ -21,7 +21,6 @@
 #include "app/logging.h"
 #include "common/diagnostics.h"
 #include "common/unsupported_class.h"
-#include "dsl/source_map.h"
 #include "export/export_dot.h"
 #include "export/export_ptpn.h"
 #include "export/scg_dot.h"
@@ -236,8 +235,7 @@ bool should_run_analysis(const PipelineOptions& opts) {
 int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label,
                          const PipelineOptions& opts,
                          std::chrono::high_resolution_clock::time_point pipeline_start,
-                         size_t initial_memory, ptpn::Diagnostics* diagnostics,
-                         const dsl::SourceMap* source_map) try {
+                         size_t initial_memory, ptpn::Diagnostics* diagnostics) try {
   if (opts.certify_periodic && (opts.skip_analysis || opts.reduction_mode != "none" ||
                                opts.canonicalization_mode != "equality" || opts.extrapolation ||
                                opts.time_horizon.has_value() || !opts.priority_wcrt_task.empty() ||
@@ -605,24 +603,18 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
   if (diagnostics != nullptr) {
     const std::string subject =
         error.subject().value_or("policy:" + schedule_policy_to_string(ptpn.schedule_policy()));
-    std::optional<::ptpn::SourceLocation> location;
-    if (source_map != nullptr) {
-      location = source_map_location(*source_map, subject);
-    }
-    diagnostics->add("E-UNS-001", error.what(), subject, std::move(location),
+    diagnostics->add("E-UNS-001", error.what(), subject, std::nullopt,
                      "simplify the model or choose a supported policy/option");
   }
   return 1;
 }
 
 // Shared post-load TDG pipeline: PTPN lowering, state-class analysis, metrics
-// and the total timing line. `tdg` and `rtsl` both go through this function so
-// analysis and export semantics cannot diverge (C1).
+// and the total timing line.
 int run_tdg_analysis(const tdg::TDG& tdg, const PipelineOptions& opts,
                      const std::string& input_label,
                      std::chrono::high_resolution_clock::time_point pipeline_start,
-                     size_t initial_memory, ptpn::Diagnostics* diagnostics,
-                     const dsl::SourceMap* source_map) {
+                     size_t initial_memory, ptpn::Diagnostics* diagnostics) {
   std::optional<tdg::TDG> projection;
   if (!opts.priority_wcrt_task.empty() || !opts.response_dominance_task.empty()) {
     try {
@@ -664,14 +656,13 @@ int run_tdg_analysis(const tdg::TDG& tdg, const PipelineOptions& opts,
 
   petri::PTPN ptpn;
   const auto lowering_start = detail::PipelineClock::now();
-  if (build_ptpn_from_tdg(projection ? *projection : tdg, ptpn, diagnostics, source_map) != 0) {
+  if (build_ptpn_from_tdg(projection ? *projection : tdg, ptpn, diagnostics) != 0) {
     return 1;
   }
   ptpn.set_tie_mode(parse_tie_mode(opts.tie_mode));
   detail::log_step_timing("TDG2PN lowering", detail::elapsed_ms(lowering_start));
 
-  return run_ptpn_postprocess(ptpn, input_label, opts, pipeline_start, initial_memory, diagnostics,
-                              source_map);
+  return run_ptpn_postprocess(ptpn, input_label, opts, pipeline_start, initial_memory, diagnostics);
 }
 
 

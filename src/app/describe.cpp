@@ -2,23 +2,22 @@
 
 #include <algorithm>
 #include <iostream>
-#include <map>
-#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "app/common.h"
 #include "app/input.h"
-#include "dsl/ast.h"
-#include "dsl/lower.h"
-#include "dsl/validate.h"
 #include "lower/tdg2pn/policy_priorities.h"
 #include "model/tdg.h"
 #include "model/types.h"
+#include "parse/json.h"
 
 namespace app {
 
@@ -34,7 +33,7 @@ const char* task_kind_name(TaskType type) {
       return "interrupt";
     case TaskType::NORMAL:
     default:
-      return "normal";
+      return "normal (one-shot)";
   }
 }
 
@@ -49,7 +48,8 @@ std::string join(const std::vector<std::string>& values, const std::string& sepa
   return out;
 }
 
-std::string describe_segments(const TaskNode& task) {  // The lowering rule is 2*lock_count+1 intervals: pre-critical, then for each
+std::string describe_segments(const TaskNode& task) {
+  // The lowering rule is 2*lock_count+1 intervals: pre-critical, then for each
   // lock a critical section followed by the next pre/post segment.
   std::ostringstream out;
   const size_t locks = task.lock.size();
@@ -71,69 +71,45 @@ std::string describe_segments(const TaskNode& task) {  // The lowering rule is 2
   return out.str();
 }
 
-bool is_implicit_node(const std::string& name) {
-  return name.rfind("__", 0) == 0;
+bool is_sync_node(const tdg::TDG& tdg, const std::string& name) {
+  const auto it = tdg.nodes_type.find(name);
+  if (it == tdg.nodes_type.end()) {
+    return false;
+  }
+  return is_fork_or_join(it->second);
 }
 
-// Inputs and outputs of an implicit fork/join node.
-struct ImplicitNodeLinks {
+bool is_fork_node(const tdg::TDG& tdg, const std::string& name) {
+  const auto it = tdg.nodes_type.find(name);
+  return it != tdg.nodes_type.end() && std::holds_alternative<ForkTask>(it->second);
+}
+
+struct SyncNodeLinks {
   std::vector<std::string> inputs;
   std::vector<std::string> outputs;
 };
 
-ImplicitNodeLinks implicit_node_links(const tdg::TDG& tdg, const std::string& node) {
-  ImplicitNodeLinks links;
+SyncNodeLinks sync_node_links(const tdg::TDG& tdg, const std::string& node) {
+  SyncNodeLinks links;
   for (const TdgEdge& edge : tdg.tdg_edges) {
-    if (edge.target == node && !is_implicit_node(edge.source)) {
+    if (edge.target == node && !is_sync_node(tdg, edge.source)) {
       links.inputs.push_back(edge.source);
     }
-    if (edge.source == node && !is_implicit_node(edge.target)) {
+    if (edge.source == node && !is_sync_node(tdg, edge.target)) {
       links.outputs.push_back(edge.target);
     }
   }
   return links;
 }
 
-// True when the TDG carries a periodic release binding for `name`. The TDG's
-// TaskNode type does not record periodicity.
 bool periodic_of_task(const tdg::TDG& tdg, const std::string& name) {
   return std::any_of(tdg.periodic_tasks.begin(), tdg.periodic_tasks.end(),
                      [&](const PeriodicBinding& binding) { return binding.task == name; });
 }
 
-// Reads the edge statements from the RTSL AST so the description can state the
-// token-consuming (alternative / OR) semantics of separate statements, which
-// the lowered TDG no longer shows.
-struct EdgeStatement {
-  std::vector<std::string> sources;
-  std::vector<std::string> targets;
-  bool fork = false;
-  bool join = false;
-  bool alternative = false;
-};
-
-std::vector<EdgeStatement> edge_statements(const dsl::ast::Program& program) {
-  std::vector<EdgeStatement> statements;
-  for (const dsl::ast::EdgeDecl& edge : program.edges) {
-    EdgeStatement statement;
-    statement.sources = edge.source_names();
-    statement.targets = edge.target_names();
-    statement.alternative = edge.alternative;
-    statement.fork = !edge.alternative && statement.sources.size() == 1 &&
-                     statement.targets.size() >= 2;
-    statement.join = !edge.alternative && statement.targets.size() == 1 &&
-                     statement.sources.size() >= 2;
-    if (!statement.sources.empty() && !statement.targets.empty()) {
-      statements.push_back(std::move(statement));
-    }
-  }
-  return statements;
-}
-
 }  // namespace
 
-std::string build_model_description(const tdg::TDG& tdg, const dsl::ast::Program* program,
-                                    const ptpn::Diagnostics& validation,
+std::string build_model_description(const tdg::TDG& tdg, const ptpn::Diagnostics& validation,
                                     const DescribeOptions& options) {
   std::ostringstream out;
   const std::string policy =
@@ -157,41 +133,18 @@ std::string build_model_description(const tdg::TDG& tdg, const dsl::ast::Program
     if (task == nullptr) {
       continue;
     }
-    // The TDG only distinguishes interrupt from everything else; the periodic
-    // binding and the RTSL declaration carry the rest of the kind.
-    std::string kind;
-    if (periodic_of_task(tdg, task->name)) {
-      kind = "periodic";
-    } else if (program != nullptr) {
-      for (const dsl::ast::TaskDecl& declaration : program->tasks) {
-        if (declaration.id != task->name) {
-          continue;
-        }
-        switch (declaration.effective_kind()) {
-          case dsl::ast::TaskKind::Aperiodic:
-            kind = "aperiodic (one-shot; same semantics as normal)";
-            break;
-          case dsl::ast::TaskKind::Interrupt:
-            kind = "interrupt (lowered as a one-shot task; no interrupt semantics)";
-            break;
-          case dsl::ast::TaskKind::Periodic:
-            kind = "periodic";
-            break;
-          case dsl::ast::TaskKind::Sporadic:
-            kind = "sporadic (rejected)";
-            break;
-          case dsl::ast::TaskKind::Normal:
-          default:
-            kind = "normal (one-shot)";
-            break;
-        }
-        break;
-      }
-    }
-    if (kind.empty()) {
-      kind = task_kind_name(task->task_type);
-    }
+    const std::string kind = periodic_of_task(tdg, task->name) ? "periodic"
+                                                               : task_kind_name(task->task_type);
     out << "  " << task->name << ": " << kind << ", core " << task->core;
+    if (const auto allowed_it = tdg.task_allowed_cores.find(task->name);
+        allowed_it != tdg.task_allowed_cores.end() && allowed_it->second.size() > 1) {
+      std::vector<std::string> allowed;
+      allowed.reserve(allowed_it->second.size());
+      for (int core_id : allowed_it->second) {
+        allowed.push_back(std::to_string(core_id));
+      }
+      out << " (allowed {" << join(allowed, ", ") << "})";
+    }
     const auto computed_it = computed.find(task->name);
     if (computed_it != computed.end()) {
       out << ", priority " << task->priority << " (the " << policy << " policy computes "
@@ -234,15 +187,13 @@ std::string build_model_description(const tdg::TDG& tdg, const dsl::ast::Program
                         " engine ticks (first release at " + std::to_string(periodic->period) +
                         (is_started(task->name) ? "; the start binding adds t=0)" : ")"));
     }
-    // Direct task-to-task dependencies; implicit fork/join hops are described
-    // in the dependencies section.
     for (const TdgEdge& edge : tdg.tdg_edges) {
       if (edge.target != task->name || edge.source == task->name) {
         continue;
       }
-      if (is_implicit_node(edge.source)) {
-        const ImplicitNodeLinks links = implicit_node_links(tdg, edge.source);
-        const bool fork = edge.source.rfind("__fork", 0) == 0;
+      if (is_sync_node(tdg, edge.source)) {
+        const SyncNodeLinks links = sync_node_links(tdg, edge.source);
+        const bool fork = is_fork_node(tdg, edge.source);
         sources.push_back(std::string(fork ? "when " : "when all of ") + join(links.inputs, ", ") +
                           (fork ? " completes (through the fork " : " complete (through the join ") +
                           edge.source + ")");
@@ -259,29 +210,25 @@ std::string build_model_description(const tdg::TDG& tdg, const dsl::ast::Program
 
   out << "\ndependencies\n";
   std::vector<std::string> plain;
-  std::set<std::string> reported_implicit;
+  std::set<std::string> reported_sync;
+  std::unordered_map<std::string, std::vector<std::string>> plain_targets_by_source;
+  std::unordered_map<std::string, std::vector<std::string>> plain_sources_by_target;
+  std::vector<std::string> source_order;
+  std::vector<std::string> target_order;
+
   for (const TdgEdge& edge : tdg.tdg_edges) {
-    if (is_implicit_node(edge.source) || is_implicit_node(edge.target)) {
-      // One line per implicit fork/join node, deduplicated.
-      const std::string node = is_implicit_node(edge.source) ? edge.source : edge.target;
-      if (!reported_implicit.insert(node).second) {
+    if (is_sync_node(tdg, edge.source) || is_sync_node(tdg, edge.target)) {
+      const std::string node = is_sync_node(tdg, edge.source) ? edge.source : edge.target;
+      if (!reported_sync.insert(node).second) {
         continue;
       }
-      std::vector<std::string> inputs;
-      std::vector<std::string> outputs;
-      for (const TdgEdge& other : tdg.tdg_edges) {
-        if (other.target == node && !is_implicit_node(other.source)) {
-          inputs.push_back(other.source);
-        }
-        if (other.source == node && !is_implicit_node(other.target)) {
-          outputs.push_back(other.target);
-        }
-      }      if (node.rfind("__fork", 0) == 0) {
-        out << "  {" << join(inputs, ", ") << "} -> {" << join(outputs, ", ")
+      const SyncNodeLinks links = sync_node_links(tdg, node);
+      if (is_fork_node(tdg, node)) {
+        out << "  {" << join(links.inputs, ", ") << "} -> {" << join(links.outputs, ", ")
             << "}: AND fork (" << node << "): every target is released when the source "
                "completes\n";
       } else {
-        out << "  {" << join(inputs, ", ") << "} -> {" << join(outputs, ", ")
+        out << "  {" << join(links.inputs, ", ") << "} -> {" << join(links.outputs, ", ")
             << "}: AND join (" << node << "): the target waits for every source\n";
       }
       continue;
@@ -293,29 +240,32 @@ std::string build_model_description(const tdg::TDG& tdg, const dsl::ast::Program
     }
     plain.push_back("  " + edge.source + " -> " + edge.target +
                     (edge.label.empty() ? std::string() : " (label " + edge.label + ")"));
+    if (plain_targets_by_source.find(edge.source) == plain_targets_by_source.end()) {
+      source_order.push_back(edge.source);
+    }
+    plain_targets_by_source[edge.source].push_back(edge.target);
+    if (plain_sources_by_target.find(edge.target) == plain_sources_by_target.end()) {
+      target_order.push_back(edge.target);
+    }
+    plain_sources_by_target[edge.target].push_back(edge.source);
   }
   for (const std::string& line : plain) {
     out << line << "\n";
   }
-  if (program != nullptr) {
-    // The token-consuming alternative form (`a -> b | c` / `a | b -> c`) is
-    // spelled out: only one of the targets is released per completion, and the
-    // target is released by whichever source completes first. The plain edges
-    // themselves are already listed above from the lowered TDG.
-    for (const EdgeStatement& statement : edge_statements(*program)) {
-      if (!statement.alternative) {
-        continue;
-      }
-      out << "  choice: " << join(statement.sources, " | ") << " -> "
-          << join(statement.targets, " | ")
-          << ": the token-consuming alternative, not an AND fork/join: "
-          << (statement.sources.size() > 1 && statement.targets.size() > 1
-                  ? "each source's exit token is consumed by whichever target bridge fires "
-                    "first, and each target is released by whichever source completes first"
-                  : statement.targets.size() > 1
-                        ? "only one target is released per completion"
-                        : "the target is released by whichever source completes first")
-          << "\n";
+  for (const std::string& source : source_order) {
+    const auto& targets = plain_targets_by_source.at(source);
+    if (targets.size() >= 2) {
+      out << "  choice: " << source << " -> " << join(targets, " | ")
+          << ": token-consuming alternative, not an AND fork: only one target is released per "
+             "completion\n";
+    }
+  }
+  for (const std::string& target : target_order) {
+    const auto& sources = plain_sources_by_target.at(target);
+    if (sources.size() >= 2) {
+      out << "  choice: " << join(sources, " | ") << " -> " << target
+          << ": token-consuming alternative, not an AND join: the target is released by whichever "
+             "source completes first\n";
     }
   }
 
@@ -348,45 +298,43 @@ std::string build_model_description(const tdg::TDG& tdg, const dsl::ast::Program
     }
   }
 
-  if (program != nullptr) {
-    const std::size_t edges = program->edges.size();
-    out << "\nsummary: " << tdg.all_task.size() << " task(s), " << edges << " edge statement(s), "
-        << tdg.lock_set.size() << " lock(s)\n";
-  }
+  out << "\nsummary: " << tdg.all_task.size() << " task(s), " << tdg.tdg_edges.size()
+      << " edge(s), " << tdg.lock_set.size() << " lock(s)\n";
   return out.str();
 }
 
-int run_rtsl_describe(const DescribeOptions& options, ptpn::Diagnostics* diagnostics) {
+int run_tdg_describe(const DescribeOptions& options, ptpn::Diagnostics* diagnostics) {
   ptpn::Diagnostics local;
   ptpn::Diagnostics& collector = diagnostics != nullptr ? *diagnostics : local;
 
-  std::optional<std::string> source = read_rtsl_source(options.input_file);
-  if (!source.has_value()) {
-    if (diagnostics != nullptr) {
-      add_rtsl_open_error(options.input_file, *diagnostics);
-      return diagnostics->exit_code();
+  parse::Parser parser;
+  const auto parse_result = parser.parse_file(options.input_file);
+  if (!parse_result.success) {
+    collector.append(parser.diagnostics());
+    if (diagnostics == nullptr) {
+      std::cerr << "ERROR: Failed to parse JSON file: " << parse_result.error_message << '\n';
+      return 1;
     }
-    std::cerr << "ERROR: failed to open RTSL file: " << options.input_file << '\n';
-    return 1;
+    return collector.exit_code();
   }
 
-  RtslDocument document = parse_and_validate_rtsl(
-      std::move(source.value()), options.input_file, dsl::ValidationOptions::Mode::Check, collector);
-  if (!document.valid) {
+  const auto validation = parser.validate(/*allow_pending_time=*/true);
+  collector.append(parser.diagnostics());
+  if (!validation.success) {
     if (diagnostics == nullptr) {
       print_legacy_diagnostics(collector);
+      return 1;
     }
-    return diagnostics == nullptr ? 1 : collector.exit_code();
+    return collector.exit_code();
   }
 
-  // A pending `measured by llm` task cannot be lowered; report the pending list
-  // instead of a description so the caller fills the timing first.
-  const nlohmann::json pending = dsl::collect_pending_measurements(document.program,
-                                                                   document.source_map);
+  // A pending task (`wcet_kind: "pending"` with empty `time`) cannot be
+  // lowered; report the pending list instead of guessing semantics.
+  const nlohmann::json pending = parser.collect_pending_measurements();
   if (!pending.empty()) {
     std::ostringstream out;
     out << "model: " << options.input_file << "\n";
-    out << "pending measurements: fill each task's `time` attribute before describing the "
+    out << "pending measurements: fill each task's `time` array before describing the "
            "semantics\n";
     for (const nlohmann::json& entry : pending) {
       out << "  " << entry.at("task").get<std::string>() << ": needs "
@@ -403,15 +351,8 @@ int run_rtsl_describe(const DescribeOptions& options, ptpn::Diagnostics* diagnos
     return 0;
   }
 
-  std::optional<tdg::TDG> lowered = dsl::lower(document.program, document.source_map, collector,
-                                               dsl::ValidationOptions::Mode::Check);
-  if (!lowered.has_value()) {
-    if (diagnostics == nullptr) {
-      print_legacy_diagnostics(collector);
-    }
-    return diagnostics == nullptr ? 1 : collector.exit_code();
-  }
-  tdg::TDG tdg = std::move(lowered.value());
+  tdg::TDG tdg(parser.get_num_cpus(), parser.get_cores_per_cpu());
+  parse::load_tdg(parser, tdg, /*log_nodes=*/false);
   if (!options.policy_override.empty()) {
     const SchedulePolicy policy = parse_schedule_policy(options.policy_override);
     if (policy != SchedulePolicy::UNKNOWN) {
@@ -419,8 +360,7 @@ int run_rtsl_describe(const DescribeOptions& options, ptpn::Diagnostics* diagnos
     }
   }
 
-  const std::string text =
-      build_model_description(tdg, &document.program, collector, options);
+  const std::string text = build_model_description(tdg, collector, options);
   if (diagnostics != nullptr) {
     collector.set_result(nlohmann::json{{"description", text}});
     if (collector.exit_code() != 0) {

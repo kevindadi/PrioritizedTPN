@@ -1,6 +1,5 @@
 #include "app/allocation_cmd.h"
 
-#include <filesystem>
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <optional>
@@ -18,8 +17,6 @@
 #include "parse/json.h"
 
 namespace app {
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -51,27 +48,10 @@ const char* allocation_objective_name(allocation::Objective objective) {
 
 int run_allocation(const AllocationCommandOptions& opts, ptpn::Diagnostics* diagnostics) {
   tdg::TDG tdg(1, 1);
-  const bool is_rtsl = fs::path(opts.input_file).extension() == ".rtsl";
-  if (is_rtsl) {
-    spdlog::info("[ALLOC] Loading RTSL source: {}", opts.input_file);
-    ptpn::Diagnostics local;
-    ptpn::Diagnostics& collector = diagnostics != nullptr ? *diagnostics : local;
-    std::optional<RtslLoadResult> loaded =
-        load_tdg_from_rtsl(opts.input_file, dsl::ValidationOptions::Mode::Allocate, collector);
-    if (!loaded.has_value()) {
-      if (diagnostics == nullptr) {
-        print_legacy_diagnostics(collector);
-        return 1;
-      }
-      return collector.exit_code() != 0 ? collector.exit_code() : 1;
-    }
-    tdg = std::move(loaded->tdg);
-  } else {
-    spdlog::info("[ALLOC] Loading TDG JSON: {}", opts.input_file);
-    parse::Parser parser;
-    if (load_tdg_from_json(opts.input_file, tdg, parser, diagnostics) != 0) {
-      return 1;
-    }
+  spdlog::info("[ALLOC] Loading TDG JSON: {}", opts.input_file);
+  parse::Parser parser;
+  if (load_tdg_from_json(opts.input_file, tdg, parser, diagnostics) != 0) {
+    return 1;
   }
   apply_policy_override(tdg, opts.policy_override);
 

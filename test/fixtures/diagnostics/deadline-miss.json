@@ -1,0 +1,38 @@
+{
+  "graph": {
+    "name": "deadline_miss"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": ["a", "b"],
+    "periodic": [
+      { "task": "a", "period": 10 },
+      { "task": "b", "period": 2 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "a",
+      "type": "task",
+      "core": 0,
+      "priority": 101,
+      "deadline": 4,
+      "time": [[3, 5]],
+      "wcet_kind": "estimated"
+    },
+    {
+      "id": "b",
+      "type": "task",
+      "core": 0,
+      "priority": 100,
+      "deadline": 2,
+      "time": [[1, 1]],
+      "wcet_kind": "estimated"
+    }
+  ],
+  "edges": []
+}

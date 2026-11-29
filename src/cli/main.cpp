@@ -29,22 +29,20 @@ int run_cli(int argc, char* argv[], ptpn::Diagnostics& diagnostics, bool& diagno
   app.require_subcommand(1);
   app.footer(
       "Usage:\n"
-      "  ptpn tdg -f <input.json> [--export-scg graph.dot] ...\n"
-      "  ptpn rtsl -f <model.rtsl> [--export-tdg lowered.json] ...\n"
+      "  ptpn tdg -f <input.json> [--export-tdg graph.mmd] [--export-scg scg.dot] ...\n"
       "  ptpn ptpn -f <model.ptpn> [--export-ptpn net.dot] ...\n"
-      "  ptpn allocate -f <input.json|model.rtsl> -o <report.json> [--objective ...]\n"
-      "  ptpn check -f <model.rtsl> [--diagnostics json]\n"
+      "  ptpn allocate -f <input.json> -o <report.json> [--objective ...]\n"
+      "  ptpn check -f <input.json> [--diagnostics json]\n"
+      "  ptpn describe -f <input.json> [--policy ...] [--tie ...]\n"
       "\n"
       "File exports are opt-in. Run 'ptpn <subcommand> -h' for details.");
 
   std::vector<std::unique_ptr<cli::Command>> commands;
   commands.push_back(cli::make_tdg_command());
-  commands.push_back(cli::make_rtsl_command());
   commands.push_back(cli::make_ptpn_command());
   commands.push_back(cli::make_allocate_command());
   commands.push_back(cli::make_check_command());
   commands.push_back(cli::make_describe_command());
-  commands.push_back(cli::make_fill_command());
   commands.push_back(cli::make_explain_command());
   commands.push_back(cli::make_mcp_command());
   for (const auto& command : commands) {

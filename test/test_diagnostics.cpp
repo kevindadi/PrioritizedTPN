@@ -176,7 +176,7 @@ const char* const kEdfWithLocks = R"({
 TEST(DiagnosticsTest, EnvelopeShape) {
   ptpn::Diagnostics diagnostics;
   ptpn::SourceLocation location;
-  location.file = "demo.rtsl";
+  location.file = "demo.json";
   location.line = 7;
   location.column = 3;
   location.span = 9;
@@ -201,7 +201,7 @@ TEST(DiagnosticsTest, EnvelopeShape) {
   EXPECT_EQ("deadline 120 exceeds period 100", entry.at("message"));
   EXPECT_EQ("set deadline <= period, or drop it to inherit the period", entry.at("fix"));
   ASSERT_TRUE(entry.contains("location"));
-  EXPECT_EQ("demo.rtsl", entry.at("location").at("file"));
+  EXPECT_EQ("demo.json", entry.at("location").at("file"));
   EXPECT_EQ(7, entry.at("location").at("line"));
   EXPECT_EQ(3, entry.at("location").at("column"));
   EXPECT_EQ(9, entry.at("location").at("span"));
@@ -384,17 +384,21 @@ TEST(DiagnosticsCliTest, TruncationWithoutCounterexampleIsPerformance) {
 }
 
 TEST(DiagnosticsCliTest, UnreleasedTaskIsHinted) {
-  const std::string path = write_temp_file(".rtsl", R"(system s {
-  cpus 1
-  cores_per_cpu 1
-  time_unit ms
-  policy fixed
-  task a: periodic { period 10ms deadline 10ms core 0 time [1, 1] estimated }
-  task orphan: aperiodic { core 0 time [1, 1] estimated }
-  start a
-}
-)");
-  const CliResult result = run_cli({"rtsl", "-f", path, "--diagnostics", "json"});
+  const std::string path = write_temp_file(".json", R"({
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["a"],
+    "periodic": [{"task": "a", "period": 10}]
+  },
+  "nodes": [
+    {"id": "a", "type": "task", "core": 0, "deadline": 10, "time": [[1, 1]]},
+    {"id": "orphan", "type": "task", "core": 0, "time": [[1, 1]]}
+  ],
+  "edges": []
+})");
+  const CliResult result = run_cli({"tdg", "-f", path, "--diagnostics", "json"});
   EXPECT_EQ(0, result.exit_code);
 
   const nlohmann::json envelope = parse_envelope(result.stdout_text);
@@ -447,7 +451,7 @@ TEST(DiagnosticsCliTest, CounterexampleDominatesTruncation) {
   // A proven deadline miss (R-ANA-002) inside the explored prefix still wins
   // over the truncation warning (E-PERF-001): exit 6, not 5. A max-states cut
   // no longer manufactures deadlock counterexamples from dropped successors.
-  const CliResult result = run_cli({"rtsl", "-f", "test/fixtures/diagnostics/deadline-miss.rtsl",
+  const CliResult result = run_cli({"tdg", "-f", "test/fixtures/diagnostics/deadline-miss.json",
                                     "--diagnostics", "json", "-m", "10"});
   EXPECT_EQ(6, result.exit_code);
 

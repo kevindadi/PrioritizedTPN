@@ -90,12 +90,9 @@ bool ends_with(const std::string& value, const std::string& suffix) {
          value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-// The analysis command for an input path: `.rtsl` lowers in process, `.json`
-// is a TDG, `.ptpn` is a Petri net source.
+// The analysis command for an input path: `.ptpn` is a Petri net source,
+// everything else is parsed as TDG JSON.
 std::string analysis_command_for(const std::string& file) {
-  if (ends_with(file, ".rtsl")) {
-    return "rtsl";
-  }
   if (ends_with(file, ".ptpn")) {
     return "ptpn";
   }
@@ -127,18 +124,6 @@ void add_flag(const json& arguments, const char* name, const char* flag,
   if (it != arguments.end() && it->is_boolean() && it->get<bool>()) {
     args.push_back(flag);
   }
-}
-
-// Writes the inline `values` object to a temporary file for `--values`.
-std::string write_values_file(const json& values, std::string& error) {
-  const std::string path = temporary_directory() + "/ptpn-mcp-values-" +
-                           std::to_string(std::rand()) + ".json";
-  std::ofstream stream(path, std::ios::trunc);
-  if (!stream || !(stream << values.dump(2))) {
-    error = "cannot write the temporary values file " + path;
-    return {};
-  }
-  return path;
 }
 
 struct ToolResult {
@@ -198,7 +183,7 @@ json object_schema(json properties, std::vector<std::string> required) {
 
 json tool_definitions() {
   const json file_property = {{"type", "string"},
-                              {"description", "Path to the model (.rtsl, .json TDG or .ptpn)"}};
+                              {"description", "Path to the model (.json TDG or .ptpn)"}};
   const json analysis_properties = {
       {"file", file_property},
       {"max_states", {{"type", "integer"}, {"description", "State-class bound (default 20000)"}}},
@@ -210,23 +195,21 @@ json tool_definitions() {
       {"tie", {{"type", "string"}, {"enum", {"fifo", "arbitrary"}}}},
       {"policy", {{"type", "string"}, {"description", "Override the scheduling policy"}}},
       {"command", {{"type", "string"},
-                   {"enum", {"rtsl", "tdg", "ptpn"}},
+                   {"enum", {"tdg", "ptpn"}},
                    {"description", "Override the input front-end (default: by extension)"}}}};
 
-  const json fill_properties = {
+  const json describe_properties = {
       {"file", file_property},
-      {"values", {{"type", "object"}, {"description", "task -> [[min, max], ...]"}}},
-      {"task", {{"type", "string"}}},
-      {"intervals", {{"type", "string"}, {"description", "e.g. \"[1,2],[3,4],[1,2]\""}}},
-      {"in_place", {{"type", "boolean"}}},
-      {"overwrite", {{"type", "boolean"}}}};
+      {"policy", {{"type", "string"}, {"description", "Override the scheduling policy"}}},
+      {"tie", {{"type", "string"}, {"enum", {"fifo", "arbitrary"}}}}};
 
   json tools = json::array();
-  tools.push_back({{"name", "ptpn_check"},
-                   {"description",
-                    "Lex, parse and validate an RTSL model. Returns the diagnostics envelope; "
-                    "pending `measured by llm` tasks appear in result.pending_measurements."},
-                   {"inputSchema", object_schema({{"file", file_property}}, {"file"})}});
+  tools.push_back(
+      {{"name", "ptpn_check"},
+       {"description",
+        "Parse and validate a TDG JSON model. Returns the diagnostics envelope; pending tasks "
+        "(wcet_kind='pending' with empty time) appear in result.pending_measurements."},
+       {"inputSchema", object_schema({{"file", file_property}}, {"file"})}});
   tools.push_back({{"name", "ptpn_analyze"},
                    {"description",
                     "Analyze a model and return the diagnostics envelope with WCRT, verdicts and "
@@ -238,18 +221,11 @@ json tool_definitions() {
                     "Restate the model's effective semantics (policy, computed priorities, core "
                     "mapping, lock nesting, release phases, AND fork/join versus alternative/OR "
                     "edges) as result.description."},
-                   {"inputSchema", object_schema({{"file", file_property}}, {"file"})}});
-  tools.push_back(
-      {{"name", "ptpn_fill"},
-       {"description",
-        "Write measured intervals into pending `measured by llm` declarations. Provide either "
-        "`values` (task -> [[min, max], ...]) or `task` with `intervals`. Values are engine ticks "
-        "(milliseconds). The patched source is returned as result.source unless in_place is true."},
-       {"inputSchema", object_schema(fill_properties, {"file"})}});
+                   {"inputSchema", object_schema(describe_properties, {"file"})}});
   tools.push_back(
       {{"name", "ptpn_allocate"},
        {"description",
-        "Search core assignments (expanding `core any` / core sets) and return the allocation "
+        "Search core assignments (expanding allowed_cores domains) and return the allocation "
         "report as result.allocation: the best assignment, the Pareto front and the search "
         "status. Exit 0 means the search completed."},
        {"inputSchema",
@@ -263,8 +239,7 @@ json tool_definitions() {
   tools.push_back(
       {{"name", "ptpn_explain"},
        {"description",
-        "Explain one diagnostic code (or list the whole catalog when `code` is omitted). The "
-        "catalog is generated from docs/diagnostics.md."},
+        "Explain one diagnostic code (or list the whole catalog when `code` is omitted)."},
        {"inputSchema", object_schema({{"code", {{"type", "string"}}}}, {})}});
   return tools;
 }
@@ -297,7 +272,10 @@ ToolResult call_tool(const std::string& name, const json& arguments, const CliRu
     if (!file_argument(file)) {
       return missing_argument("file");
     }
-    return run_envelope(runner, {"describe", "-f", file}, {});
+    std::vector<std::string> args{"describe", "-f", file};
+    add_number(arguments, "policy", "--policy", args);
+    add_number(arguments, "tie", "--tie", args);
+    return run_envelope(runner, args, {});
   }
   if (name == "ptpn_analyze") {
     std::string file;
@@ -319,42 +297,6 @@ ToolResult call_tool(const std::string& name, const json& arguments, const CliRu
     add_number(arguments, "tie", "--tie", args);
     add_flag(arguments, "no_exact_wcrt", "--no-exact-wcrt", args);
     return run_envelope(runner, args, {});
-  }
-  if (name == "ptpn_fill") {
-    std::string file;
-    if (!file_argument(file)) {
-      return missing_argument("file");
-    }
-    std::vector<std::string> args{"fill", "-f", file};
-    std::string values_file;
-    const auto values_it = arguments.find("values");
-    const auto task_it = arguments.find("task");
-    if (values_it != arguments.end() && values_it->is_object()) {
-      std::string error;
-      values_file = write_values_file(*values_it, error);
-      if (values_file.empty()) {
-        ToolResult result;
-        result.ok = false;
-        result.text = error;
-        return result;
-      }
-      args.push_back("--values");
-      args.push_back(values_file);
-    } else if (task_it != arguments.end() && task_it->is_string()) {
-      const auto intervals_it = arguments.find("intervals");
-      if (intervals_it == arguments.end() || !intervals_it->is_string()) {
-        return missing_argument("intervals");
-      }
-      args.push_back("--task");
-      args.push_back(task_it->get<std::string>());
-      args.push_back("--intervals");
-      args.push_back(intervals_it->get<std::string>());
-    } else {
-      return missing_argument("values or task");
-    }
-    add_flag(arguments, "in_place", "--in-place", args);
-    add_flag(arguments, "overwrite", "--overwrite", args);
-    return run_envelope(runner, args, values_file);
   }
   if (name == "ptpn_allocate") {
     std::string file;

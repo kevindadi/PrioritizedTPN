@@ -14,18 +14,17 @@ class CheckCommand final : public Command {
  public:
   CLI::App* add_to(CLI::App& root) override {
     app_ = root.add_subcommand("check",
-                               "Lex, parse, and validate an RTSL model (no lowering "
-                               "or analysis)");
-    app_->add_option("-f,--file", options_.input_file, "Input RTSL file")->required(true);
+                               "Parse and validate a TDG JSON model (no lowering or analysis)");
+    app_->add_option("-f,--file", options_.input_file, "Input TDG JSON file")->required(true);
     add_diagnostics_options(app_, options_.diagnostics);
     app_->footer(
         "Examples:\n"
-        "  ptpn check -f model.rtsl\n"
-        "  ptpn check -f model.rtsl --diagnostics json\n"
-        "  ptpn check -f model.rtsl --diagnostics-file diagnostics.json\n"
+        "  ptpn check -f model.json\n"
+        "  ptpn check -f model.json --diagnostics json\n"
+        "  ptpn check -f model.json --diagnostics-file diagnostics.json\n"
         "\n"
-        "Successful checks report `pending_measurements` for `measured by llm`\n"
-        "tasks whose intervals have not been filled in yet.");
+        "Successful checks report `pending_measurements` for tasks declared with\n"
+        "`\"wcet_kind\": \"pending\"` and `\"time\": []`.");
     return app_;
   }
 
@@ -49,8 +48,12 @@ class CheckCommand final : public Command {
     return false;
   }
 
+  [[nodiscard]] bool logs_to_stderr() const override {
+    return true;
+  }
+
   int run(ptpn::Diagnostics* diagnostics, std::size_t /*initial_memory*/) override {
-    return app::run_rtsl_check(options_, diagnostics);
+    return app::run_tdg_check(options_, diagnostics);
   }
 
  private:

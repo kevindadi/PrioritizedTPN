@@ -16,10 +16,7 @@ using namespace ptpn_test;
 
 }  // namespace
 
-// The catalog doc now lives in the RT-PN workbench (docs/ptpn/diagnostics.md),
-// so this repository only checks the generated catalog itself. Refresh it with
-// `tools/gen_diagnostic_codes.py --doc PATH`; the doc-vs-catalog drift check
-// belongs to the workbench tooling.
+// Checks that the embedded diagnostic catalog is complete and served by `explain`.
 TEST(ExplainTest, CatalogEntriesAreComplete) {
   std::set<std::string> catalog;
   for (const ptpn::DiagnosticCodeInfo& info : ptpn::diagnostic_code_catalog()) {
@@ -32,9 +29,9 @@ TEST(ExplainTest, CatalogEntriesAreComplete) {
 }
 
 TEST(ExplainTest, CommandPrintsDetailsAndListsTheCatalog) {
-  const CliResult detail = run_cli({"explain", "E-VAL-226"});
+  const CliResult detail = run_cli({"explain", "E-VAL-015"});
   ASSERT_EQ(0, detail.exit_code) << detail.stderr_text;
-  EXPECT_NE(std::string::npos, detail.stdout_text.find("E-VAL-226"));
+  EXPECT_NE(std::string::npos, detail.stdout_text.find("E-VAL-015"));
   EXPECT_NE(std::string::npos, detail.stdout_text.find("[validation/error]"));
   EXPECT_NE(std::string::npos, detail.stdout_text.find("fix:"));
 

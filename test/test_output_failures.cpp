@@ -157,17 +157,6 @@ TEST(OutputFailures, DevFullReportsDelayedWriteFailures) {
   EXPECT_EQ(wcet_diagnostic->at("subject"), "output:/dev/full");
   EXPECT_FALSE(mentions_success_log(wcet.stderr_text, "WCET JSON"));
 
-  const ptpn_test::CliResult tdg_json = ptpn_test::run_cli(
-      {"rtsl", "-f", "test/fixtures/introduction/locked.rtsl", "--export-tdg", "/dev/full",
-       "--no-analysis", "--diagnostics", "json"});
-  ASSERT_EQ(tdg_json.exit_code, 1) << tdg_json.stderr_text;
-  const nlohmann::json tdg_json_envelope = ptpn_test::parse_envelope(tdg_json.stdout_text);
-  const nlohmann::json* tdg_json_diagnostic =
-      ptpn_test::find_diagnostic(tdg_json_envelope, "E-INT-002");
-  ASSERT_NE(tdg_json_diagnostic, nullptr);
-  EXPECT_EQ(tdg_json_diagnostic->at("subject"), "output:/dev/full");
-  EXPECT_FALSE(mentions_success_log(tdg_json.stderr_text, "TDG JSON"));
-
   const ptpn_test::CliResult metrics =
       ptpn_test::run_cli({"tdg", "-f", "test/fixtures/p-bench/initial.json", "--max-states", "1000",
                           "--export-metrics", "/dev/full", "--diagnostics", "json"});
@@ -212,7 +201,7 @@ TEST(OutputFailures, DiagnosticsFileDevFullIsReportedInStdoutEnvelope) {
   }
 
   const ptpn_test::CliResult result =
-      ptpn_test::run_cli({"check", "-f", "test/fixtures/introduction/locked.rtsl", "--diagnostics",
+      ptpn_test::run_cli({"check", "-f", "test/fixtures/introduction/demo.json", "--diagnostics",
                           "json", "--diagnostics-file", "/dev/full"});
 
   ASSERT_EQ(result.exit_code, 1) << result.stderr_text;

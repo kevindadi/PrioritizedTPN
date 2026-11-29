@@ -21,7 +21,7 @@ class McpCommand final : public Command {
         "Reads newline-delimited JSON-RPC 2.0 messages on stdin and writes one\n"
         "response per request to stdout. Implements initialize, ping,\n"
         "tools/list and tools/call for ptpn_check, ptpn_analyze, ptpn_describe,\n"
-        "ptpn_fill and ptpn_explain; each tool shells out to this same binary\n"
+        "ptpn_allocate and ptpn_explain; each tool shells out to this same binary\n"
         "with --diagnostics json and returns that envelope as the tool result.\n"
         "\n"
         "Example (an MCP client configuration):\n"

@@ -13,7 +13,6 @@
 
 #include "common/diagnostics.h"
 #include "common/unsupported_class.h"
-#include "dsl/source_map.h"
 #include "lower/tdg2pn/tdg2pn.h"
 #include "model/petri.h"
 #include "model/tdg.h"
@@ -162,36 +161,8 @@ tdg::TDG project_priority_wcrt(const tdg::TDG& tdg, const std::string& target) {
   return projected;
 }
 
-// Resolves a lowering-subject key to the RTSL SourceMap entry that anchors it.
-// Implicit nodes are bound under `fork:<name>` / `join:<name>` and the policy
-// under `policy`, while lowering reports `node:<name>` / `policy:<name>`.
-std::optional<ptpn::SourceLocation> source_map_location(const dsl::SourceMap& source_map,
-                                                        const std::string& subject) {
-  if (const auto location = source_map.location_for(subject); location.has_value()) {
-    return location;
-  }
-
-  constexpr std::string_view kNodePrefix = "node:";
-  if (subject.compare(0, kNodePrefix.size(), kNodePrefix) == 0) {
-    const std::string name = subject.substr(kNodePrefix.size());
-    if (auto location = source_map.location_for("fork:" + name); location.has_value()) {
-      return location;
-    }
-    if (auto location = source_map.location_for("join:" + name); location.has_value()) {
-      return location;
-    }
-    return std::nullopt;
-  }
-
-  constexpr std::string_view kPolicyPrefix = "policy:";
-  if (subject.compare(0, kPolicyPrefix.size(), kPolicyPrefix) == 0) {
-    return source_map.location_for("policy");
-  }
-  return std::nullopt;
-}
-
 int build_ptpn_from_tdg(const tdg::TDG& tdg, petri::PTPN& ptpn,
-                        ptpn::Diagnostics* diagnostics, const dsl::SourceMap* source_map) {
+                        ptpn::Diagnostics* diagnostics) {
   spdlog::info("\n[PTPN] Converting TDG to PTPN...");
   try {
     converter::TDG2PN::transform(tdg, ptpn);
@@ -202,11 +173,7 @@ int build_ptpn_from_tdg(const tdg::TDG& tdg, petri::PTPN& ptpn,
       const std::optional<std::string> subject =
           error.subject().has_value() ? error.subject()
                                       : unsupported_subject(error.what(), tdg.policy);
-      std::optional<ptpn::SourceLocation> location;
-      if (source_map != nullptr && subject.has_value()) {
-        location = source_map_location(*source_map, *subject);
-      }
-      diagnostics->add("E-UNS-001", error.what(), subject, std::move(location),
+      diagnostics->add("E-UNS-001", error.what(), subject, std::nullopt,
                        "simplify the model or choose a supported scheduling policy");
     }
     return 1;

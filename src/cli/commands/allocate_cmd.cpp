@@ -24,8 +24,7 @@ class AllocateCommand final : public Command {
   CLI::App* add_to(CLI::App& root) override {
     app_ = root.add_subcommand(
         "allocate", "Search deterministic core allocations with the exact PTPN analysis");
-    app_->add_option("-f,--file", options_.input_file,
-                     "Input TDG JSON or RTSL file (-f model.rtsl expands core any)")
+    app_->add_option("-f,--file", options_.input_file, "Input TDG JSON file")
         ->required(true);
     app_->add_option("-o,--output", options_.output_file, "Output allocation report JSON")
         ->required(true);

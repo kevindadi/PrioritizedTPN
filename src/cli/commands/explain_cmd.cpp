@@ -43,7 +43,7 @@ std::string detail(const ptpn::DiagnosticCodeInfo& info) {
   out << "  trigger: " << info.trigger << "\n";
   out << "  subject: " << info.subject << "\n";
   out << "  fix:     " << info.fix << "\n";
-  out << "  docs:    RT-PN docs/ptpn/diagnostics.md (" << info.group << ")\n";
+  out << "  group:   " << info.group << "\n";
   return out.str();
 }
 
@@ -53,18 +53,16 @@ class ExplainCommand final : public Command {
     app_ = root.add_subcommand(
         "explain", "Explain diagnostic codes (no code: list the whole catalog)");
     app_->add_option("codes", codes_,
-                     "One or more diagnostic codes, e.g. E-VAL-226 or R-ANA-002");
+                     "One or more diagnostic codes, e.g. E-VAL-015 or R-ANA-002");
     add_diagnostics_options(app_, diagnostics_);
     app_->footer(
-        "The catalog is generated from RT-PN docs/ptpn/diagnostics.md, so `explain` and the\n"
-        "documentation cannot drift apart. Exit codes: 0 when every code is known,\n"
-        "2 with E-SYN-003 for an unknown code.\n"
+        "Exit codes: 0 when every code is known, 2 with E-SYN-003 for an unknown code.\n"
         "\n"
         "Examples:\n"
         "  ptpn explain\n"
-        "  ptpn explain E-VAL-226\n"
+        "  ptpn explain E-VAL-015\n"
         "  ptpn explain R-ANA-002 E-PERF-003\n"
-        "  ptpn explain E-VAL-226 --diagnostics json");
+        "  ptpn explain E-VAL-015 --diagnostics json");
     return app_;
   }
 
@@ -115,7 +113,7 @@ class ExplainCommand final : public Command {
         diagnostics->set_result(nlohmann::json{{"codes", std::move(codes)}});
         return diagnostics->exit_code();
       }
-      std::cout << "diagnostic codes (RT-PN docs/ptpn/diagnostics.md); 'ptpn explain CODE' for details\n"
+      std::cout << "diagnostic codes; 'ptpn explain CODE' for details\n"
                 << text;
       return 0;
     }

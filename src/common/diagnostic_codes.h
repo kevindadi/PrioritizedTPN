@@ -6,19 +6,16 @@
 
 namespace ptpn {
 
-// One row of the diagnostic catalog documented in docs/diagnostics.md
-// (section 5). The table is generated from the documentation by
-// tools/gen_diagnostic_codes.py; test/test_explain.cpp fails when the two drift
-// apart, so `ptpn explain` and the docs always agree.
+// One row of the diagnostic catalog served by `ptpn explain`.
 struct DiagnosticCodeInfo {
-  std::string code;      // e.g. "E-VAL-226"
+  std::string code;      // e.g. "E-VAL-015"
   std::string category;  // syntax, validation, unsupported, analysis, performance, internal
   std::string severity;  // error, warning, hint
   std::string stage;     // which stage or command emits it
   std::string trigger;   // when it is emitted
   std::string subject;   // subject / location form
   std::string fix;       // suggested fix
-  std::string group;     // documentation section it belongs to
+  std::string group;     // catalog section it belongs to
 };
 
 // Every documented code, in documentation order.

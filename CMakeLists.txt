@@ -90,13 +90,10 @@ project(PTPN LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# The generated diagnostic catalog is embedded as C++ string literals and
-# contains UTF-8 glyphs (→, ≥, —). Without /utf-8, MSVC decodes the sources
-# using the ANSI code page, so the catalog ends up with bytes that are not
-# valid UTF-8 and nlohmann/json's dump() throws when the `explain` envelope is
-# serialized. The catalog doc lives in the RT-PN workbench
-# (docs/ptpn/diagnostics.md); regenerate with
-# `tools/gen_diagnostic_codes.py --doc PATH` or PTPN_DIAGNOSTICS_MD.
+# The diagnostic catalog is embedded as C++ string literals and contains UTF-8
+# glyphs (→, ≥, —). Without /utf-8, MSVC decodes the sources using the ANSI
+# code page, so the catalog ends up with bytes that are not valid UTF-8 and
+# nlohmann/json's dump() throws when the `explain` envelope is serialized.
 if(MSVC)
     add_compile_options(/utf-8)
 endif()
@@ -179,20 +176,6 @@ target_link_libraries(ptpn_diagnostics
     nlohmann_json::nlohmann_json
 )
 
-# RTSL front-end: lexer, panic-mode parser, semantic validation, and lowering
-# to the in-memory TDG. Lowering does not touch the analysis core.
-add_library(ptpn_dsl STATIC
-    src/dsl/lexer.cpp
-    src/dsl/parser.cpp
-    src/dsl/validate.cpp
-    src/dsl/lower.cpp
-)
-target_link_libraries(ptpn_dsl
-    PUBLIC
-    ptpn_diagnostics
-    ptpn_types
-)
-
 add_library(ptpn_json STATIC
     src/parse/json.cpp
 )
@@ -229,7 +212,6 @@ add_library(ptpn_export STATIC
     src/export/export_dot.cpp
     src/export/scg_dot.cpp
     src/export/tdg_mermaid.cpp
-    src/export/tdg_json_writer.cpp
     src/export/wcet_json.cpp
 )
 target_link_libraries(ptpn_export
@@ -363,7 +345,6 @@ target_include_directories(ptpn_app_support PUBLIC src)
 target_link_libraries(ptpn_app_support
     PUBLIC
     ptpn_diagnostics
-    ptpn_dsl
     ptpn_tdg
     ptpn_types
     PRIVATE
@@ -376,7 +357,6 @@ target_link_libraries(ptpn_app_support
 # analysis and allocation.
 add_library(ptpn_app_describe STATIC
     src/app/describe.cpp
-    src/app/fill.cpp
 )
 target_include_directories(ptpn_app_describe PUBLIC src)
 target_link_libraries(ptpn_app_describe
@@ -384,6 +364,7 @@ target_link_libraries(ptpn_app_describe
     ptpn_app_support
     ptpn_lowering
     PRIVATE
+    ptpn_json
     spdlog::spdlog
 )
 
@@ -394,11 +375,12 @@ target_link_libraries(ptpn_app_check
     PUBLIC
     ptpn_app_support
     PRIVATE
+    ptpn_json
     nlohmann_json::nlohmann_json
 )
 
 # Lowering adaptation, analysis orchestration/result diagnostics and the
-# TDG/RTSL/PTPN pipeline entry points.
+# TDG/PTPN pipeline entry points.
 add_library(ptpn_app_pipelines STATIC
     src/app/analysis.cpp
     src/app/lowering.cpp
@@ -408,7 +390,6 @@ target_link_libraries(ptpn_app_pipelines
     PUBLIC
     ptpn_app_support
     PRIVATE
-    ptpn_dsl
     ptpn_export
     ptpn_json
     ptpn_lowering
@@ -527,7 +508,6 @@ target_link_libraries(PTPN_core
     INTERFACE
     ptpn_types
     ptpn_diagnostics
-    ptpn_dsl
     ptpn_json
     ptpn_tdg
     ptpn_petri
@@ -565,11 +545,9 @@ target_link_libraries(ptpn_mcp
 add_library(ptpn_cli STATIC
     src/cli/option_groups.cpp
     src/cli/commands/tdg_cmd.cpp
-    src/cli/commands/rtsl_cmd.cpp
     src/cli/commands/ptpn_cmd.cpp
     src/cli/commands/check_cmd.cpp
     src/cli/commands/describe_cmd.cpp
-    src/cli/commands/fill_cmd.cpp
     src/cli/commands/explain_cmd.cpp
     src/cli/commands/mcp_cmd.cpp
     src/cli/commands/allocate_cmd.cpp

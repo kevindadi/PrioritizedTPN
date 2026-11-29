@@ -77,14 +77,14 @@ TEST(McpTest, ToolsListDescribesEveryTool) {
   FakeCli cli;
   const json listed = response_of(mcp::handle_message(request("tools/list").dump(), cli.runner()));
   const json& tools = listed.at("result").at("tools");
-  ASSERT_EQ(6u, tools.size());
+  ASSERT_EQ(5u, tools.size());
   std::vector<std::string> names;
   for (const json& tool : tools) {
     names.push_back(tool.at("name").get<std::string>());
     EXPECT_FALSE(tool.at("description").get<std::string>().empty());
     EXPECT_EQ("object", tool.at("inputSchema").at("type").get<std::string>());
   }
-  EXPECT_EQ((std::vector<std::string>{"ptpn_check", "ptpn_analyze", "ptpn_describe", "ptpn_fill",
+  EXPECT_EQ((std::vector<std::string>{"ptpn_check", "ptpn_analyze", "ptpn_describe",
                                       "ptpn_allocate", "ptpn_explain"}),
             names);
 }
@@ -93,11 +93,11 @@ TEST(McpTest, CheckAndExplainMapToTheCliEnvelope) {
   FakeCli cli;
   const json check = response_of(mcp::handle_message(
       request("tools/call",
-              {{"name", "ptpn_check"}, {"arguments", {{"file", "model.rtsl"}}}})
+              {{"name", "ptpn_check"}, {"arguments", {{"file", "model.json"}}}})
           .dump(),
       cli.runner()));
   ASSERT_EQ(1u, cli.calls.size());
-  EXPECT_EQ((std::vector<std::string>{"check", "-f", "model.rtsl", "--diagnostics", "json"}),
+  EXPECT_EQ((std::vector<std::string>{"check", "-f", "model.json", "--diagnostics", "json"}),
             cli.calls.front());
   EXPECT_FALSE(check.at("result").at("isError").get<bool>());
   EXPECT_EQ("text", check.at("result").at("content").at(0).at("type").get<std::string>());
@@ -105,10 +105,10 @@ TEST(McpTest, CheckAndExplainMapToTheCliEnvelope) {
 
   const json explain = response_of(mcp::handle_message(
       request("tools/call",
-              {{"name", "ptpn_explain"}, {"arguments", {{"code", "E-VAL-226"}}}})
+              {{"name", "ptpn_explain"}, {"arguments", {{"code", "E-VAL-015"}}}})
           .dump(),
       cli.runner()));
-  EXPECT_EQ((std::vector<std::string>{"explain", "E-VAL-226", "--diagnostics", "json"}),
+  EXPECT_EQ((std::vector<std::string>{"explain", "E-VAL-015", "--diagnostics", "json"}),
             cli.calls.back());
   EXPECT_TRUE(explain.at("result").contains("structuredContent"));
 }
@@ -136,38 +136,33 @@ TEST(McpTest, AnalyzeMapsBudgetsAndDetectsTheFrontEnd) {
   EXPECT_NE(std::find(args.begin(), args.end(), "--no-exact-wcrt"), args.end());
   EXPECT_NE(std::find(args.begin(), args.end(), "--tie"), args.end());
 
-  // A .rtsl input selects the RTSL front-end.
+  // A .ptpn input selects the PTPN front-end.
   response_of(mcp::handle_message(
-      request("tools/call", {{"name", "ptpn_analyze"}, {"arguments", {{"file", "m.rtsl"}}}}).dump(),
+      request("tools/call", {{"name", "ptpn_analyze"}, {"arguments", {{"file", "m.ptpn"}}}}).dump(),
       cli.runner()));
-  EXPECT_EQ("rtsl", cli.calls.back().front());
+  EXPECT_EQ("ptpn", cli.calls.back().front());
 }
 
-TEST(McpTest, FillUsesTheInlineFormAndReportsToolErrors) {
+TEST(McpTest, DescribeForwardsOptionalPolicyAndUnknownToolReportsError) {
   FakeCli cli;
   response_of(mcp::handle_message(
       request("tools/call",
-              {{"name", "ptpn_fill"},
-               {"arguments", {{"file", "model.rtsl"},
-                              {"task", "fusion"},
-                              {"intervals", "[1,2],[3,4],[1,2]"},
-                              {"overwrite", true}}}})
+              {{"name", "ptpn_describe"},
+               {"arguments", {{"file", "model.json"}, {"policy", "rm"}, {"tie", "arbitrary"}}}})
           .dump(),
       cli.runner()));
   ASSERT_EQ(1u, cli.calls.size());
-  EXPECT_EQ((std::vector<std::string>{"fill", "-f", "model.rtsl", "--task", "fusion",
-                                      "--intervals", "[1,2],[3,4],[1,2]", "--overwrite",
-                                      "--diagnostics", "json"}),
+  EXPECT_EQ((std::vector<std::string>{"describe", "-f", "model.json", "--policy", "rm", "--tie",
+                                      "arbitrary", "--diagnostics", "json"}),
             cli.calls.front());
 
   // Missing required arguments are tool-level errors, not protocol errors.
   const json missing = response_of(mcp::handle_message(
-      request("tools/call", {{"name", "ptpn_fill"}, {"arguments", {{"file", "model.rtsl"}}}}).dump(),
+      request("tools/call", {{"name", "ptpn_describe"}, {"arguments", json::object()}}).dump(),
       cli.runner()));
   EXPECT_TRUE(missing.at("result").at("isError").get<bool>());
   EXPECT_NE(std::string::npos,
-            missing.at("result").at("content").at(0).at("text").get<std::string>().find(
-                "values or task"));
+            missing.at("result").at("content").at(0).at("text").get<std::string>().find("file"));
 
   const json unknown = response_of(mcp::handle_message(
       request("tools/call", {{"name", "nope"}, {"arguments", json::object()}}).dump(),
@@ -180,7 +175,7 @@ TEST(McpTest, AllocateWritesATemporaryReportAndKeepsTheEnvelope) {
   response_of(mcp::handle_message(
       request("tools/call",
               {{"name", "ptpn_allocate"},
-               {"arguments", {{"file", "m.rtsl"}, {"objective", "max-utilization"},
+               {"arguments", {{"file", "model.json"}, {"objective", "max-utilization"},
                               {"max_candidates", 50}}}})
           .dump(),
       cli.runner()));
@@ -197,13 +192,13 @@ TEST(McpTest, InternalExitCodeIsAToolErrorButAnalysisResultsAreNot) {
   FakeCli cli;
   cli.exit_code = 6;  // counterexample: a result, not a tool failure
   const json miss = response_of(mcp::handle_message(
-      request("tools/call", {{"name", "ptpn_analyze"}, {"arguments", {{"file", "m.rtsl"}}}}).dump(),
+      request("tools/call", {{"name", "ptpn_analyze"}, {"arguments", {{"file", "m.json"}}}}).dump(),
       cli.runner()));
   EXPECT_FALSE(miss.at("result").at("isError").get<bool>());
 
   cli.exit_code = 1;  // internal failure
   const json internal = response_of(mcp::handle_message(
-      request("tools/call", {{"name", "ptpn_analyze"}, {"arguments", {{"file", "m.rtsl"}}}}).dump(),
+      request("tools/call", {{"name", "ptpn_analyze"}, {"arguments", {{"file", "m.json"}}}}).dump(),
       cli.runner()));
   EXPECT_TRUE(internal.at("result").at("isError").get<bool>());
 }

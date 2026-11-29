@@ -5,10 +5,6 @@
 
 #include "common/diagnostics.h"
 
-namespace dsl::ast {
-struct Program;
-}
-
 namespace tdg {
 class TDG;
 }
@@ -27,18 +23,15 @@ struct DescribeOptions {
 // Restates the model's actual semantics: cores and policy, per-task kind /
 // core / priority / period / relative deadline / execution segments with lock
 // nesting, release bindings, dependency edges (AND fork/join versus the
-// token-consuming alternative/OR semantics of separate statements), lock
-// usage, and the validation hints that flag the common traps. `program` is the
-// RTSL AST when available (it carries the edge-statement structure and the
-// pending-measurement state); `validation` supplies the notes section.
-std::string build_model_description(const tdg::TDG& tdg, const dsl::ast::Program* program,
-                                    const ptpn::Diagnostics& validation,
-                                    const DescribeOptions& options);
+// token-consuming alternative/OR semantics of direct multi-edge wiring), lock
+// usage, and validation notes.
+std::string build_model_description(const tdg::TDG& tdg, const ptpn::Diagnostics& validation,
+                                    const DescribeOptions& options = {});
 
-// `ptpn describe -f model.rtsl`: parse, validate, lower, and print the
+// `ptpn describe -f model.json`: parse, validate, and print the semantic
 // description. Returns the exit code to use when the diagnostics transport is
 // not engaged.
-int run_rtsl_describe(const DescribeOptions& options, ptpn::Diagnostics* diagnostics);
+int run_tdg_describe(const DescribeOptions& options, ptpn::Diagnostics* diagnostics);
 
 }  // namespace app
 

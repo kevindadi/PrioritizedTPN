@@ -1,49 +1,50 @@
 #include "app/check_cmd.h"
 
+#include <algorithm>
 #include <iostream>
-#include <optional>
 #include <string>
-#include <utility>
 
 #include <nlohmann/json.hpp>
 
-#include "app/input.h"
 #include "common/diagnostics.h"
-#include "dsl/validate.h"
+#include "parse/json.h"
 
 namespace app {
 
-int run_rtsl_check(const CheckCommandOptions& opts, ptpn::Diagnostics* diagnostics) {
+int run_tdg_check(const CheckCommandOptions& opts, ptpn::Diagnostics* diagnostics) {
   ptpn::Diagnostics local;
   ptpn::Diagnostics& collector = diagnostics != nullptr ? *diagnostics : local;
 
-  std::optional<std::string> source = read_rtsl_source(opts.input_file);
-  if (!source.has_value()) {
-    if (diagnostics != nullptr) {
-      add_rtsl_open_error(opts.input_file, *diagnostics);
-      return diagnostics->exit_code();
+  parse::Parser parser;
+  const auto parse_result = parser.parse_file(opts.input_file);
+  if (!parse_result.success) {
+    collector.append(parser.diagnostics());
+    if (diagnostics == nullptr) {
+      std::cerr << "ERROR: Failed to parse JSON file: " << parse_result.error_message << '\n';
+      return 1;
     }
-    // Legacy check has always printed this without a diagnostic code.
-    std::cerr << "ERROR: failed to open RTSL file: " << opts.input_file << '\n';
-    return 1;
+    return collector.exit_code();
   }
 
-  RtslDocument document = parse_and_validate_rtsl(
-      std::move(source.value()), opts.input_file, dsl::ValidationOptions::Mode::Check, collector);
+  parser.validate(/*allow_pending_time=*/true);
+  collector.append(parser.diagnostics());
+
+  const std::size_t task_count = static_cast<std::size_t>(std::count_if(
+      parser.get_nodes().begin(), parser.get_nodes().end(),
+      [](const parse::JsonNode& node) { return node.type == "task"; }));
+  const std::size_t edge_count = parser.get_edges().size();
 
   const bool ok = collector.ok();
   if (ok) {
-    collector.set_result(nlohmann::json{
-        {"pending_measurements",
-         dsl::collect_pending_measurements(document.program, document.source_map)}});
+    collector.set_result(
+        nlohmann::json{{"pending_measurements", parser.collect_pending_measurements()}});
   }
 
   if (diagnostics == nullptr) {
     print_legacy_diagnostics(collector);
   }
 
-  std::cerr << "RTSL check: " << document.program.tasks.size() << " tasks, "
-            << document.program.edges.size() << " edges, "
+  std::cerr << "TDG check: " << task_count << " tasks, " << edge_count << " edges, "
             << (ok ? std::string("ok") : std::string("failed")) << '\n';
 
   if (diagnostics == nullptr) {

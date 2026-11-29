@@ -37,15 +37,9 @@ SchedulePolicy parse_policy_option(const std::string& policy) {
   return parsed;
 }
 
-void add_export_target_options(CLI::App* cmd, app::ExportTargets& exports,
-                               bool tdg_export_is_json) {
-  if (tdg_export_is_json) {
-    cmd->add_option("--export-tdg", exports.tdg_json,
-                    "Write the lowered TDG JSON (round-trippable through ptpn tdg) to PATH");
-  } else {
-    cmd->add_option("--export-tdg", exports.tdg_mermaid,
-                    "Write TDG Mermaid flowchart (.mmd) to PATH");
-  }
+void add_export_target_options(CLI::App* cmd, app::ExportTargets& exports) {
+  cmd->add_option("--export-tdg", exports.tdg_mermaid,
+                  "Write TDG Mermaid flowchart (.mmd) to PATH");
   cmd->add_option("--export-wcet", exports.wcet_json, "Write per-task WCET summary JSON to PATH");
   cmd->add_option("--export-ptpn", exports.ptpn_dot, "Write PTPN structure Graphviz DOT to PATH");
   cmd->add_option("--export-scg", exports.scg_dot,
@@ -54,8 +48,7 @@ void add_export_target_options(CLI::App* cmd, app::ExportTargets& exports,
                   "Write performance metrics JSON to PATH");
 }
 
-void add_common_pipeline_options(CLI::App* cmd, app::PipelineOptions& opts,
-                                 bool tdg_export_is_json) {
+void add_common_pipeline_options(CLI::App* cmd, app::PipelineOptions& opts) {
   cmd->add_option("-m,--max-states", opts.max_states,
                   "Maximum number of states in reachability graph (default: 10000)");
   cmd->add_flag("--no-analysis", opts.skip_analysis, "Skip state-class reachability analysis");
@@ -114,7 +107,7 @@ void add_common_pipeline_options(CLI::App* cmd, app::PipelineOptions& opts,
                   "exceeds N MB and report partial results (E-PERF-004, exit 5)")
       ->check(CLI::PositiveNumber);
   add_diagnostics_options(cmd, opts.diagnostics);
-  add_export_target_options(cmd, opts.exports, tdg_export_is_json);
+  add_export_target_options(cmd, opts.exports);
 }
 
 }  // namespace cli

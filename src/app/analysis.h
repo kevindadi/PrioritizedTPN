@@ -7,10 +7,6 @@
 
 #include "app/common.h"
 
-namespace dsl {
-class SourceMap;
-}
-
 namespace petri {
 class PTPN;
 }
@@ -37,19 +33,17 @@ bool should_run_analysis(const PipelineOptions& opts);
 int run_tdg_analysis(const tdg::TDG& tdg, const PipelineOptions& opts,
                      const std::string& input_label,
                      std::chrono::high_resolution_clock::time_point pipeline_start,
-                     size_t initial_memory, ptpn::Diagnostics* diagnostics,
-                     const dsl::SourceMap* source_map = nullptr);
+                     size_t initial_memory, ptpn::Diagnostics* diagnostics = nullptr);
 
 // Shared analysis/export stage for lowered TDGs and direct `.ptpn` nets.
 int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label,
                          const PipelineOptions& opts,
                          std::chrono::high_resolution_clock::time_point pipeline_start,
-                         size_t initial_memory, ptpn::Diagnostics* diagnostics = nullptr,
-                         const dsl::SourceMap* source_map = nullptr);
+                         size_t initial_memory, ptpn::Diagnostics* diagnostics = nullptr);
 
 // True when at least one export path was requested.
 inline bool has_any_export(const ExportTargets& exports) {
-  return !exports.tdg_mermaid.empty() || !exports.tdg_json.empty() || !exports.wcet_json.empty() ||
+  return !exports.tdg_mermaid.empty() || !exports.wcet_json.empty() ||
          !exports.ptpn_dot.empty() || !exports.scg_dot.empty() || !exports.metrics_json.empty();
 }
 

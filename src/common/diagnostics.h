@@ -10,10 +10,9 @@
 
 namespace ptpn {
 
-// Machine-readable diagnostics for the LLM-facing CLI protocol. The same
+// Machine-readable diagnostics for the CLI envelope protocol. The same
 // versioned envelope is written to stdout (`--diagnostics json`), to a file
-// (`--diagnostics-file PATH`), or returned by future in-process callers.
-// See docs/diagnostics.md for the code table and versioning policy.
+// (`--diagnostics-file PATH`), or returned by in-process callers.
 constexpr const char* kDiagnosticsProtocol = "ptpn-diagnostics";
 constexpr int kDiagnosticsVersion = 1;
 
@@ -71,9 +70,8 @@ class Diagnostics {
                    std::optional<SourceLocation> location = std::nullopt,
                    std::optional<std::string> fix = std::nullopt);
 
-  // Cascade suppression hook (used by the RTSL validation stage in Phase 2):
-  // diagnostics emitted against a tainted subject are dropped. Matching is
-  // exact and keyed on the structured subject string.
+  // Cascade suppression hook: diagnostics emitted against a tainted subject
+  // are dropped. Matching is exact and keyed on the structured subject string.
   void mark_tainted(const std::string& subject);
   [[nodiscard]] bool is_tainted(const std::string& subject) const;
 

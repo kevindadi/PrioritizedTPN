@@ -1,0 +1,69 @@
+{
+  "graph": {
+    "name": "demo"
+  },
+  "configuration": {
+    "num_cpus": 3,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex1"],
+    "policy": "fixed",
+    "start": [{ "task": "sensor", "tokens": 1 }],
+    "end": ["display"],
+    "periodic": [{ "task": "sensor", "period": 100 }]
+  },
+  "nodes": [
+    {
+      "id": "sensor",
+      "type": "task",
+      "core": 0,
+      "priority": 100,
+      "deadline": 100,
+      "time": [[2, 3]],
+      "wcet_kind": "estimated",
+      "wcet_method": "datasheet"
+    },
+    {
+      "id": "fusion",
+      "type": "task",
+      "core": 1,
+      "priority": 100,
+      "locks": ["mutex1"],
+      "time": [],
+      "wcet_kind": "pending",
+      "wcet_method": "benchmark"
+    },
+    {
+      "id": "logger",
+      "type": "task",
+      "core": 2,
+      "priority": 100,
+      "time": [[1, 2]],
+      "wcet_kind": "estimated"
+    },
+    {
+      "id": "display",
+      "type": "task",
+      "core": 2,
+      "priority": 100,
+      "time": [[1, 1]],
+      "wcet_kind": "estimated"
+    },
+    {
+      "id": "__fork_sensor__fusion__logger",
+      "type": "fork"
+    },
+    {
+      "id": "__join_fusion__logger__display",
+      "type": "join"
+    }
+  ],
+  "edges": [
+    { "source": "sensor", "target": "__fork_sensor__fusion__logger" },
+    { "source": "__fork_sensor__fusion__logger", "target": "fusion" },
+    { "source": "__fork_sensor__fusion__logger", "target": "logger" },
+    { "source": "fusion", "target": "__join_fusion__logger__display" },
+    { "source": "logger", "target": "__join_fusion__logger__display" },
+    { "source": "__join_fusion__logger__display", "target": "display" }
+  ]
+}

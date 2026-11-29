@@ -7,7 +7,7 @@ namespace ptpn {
 
 namespace {
 
-// Generated from docs/diagnostics.md by tools/gen_diagnostic_codes.py.
+// Embedded diagnostic catalog table.
 const DiagnosticCodeInfo kDiagnosticCodes[] = {
 #include "common/diagnostic_codes.inc"
 };
