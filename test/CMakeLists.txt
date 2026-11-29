@@ -20,6 +20,7 @@ add_executable(ptpn_test
   test_parser_robustness.cpp
   test_time_horizon.cpp
   test_scheduling_policy.cpp
+  test_state_arena.cpp
   test_edf.cpp
   test_edf_multicore.cpp
   test_fifo.cpp

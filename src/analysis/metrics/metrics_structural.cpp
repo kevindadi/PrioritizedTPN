@@ -9,7 +9,7 @@ namespace state_class {
 void MetricsAnalyzer::compute_structural(MetricsReport& report) {
   report.max_tokens_per_place.assign(net_.num_places(), 0);
   for (size_t v = 0; v < num_vertices_; ++v) {
-    const std::vector<int>& m = state_of_[v]->marking;
+    const std::vector<int>& m = discrete_of_[v]->marking;
     for (size_t p = 0; p < m.size() && p < report.max_tokens_per_place.size(); ++p) {
       report.max_tokens_per_place[p] = std::max(report.max_tokens_per_place[p], m[p]);
     }
@@ -28,7 +28,16 @@ void MetricsAnalyzer::compute_structural(MetricsReport& report) {
   // same artifact: successors dropped at the cap leave the source without
   // out-edges. Both cases disable sink detection instead of reporting a false
   // counterexample.
-  if (!report.deadlock_analysis_certified || graph_truncated_) {
+  if (!report.deadlock_analysis_certified) {
+    return;
+  }
+  if (graph_truncated_) {
+    if (certified_deadlock_vertex_.has_value() && *certified_deadlock_vertex_ < graph_.num_vertices()) {
+      const size_t sid = graph_.compact_vertex(*certified_deadlock_vertex_).id;
+      if (sid < num_vertices_ && out_edges_[sid].empty()) {
+        report.deadlock_states.push_back(sid);
+      }
+    }
     return;
   }
   for (size_t v = 0; v < num_vertices_; ++v) {

@@ -17,10 +17,10 @@ void MetricsAnalyzer::compute_locks(MetricsReport& report) {
     bool wait_inf = false;
 
     for (size_t v = 0; v < num_vertices_; ++v) {
-      if (lock_place.index() >= state_of_[v]->marking.size()) {
+      if (lock_place.index() >= discrete_of_[v]->marking.size()) {
         continue;
       }
-      const bool held = state_of_[v]->marking[lock_place.index()] == 0;
+      const bool held = discrete_of_[v]->marking[lock_place.index()] == 0;
       if (!held) {
         continue;
       }

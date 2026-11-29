@@ -60,6 +60,10 @@ void MetricsAnalyzer::set_graph_truncated(bool truncated) {
   graph_truncated_ = truncated;
 }
 
+void MetricsAnalyzer::set_certified_deadlock_vertex(std::optional<SCVertex> vertex) {
+  certified_deadlock_vertex_ = vertex;
+}
+
 void MetricsAnalyzer::set_periodic_certification(bool enabled) {
   periodic_certification_ = enabled;
 }
@@ -67,19 +71,19 @@ void MetricsAnalyzer::set_periodic_certification(bool enabled) {
 void MetricsAnalyzer::flatten_graph() {
   num_vertices_ = graph_.num_vertices();
   out_edges_.assign(num_vertices_, {});
-  state_of_.assign(num_vertices_, nullptr);
+  discrete_of_.assign(num_vertices_, nullptr);
 
   for (size_t v = 0; v < num_vertices_; ++v) {
-    const StateClass& s = graph_.vertex(v);
-    state_of_[s.id] = &s;
+    const size_t sid = graph_.compact_vertex(v).id;
+    discrete_of_[sid] = &graph_.discrete(v);
   }
 
   for (size_t v = 0; v < num_vertices_; ++v) {
-    const size_t sid = graph_.vertex(v).id;
+    const size_t sid = graph_.compact_vertex(v).id;
     const auto& edges = graph_.out_edges(v);
     out_edges_[sid].reserve(edges.size());
     for (const OutEdgeRecord& rec : edges) {
-      const size_t tid = graph_.vertex(rec.target).id;
+      const size_t tid = graph_.compact_vertex(rec.target).id;
       Edge e;
       e.target = tid;
       e.transition_id = rec.weight.transition_id;
@@ -143,7 +147,7 @@ void MetricsAnalyzer::build_topology() {
 }
 
 bool MetricsAnalyzer::task_in_flight(const TaskTopology& task, size_t v) const {
-  const std::vector<int>& m = state_of_[v]->marking;
+  const std::vector<int>& m = discrete_of_[v]->marking;
   for (size_t p : task.chain_places) {
     if (p < m.size() && m[p] > 0) {
       return true;
@@ -155,7 +159,7 @@ bool MetricsAnalyzer::task_in_flight(const TaskTopology& task, size_t v) const {
 bool MetricsAnalyzer::task_pending(const TaskTopology& task, size_t v) const {
   // Pending = a token is waiting anywhere before the exit place. The exit
   // token itself means the activation already completed, so it is excluded.
-  const std::vector<int>& m = state_of_[v]->marking;
+  const std::vector<int>& m = discrete_of_[v]->marking;
   for (size_t p : task.chain_places) {
     if (p == task.end_place) {
       continue;
@@ -168,7 +172,7 @@ bool MetricsAnalyzer::task_pending(const TaskTopology& task, size_t v) const {
 }
 
 bool MetricsAnalyzer::task_active(const TaskTopology& task, size_t v) const {
-  const TransitionSet& active = state_of_[v]->priority_enabled;
+  const TransitionSet& active = discrete_of_[v]->priority_enabled;
   for (size_t t : task.chain_transitions) {
     if (contains(active, t)) {
       return true;
@@ -178,7 +182,7 @@ bool MetricsAnalyzer::task_active(const TaskTopology& task, size_t v) const {
 }
 
 bool MetricsAnalyzer::task_suspended(const TaskTopology& task, size_t v) const {
-  const TransitionSet& susp = state_of_[v]->suspended;
+  const TransitionSet& susp = discrete_of_[v]->suspended;
   for (size_t t : task.exec_transitions) {
     if (contains(susp, t)) {
       return true;
@@ -191,7 +195,7 @@ bool MetricsAnalyzer::core_busy(int core, size_t v) const {
   if (core < 0) {
     return false;
   }
-  for (size_t t : state_of_[v]->priority_enabled) {
+  for (size_t t : discrete_of_[v]->priority_enabled) {
     if (t < transition_is_exec_.size() && transition_is_exec_[t] &&
         net_.get_transition(petri::TransitionId{t}).core == core) {
       return true;
@@ -208,7 +212,7 @@ bool MetricsAnalyzer::task_blocked_by_lower(const TaskTopology& task, size_t v) 
     return false;
   }
   // Priority inversion: a strictly lower-priority task executes on this core.
-  for (size_t t : state_of_[v]->priority_enabled) {
+  for (size_t t : discrete_of_[v]->priority_enabled) {
     if (t >= transition_is_exec_.size() || !transition_is_exec_[t]) {
       continue;
     }

@@ -1,0 +1,70 @@
+#include "analysis/reachability/flat_sc_graph.h"
+
+namespace state_class {
+
+SCVertex FlatSCGraph::add_vertex(const StateClass& state) {
+  const uint32_t lid = layouts_.intern(state);
+  return add_compact_vertex(state.id, lid, state.zone);
+}
+
+SCVertex FlatSCGraph::add_compact_vertex(size_t id, uint32_t layout_id, const DBM& zone) {
+  const SCVertex v = vertices_.size();
+  const size_t dim = zone.size();
+  const int* zone_ptr =
+      dim > 0 ? zone_arena_.allocate_copy(zone.raw_matrix().data(), dim * dim) : nullptr;
+  const bool frozen = !zone.frozen_clocks().empty();
+  vertices_.push_back(CompactVertex{id, layout_id, static_cast<uint16_t>(dim),
+                                    static_cast<uint16_t>(frozen ? 1 : 0), zone_ptr});
+  if (frozen) {
+    frozen_clocks_by_vertex_.emplace(v, zone.frozen_clocks());
+  }
+  out_edges_.emplace_back();
+  return v;
+}
+
+void FlatSCGraph::add_edge(SCVertex src, SCVertex tgt, const FiringEdge& weight) {
+  out_edges_[src].push_back(OutEdgeRecord{tgt, weight});
+  ++edge_count_;
+}
+
+void FlatSCGraph::clear() {
+  vertices_.clear();
+  out_edges_.clear();
+  layouts_.clear();
+  zone_arena_.clear();
+  frozen_clocks_by_vertex_.clear();
+  edge_count_ = 0;
+}
+
+const std::vector<size_t>* FlatSCGraph::frozen_clocks(SCVertex v) const noexcept {
+  if (vertices_[v].has_frozen == 0) {
+    return nullptr;
+  }
+  const auto it = frozen_clocks_by_vertex_.find(v);
+  return it != frozen_clocks_by_vertex_.end() ? &it->second : nullptr;
+}
+
+StateClass FlatSCGraph::vertex(SCVertex v) const {
+  const CompactVertex& cv = vertices_[v];
+  const DiscreteLayout& layout = layouts_.get(cv.layout_id);
+  StateClass s;
+  s.id = cv.id;
+  s.marking = layout.marking;
+  s.struct_enabled = layout.struct_enabled;
+  s.priority_enabled = layout.priority_enabled;
+  s.suspended = layout.suspended;
+  s.clock_vars = layout.clock_vars;
+  s.exec_clock_of_transition = layout.exec_clock_of_transition;
+  s.susp_clock_of_transition = layout.susp_clock_of_transition;
+  s.release_clock_of_task = layout.release_clock_of_task;
+  s.laxity_clock_of_task = layout.laxity_clock_of_task;
+
+  if (const auto* frozen = frozen_clocks(v); frozen != nullptr) {
+    s.zone = DBM::from_raw(cv.clock_dim, cv.zone_data, *frozen, /*canonical=*/true);
+  } else {
+    s.zone = DBM::from_raw(cv.clock_dim, cv.zone_data, {}, /*canonical=*/true);
+  }
+  return s;
+}
+
+}  // namespace state_class

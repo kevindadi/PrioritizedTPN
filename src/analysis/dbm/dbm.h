@@ -94,6 +94,10 @@ class DBM {
     return matrix_;
   }
 
+  [[nodiscard]] static DBM from_raw(size_t clock_count, const int* data,
+                                    const std::vector<size_t>& frozen_clocks = {},
+                                    bool canonical = true);
+
   // UPPAAL-style Minimal Constraint Graph representation (omits redundant
   // transitive bounds across zero-equivalence quotient representatives).
   [[nodiscard]] std::vector<MinimalConstraint> minimal_constraints() const;

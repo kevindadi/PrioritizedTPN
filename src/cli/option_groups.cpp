@@ -98,6 +98,9 @@ void add_common_pipeline_options(CLI::App* cmd, app::PipelineOptions& opts) {
                 "values fall back to sound dwell-DP bounds, which is faster on "
                 "models with many tasks but makes deadline verdicts conservative "
                 "(default: observation on)");
+  cmd->add_flag("--stop-on-miss", opts.stop_on_miss,
+                "Stop state-class exploration immediately upon proving the first "
+                "certified deadline miss or genuine deadlock");
   cmd->add_option("--timeout", opts.timeout_seconds,
                   "Stop the state-class exploration after N seconds of wall clock "
                   "and report partial results (E-PERF-003, exit 5)")

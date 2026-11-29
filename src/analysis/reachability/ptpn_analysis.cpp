@@ -1,6 +1,7 @@
 #include "analysis/reachability/ptpn_analysis.h"
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <queue>
 #include <spdlog/spdlog.h>
@@ -8,6 +9,7 @@
 #include <utility>
 
 #include "analysis/dbm/clock_state.h"
+#include "analysis/dbm/dbm_simd.h"
 #include "common/unsupported_class.h"
 
 namespace state_class {
@@ -196,14 +198,85 @@ ReductionMode StateClassReachabilityGraph::get_reduction_mode() const {
   return reduction_mode_;
 }
 
-size_t StateClassReachabilityGraph::MarkingActiveHash::operator()(
-    const MarkingActiveKey& key) const {
-  size_t seed = MarkingHash{}(key.marking);
-  hash_combine(seed, key.active.size());
-  for (size_t t : key.active) {
-    hash_combine(seed, std::hash<size_t>{}(t));
+size_t StateClassReachabilityGraph::hash_state_with_layout(uint32_t layout_id,
+                                                           const DBM& zone) const noexcept {
+  size_t seed = ankerl::unordered_dense::detail::wyhash::hash(
+      zone.raw_matrix().data(), zone.raw_matrix().size() * sizeof(int));
+  hash_combine(seed, layout_id);
+  hash_combine(seed, zone.size());
+  for (size_t frozen : zone.frozen_clocks()) {
+    hash_combine(seed, frozen);
   }
   return seed;
+}
+
+void StateClassReachabilityGraph::record_task_overlap(const petri::Marking& marking) {
+  if (!stop_on_miss_) {
+    return;
+  }
+  const std::vector<TaskChain>& tasks = task_chains();
+  if (task_overlapped_.size() != tasks.size()) {
+    task_overlapped_.assign(tasks.size(), 0);
+  }
+  for (size_t ordinal = 0; ordinal < tasks.size(); ++ordinal) {
+    if (task_overlapped_[ordinal] != 0) {
+      continue;
+    }
+    int in_flight = 0;
+    for (size_t p : tasks[ordinal].places) {
+      if (p == tasks[ordinal].exit_place) {
+        continue;
+      }
+      if (p < marking.size()) {
+        in_flight += marking[p];
+      }
+    }
+    if (in_flight > 1) {
+      task_overlapped_[ordinal] = 1;
+    }
+  }
+}
+
+bool StateClassReachabilityGraph::check_stop_on_miss_edge(const StateClass& source, size_t transition,
+                                                          const petri::Marking& target_marking,
+                                                          int observed_response) const {
+  (void)transition;
+  if (!stop_on_miss_ || !observation_active() || mode_ != CanonicalizationMode::EQUALITY ||
+      reduction_mode_ != ReductionMode::NONE || extrapolation_enabled_) {
+    return false;
+  }
+  const std::vector<TaskChain>& tasks = task_chains();
+  for (size_t ordinal = 0; ordinal < tasks.size(); ++ordinal) {
+    const TaskChain& task = tasks[ordinal];
+    if (task.deadline <= 0 || task.exit_place >= target_marking.size() ||
+        task.exit_place >= source.marking.size()) {
+      continue;
+    }
+    if (target_marking[task.exit_place] <= source.marking[task.exit_place]) {
+      continue;
+    }
+    if (ordinal < task_overlapped_.size() && task_overlapped_[ordinal] != 0) {
+      continue;
+    }
+    const int cap = observation_cap(ordinal);
+    if (observed_response == INF_TIME) {
+      return cap != INF_TIME;
+    }
+    if (observed_response > task.deadline || (cap != INF_TIME && observed_response >= cap)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool StateClassReachabilityGraph::has_work_remaining(SCVertex v) const {
+  const auto& marking = graph_.discrete(v).marking;
+  for (const TaskChain& task : task_chains()) {
+    if (task_in_flight(task, marking)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void StateClassReachabilityGraph::set_extrapolation(bool enabled) {
@@ -281,20 +354,27 @@ void StateClassReachabilityGraph::canonicalize_state(StateClass& state) const {
   }
 }
 
-bool StateClassReachabilityGraph::find_match(const StateClass& state, SCVertex& match) const {
+bool StateClassReachabilityGraph::find_match(const StateClass& state, uint32_t layout_id,
+                                             size_t zone_hash, SCVertex& match) const {
+  const size_t dim = state.zone.size();
+  const auto& raw = state.zone.raw_matrix();
+  const int* cand_ptr = raw.data();
+  const size_t total = raw.size();
+
   if (reduction_mode_ == ReductionMode::UPPER_BOUND) {
     // One-sided merging: a candidate is absorbed only when an already
-    // discovered class with the same marking and selected active set has a
-    // zone that contains the candidate's zone. `check_inclusion` re-verifies
-    // the full layout (clock variables and suspended set) before merging.
-    auto it = vertices_by_marking_and_active_.find(
-        MarkingActiveKey{state.marking, state.priority_enabled});
+    // discovered class with the same layout and selected active set has a
+    // zone that contains the candidate's zone.
+    const uint32_t ma_id = graph_.layouts().get(layout_id).marking_active_id;
+    auto it = vertices_by_marking_and_active_.find(ma_id);
     if (it == vertices_by_marking_and_active_.end()) {
       return false;
     }
     for (SCVertex candidate : it->second) {
-      const StateClass& existing = graph_.vertex(candidate);
-      if (check_inclusion(state, existing)) {
+      if (graph_.layout_id(candidate) != layout_id || graph_.zone_dim(candidate) != dim) {
+        continue;
+      }
+      if (total == 0 || detail::zone_included_in(cand_ptr, graph_.zone_data(candidate), total)) {
         match = candidate;
         return true;
       }
@@ -303,27 +383,39 @@ bool StateClassReachabilityGraph::find_match(const StateClass& state, SCVertex& 
   }
 
   if (mode_ == CanonicalizationMode::EQUALITY) {
-    auto it = vertices_by_hash_.find(hash_state_class(state));
+    auto it = vertices_by_hash_.find(zone_hash);
     if (it == vertices_by_hash_.end()) {
       return false;
     }
+    const size_t byte_len = total * sizeof(int);
+    const auto& cand_frozen = state.zone.frozen_clocks();
     for (SCVertex candidate : it->second) {
-      const StateClass& existing = graph_.vertex(candidate);
-      if (check_equality(state, existing)) {
-        match = candidate;
-        return true;
+      if (graph_.layout_id(candidate) != layout_id || graph_.zone_dim(candidate) != dim) {
+        continue;
       }
+      if (byte_len > 0 && std::memcmp(cand_ptr, graph_.zone_data(candidate), byte_len) != 0) {
+        continue;
+      }
+      const auto* ef = graph_.frozen_clocks(candidate);
+      if (ef == nullptr ? !cand_frozen.empty() : *ef != cand_frozen) {
+        continue;
+      }
+      match = candidate;
+      return true;
     }
     return false;
   }
 
-  auto it = vertices_by_marking_.find(state.marking);
+  const uint32_t m_id = graph_.layouts().get(layout_id).marking_id;
+  auto it = vertices_by_marking_.find(m_id);
   if (it == vertices_by_marking_.end()) {
     return false;
   }
   for (SCVertex candidate : it->second) {
-    const StateClass& existing = graph_.vertex(candidate);
-    if (can_merge_into(state, existing, mode_)) {
+    if (graph_.layout_id(candidate) != layout_id || graph_.zone_dim(candidate) != dim) {
+      continue;
+    }
+    if (total == 0 || detail::zone_included_in(cand_ptr, graph_.zone_data(candidate), total)) {
       match = candidate;
       return true;
     }
@@ -331,43 +423,80 @@ bool StateClassReachabilityGraph::find_match(const StateClass& state, SCVertex& 
   return false;
 }
 
-SCVertex StateClassReachabilityGraph::add_state(StateClass state) {
+SCVertex StateClassReachabilityGraph::add_state(StateClass state,
+                                                std::optional<uint32_t> known_layout_id,
+                                                std::optional<size_t> known_zone_hash) {
   state.id = next_id_++;
+  record_task_overlap(state.marking);
+  const uint32_t lid = known_layout_id.value_or(graph_.layouts().intern(state));
+  const auto& layout = graph_.layouts().get(lid);
+  const uint32_t m_id = layout.marking_id;
+  const uint32_t ma_id = layout.marking_active_id;
+
   if (reduction_mode_ == ReductionMode::UPPER_BOUND) {
-    MarkingActiveKey key{state.marking, state.priority_enabled};
-    SCVertex v = graph_.add_vertex(std::move(state));
-    vertices_by_marking_and_active_[std::move(key)].push_back(v);
+    SCVertex v = graph_.add_compact_vertex(state.id, lid, state.zone);
+    vertices_by_marking_and_active_[ma_id].push_back(v);
     return v;
   }
   if (mode_ == CanonicalizationMode::EQUALITY) {
-    const size_t hash = hash_state_class(state);
-    SCVertex v = graph_.add_vertex(std::move(state));
+    const size_t hash = known_zone_hash.value_or(hash_state_with_layout(lid, state.zone));
+    SCVertex v = graph_.add_compact_vertex(state.id, lid, state.zone);
     vertices_by_hash_[hash].push_back(v);
-    if (response_dominance_task_ != NO_TASK) {
-      const auto& inserted = graph_.vertex(v);
-      if (inserted.release_index(response_dominance_task_) > 0) {
-        vertices_by_marking_and_active_[{inserted.marking, inserted.priority_enabled}].push_back(v);
-      }
+    if (response_dominance_task_ != NO_TASK &&
+        graph_.discrete(v).release_index(response_dominance_task_) > 0) {
+      vertices_by_marking_and_active_[ma_id].push_back(v);
     }
     return v;
   }
-  const std::vector<int> marking = state.marking;
-  SCVertex v = graph_.add_vertex(std::move(state));
-  vertices_by_marking_[marking].push_back(v);
+  SCVertex v = graph_.add_compact_vertex(state.id, lid, state.zone);
+  vertices_by_marking_[m_id].push_back(v);
   return v;
 }
 
-bool StateClassReachabilityGraph::response_dominated(const StateClass& state) const {
-  if (response_dominance_task_ == NO_TASK || state.release_index(response_dominance_task_) <= 0) {
+bool StateClassReachabilityGraph::response_dominated(const StateClass& state,
+                                                     uint32_t layout_id) const {
+  if (response_dominance_task_ == NO_TASK) {
     return false;
   }
-  const auto bucket = vertices_by_marking_and_active_.find({state.marking, state.priority_enabled});
+  const int age = state.release_index(response_dominance_task_);
+  if (age <= 0) {
+    return false;
+  }
+  const uint32_t ma_id = graph_.layouts().get(layout_id).marking_active_id;
+  const auto bucket = vertices_by_marking_and_active_.find(ma_id);
   if (bucket == vertices_by_marking_and_active_.end()) {
     return false;
   }
-  return std::any_of(bucket->second.begin(), bucket->second.end(), [&](SCVertex vertex) {
-    return check_response_dominance(state, graph_.vertex(vertex), response_dominance_task_);
-  });
+  const size_t dim = state.zone.size();
+  const auto& raw = state.zone.raw_matrix();
+  const size_t relaxed_col = static_cast<size_t>(age);
+  if (relaxed_col >= dim) {
+    return false;
+  }
+
+  for (SCVertex v : bucket->second) {
+    if (graph_.layout_id(v) != layout_id || graph_.zone_dim(v) != dim) {
+      continue;
+    }
+    const int* existing = graph_.zone_data(v);
+    bool dominated = true;
+    for (size_t i = 0; i < dim && dominated; ++i) {
+      const size_t row = i * dim;
+      for (size_t j = 0; j < dim; ++j) {
+        if (j == relaxed_col || existing[row + j] == INF_TIME) {
+          continue;
+        }
+        if (raw[row + j] > existing[row + j]) {
+          dominated = false;
+          break;
+        }
+      }
+    }
+    if (dominated) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::vector<StateClassReachabilityGraph::ExpansionRecord>
@@ -449,8 +578,14 @@ StateClassReachabilityGraph::expand_vertex(SCVertex u, size_t max_states) {
       }
       canonicalize_state(successor);
 
+      const uint32_t lid = graph_.layouts().intern(successor);
+      const size_t zhash =
+          (mode_ == CanonicalizationMode::EQUALITY && reduction_mode_ != ReductionMode::UPPER_BOUND)
+              ? hash_state_with_layout(lid, successor.zone)
+              : 0;
+
       SCVertex v;
-      if (find_match(successor, v)) {
+      if (find_match(successor, lid, zhash, v)) {
         stats_.dedup_hits++;
         if (reduction_mode_ == ReductionMode::UPPER_BOUND) {
           stats_.zone_merges++;
@@ -461,10 +596,15 @@ StateClassReachabilityGraph::expand_vertex(SCVertex u, size_t max_states) {
         graph_.add_edge(u, v, edge);
         stats_.total_transitions++;
         records.push_back({v, edge, false});
+        if (check_stop_on_miss_edge(elapsed, t, graph_.discrete(v).marking, edge.observed_response)) {
+          stats_.stopped_on_miss = true;
+          stats_.truncated = true;
+          return records;
+        }
         continue;
       }
 
-      if (response_dominated(successor)) {
+      if (response_dominated(successor, lid)) {
         ++stats_.response_dominated;
         continue;  // An older reachable history already covers every continuation.
       }
@@ -474,11 +614,16 @@ StateClassReachabilityGraph::expand_vertex(SCVertex u, size_t max_states) {
         continue;
       }
 
-      v = add_state(std::move(successor));
+      v = add_state(std::move(successor), lid, zhash);
       stats_.total_states++;
       graph_.add_edge(u, v, edge);
       stats_.total_transitions++;
       records.push_back({v, edge, true});
+      if (check_stop_on_miss_edge(elapsed, t, graph_.discrete(v).marking, edge.observed_response)) {
+        stats_.stopped_on_miss = true;
+        stats_.truncated = true;
+        return records;
+      }
     }
   }
 
@@ -516,6 +661,7 @@ size_t StateClassReachabilityGraph::build(size_t max_states) {
   vertices_by_hash_.clear();
   vertices_by_marking_and_active_.clear();
   merge_targets_.clear();
+  task_overlapped_.clear();
   stats_ = Statistics();
   next_id_ = 0;
   initial_vertex_ = 0;
@@ -541,11 +687,20 @@ size_t StateClassReachabilityGraph::build(size_t max_states) {
     // Guarded so runs without symmetry keep the previous initial-state
     // semantics exactly.
     if (symmetry_applied()) {
+      const uint32_t lid = graph_.layouts().intern(initial);
+      const size_t zhash =
+          (mode_ == CanonicalizationMode::EQUALITY && reduction_mode_ != ReductionMode::UPPER_BOUND)
+              ? hash_state_with_layout(lid, initial.zone)
+              : 0;
       SCVertex existing;
-      if (find_match(initial, existing)) {
+      if (find_match(initial, lid, zhash, existing)) {
         stats_.dedup_hits++;
         continue;
       }
+      SCVertex v = add_state(std::move(initial), lid, zhash);
+      initial_vertices_.push_back(v);
+      stats_.total_states++;
+      continue;
     }
     SCVertex v = add_state(std::move(initial));
     initial_vertices_.push_back(v);
@@ -570,18 +725,26 @@ size_t StateClassReachabilityGraph::build(size_t max_states) {
           break;
         }
 
-        for (const ExpansionRecord& record : expand_vertex(u, max_states)) {
+        const std::vector<ExpansionRecord> expanded = expand_vertex(u, max_states);
+        if (stop_on_miss_ && !stats_.stopped_on_miss && !stats_.truncated &&
+            graph_.out_edges(u).empty() && has_work_remaining(u)) {
+          stats_.certified_deadlock_vertex = u;
+          stats_.stopped_on_miss = true;
+          stats_.truncated = true;
+          break;
+        }
+        for (const ExpansionRecord& record : expanded) {
           if (record.is_new) {
             next_frontier.push_back(record.target);
           }
         }
 
-        if (stats_.truncated) {
+        if (stats_.stopped_on_miss || stats_.truncated) {
           break;
         }
       }
 
-      if (stats_.truncated) {
+      if (stats_.stopped_on_miss || stats_.truncated) {
         break;
       }
       frontier = std::move(next_frontier);

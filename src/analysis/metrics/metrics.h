@@ -230,6 +230,7 @@ class MetricsAnalyzer {
   // "Meets" verdicts and starvation conclusions are then uncertifiable; proven
   // misses stay valid because they are witnessed by the explored prefix.
   void set_graph_truncated(bool truncated);
+  void set_certified_deadlock_vertex(std::optional<SCVertex> vertex);
 
   // Use the symbolic SCCs only to find candidates, then require a concrete
   // positive-time replay to certify periodic noncompletion.
@@ -281,6 +282,7 @@ class MetricsAnalyzer {
   bool observation_ = false;
   bool saturate_observation_ = true;
   bool graph_truncated_ = false;
+  std::optional<SCVertex> certified_deadlock_vertex_;
   bool periodic_certification_ = false;
   std::vector<std::vector<std::string>> symmetry_task_groups_;
 
@@ -291,8 +293,8 @@ class MetricsAnalyzer {
   }
 
   size_t num_vertices_ = 0;
-  std::vector<std::vector<Edge>> out_edges_;  // per vertex
-  std::vector<const StateClass*> state_of_;   // per vertex
+  std::vector<std::vector<Edge>> out_edges_;         // per vertex
+  std::vector<const DiscreteLayout*> discrete_of_;   // per vertex (arena-interned)
   std::vector<TaskTopology> tasks_;
   std::vector<int> transition_task_;  // transition -> task index
   std::vector<bool> transition_is_exec_;

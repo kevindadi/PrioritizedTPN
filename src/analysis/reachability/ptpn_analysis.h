@@ -176,6 +176,16 @@ class StateClassReachabilityGraph {
     return graph_;
   }
 
+  // Early termination when `--stop-on-miss` is active: halts exploration on the
+  // first certified deadline miss (under exact observation) or genuine deadlock.
+  void set_stop_on_miss(bool enabled) {
+    stop_on_miss_ = enabled;
+  }
+
+  [[nodiscard]] bool get_stop_on_miss() const {
+    return stop_on_miss_;
+  }
+
   // First initial class. Kept for compatibility with callers that only need a
   // representative; use get_initial_vertices() when the analysis must cover
   // every admissible initial active set.
@@ -235,6 +245,9 @@ class StateClassReachabilityGraph {
     // lower-bound dwell exceeded the horizon.
     size_t horizon_pruned_states = 0;
     bool horizon_truncated = false;
+    // Set when --stop-on-miss halted exploration early on a proven counterexample.
+    bool stopped_on_miss = false;
+    std::optional<SCVertex> certified_deadlock_vertex;
   };
 
   [[nodiscard]] const Statistics& get_statistics() const {
@@ -264,41 +277,24 @@ class StateClassReachabilityGraph {
   bool horizon_enabled_ = false;
   int horizon_ = 0;
   bool symmetry_enabled_ = false;
+  bool stop_on_miss_ = false;
+  std::vector<char> task_overlapped_;
   std::unique_ptr<TaskSymmetry> symmetry_;
   size_t next_id_ = 0;
 
-  // Key for UPPER_BOUND mode: classes that may merge must agree on the marking
-  // and on the selected active set. The remaining layout (clock variables,
-  // suspended set) is a function of those two, and check_inclusion verifies it
-  // again before merging.
-  struct MarkingActiveKey {
-    std::vector<int> marking;
-    TransitionSet active;
-
-    bool operator==(const MarkingActiveKey& other) const {
-      return marking == other.marking && active == other.active;
-    }
-  };
-
-  struct MarkingActiveHash {
-    size_t operator()(const MarkingActiveKey& key) const;
-  };
-
-  ankerl::unordered_dense::map<std::vector<int>, std::vector<SCVertex>, MarkingHash>
-      vertices_by_marking_;
+  ankerl::unordered_dense::map<uint32_t, std::vector<SCVertex>> vertices_by_marking_;
   // Equality mode only: exact-identity hash -> candidate vertices. Collisions
-  // are resolved with check_equality, so lookup is O(1) expected instead of a
-  // linear scan over every zone variant of the same marking.
+  // are resolved directly against arena zone data without materializing
+  // StateClass objects.
   ankerl::unordered_dense::map<size_t, std::vector<SCVertex>> vertices_by_hash_;
-  // UPPER_BOUND mode only: (marking, selected active set) -> vertices.
-  ankerl::unordered_dense::map<MarkingActiveKey, std::vector<SCVertex>, MarkingActiveHash>
-      vertices_by_marking_and_active_;
+  // UPPER_BOUND mode (and response dominance): interned (marking, active) -> vertices.
+  ankerl::unordered_dense::map<uint32_t, std::vector<SCVertex>> vertices_by_marking_and_active_;
   // UPPER_BOUND mode only: existing vertices that absorbed at least one
   // candidate, used to count `Statistics::merged_states`.
   ankerl::unordered_dense::set<SCVertex> merge_targets_;
 
   [[nodiscard]] int effective_earliest(size_t transition) const;
-  [[nodiscard]] bool response_dominated(const StateClass& state) const;
+  [[nodiscard]] bool response_dominated(const StateClass& state, uint32_t layout_id) const;
   [[nodiscard]] int effective_latest(size_t transition) const;
 
   // True when the configured resource budget is exhausted; sets
@@ -351,9 +347,17 @@ class StateClassReachabilityGraph {
   // Replaces `state` by its canonical orbit representative when symmetry is
   // active. No-op otherwise.
   void canonicalize_state(StateClass& state) const;
-  // Returns the vertex matching `state` under the current mode, or npos.
-  [[nodiscard]] bool find_match(const StateClass& state, SCVertex& match) const;
-  SCVertex add_state(StateClass state);
+  // Returns the vertex matching `state` under the current mode.
+  [[nodiscard]] bool find_match(const StateClass& state, uint32_t layout_id, size_t zone_hash,
+                                SCVertex& match) const;
+  SCVertex add_state(StateClass state, std::optional<uint32_t> known_layout_id = std::nullopt,
+                     std::optional<size_t> known_zone_hash = std::nullopt);
+  [[nodiscard]] size_t hash_state_with_layout(uint32_t layout_id, const DBM& zone) const noexcept;
+  void record_task_overlap(const petri::Marking& marking);
+  [[nodiscard]] bool check_stop_on_miss_edge(const StateClass& source, size_t transition,
+                                             const petri::Marking& target_marking,
+                                             int observed_response) const;
+  [[nodiscard]] bool has_work_remaining(SCVertex v) const;
 
   // One successor produced while expanding a vertex. `is_new` distinguishes
   // freshly inserted classes from deduplicated targets so callers can seed the

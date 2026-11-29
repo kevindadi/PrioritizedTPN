@@ -152,6 +152,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x64")
 endif()
 
 add_library(ptpn_reachability STATIC
+    src/analysis/reachability/flat_sc_graph.cpp
+    src/analysis/reachability/state_arena.cpp
     src/analysis/reachability/state_class.cpp
     src/analysis/reachability/ptpn_analysis.cpp
     src/analysis/reachability/state_class_layout.cpp

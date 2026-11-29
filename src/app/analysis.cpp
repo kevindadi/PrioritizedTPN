@@ -408,6 +408,9 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
     if (response_dominance) {
       reachability_graph.set_response_dominance(response_task);
     }
+    if (opts.stop_on_miss) {
+      reachability_graph.set_stop_on_miss(true);
+    }
     const auto scg_start = detail::PipelineClock::now();
     // Resource budget: both limits are optional and produce partial results
     // (E-PERF-003/004) instead of an unbounded run.
@@ -439,7 +442,12 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
     } else if (opts.time_horizon.has_value()) {
       spdlog::info("[SCG] No class exceeded the time horizon; graph is exhaustive");
     }
-    if (reachability_stats.truncated) {
+    if (reachability_stats.stopped_on_miss) {
+      spdlog::info(
+          "[SCG] Exploration stopped early by --stop-on-miss after proving a "
+          "counterexample ({} states explored)",
+          state_count);
+    } else if (reachability_stats.truncated) {
       spdlog::warn(
           "[SCG] Reachability graph truncated at {} states; use --max-states "
           "to raise the bound",
@@ -510,6 +518,7 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
       analyzer.set_completion_observation(reachability_graph.observation_active(),
                                           /*saturate=*/!focused_response);
       analyzer.set_graph_truncated(reachability_stats.truncated);
+      analyzer.set_certified_deadlock_vertex(reachability_stats.certified_deadlock_vertex);
       analyzer.set_periodic_certification(opts.certify_periodic);
       state_class::HorizonInfo horizon_info;
       if (opts.time_horizon.has_value()) {
@@ -556,7 +565,7 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
       record_analysis_diagnostics(
           diagnostics, report,
           /*max_states_truncated=*/reachability_stats.truncated &&
-              !reachability_stats.budget_exhausted,
+              !reachability_stats.budget_exhausted && !reachability_stats.stopped_on_miss,
           horizon_truncated, opts.max_states, reachability_stats.budget_reason);
       if (export_metrics) {
         if (state_class::save_metrics_json(report, opts.exports.metrics_json)) {

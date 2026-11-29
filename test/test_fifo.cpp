@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -103,7 +104,7 @@ void expect_rejected(const std::string& json, const std::string& message_substri
   }
 }
 
-const StateClass& state_of(const state_class::SCGraph& graph, state_class::SCVertex vertex) {
+StateClass state_of(const state_class::SCGraph& graph, state_class::SCVertex vertex) {
   return graph.vertex(vertex);
 }
 
@@ -484,17 +485,17 @@ TEST(FifoTest, FixedArrivalOrderEmitsSingleDispatchBranch) {
   graph.build(50000);
   ASSERT_FALSE(graph.get_statistics().truncated);
 
-  const StateClass* found = nullptr;
+  std::optional<StateClass> found;
   for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
-    const StateClass& state = state_of(graph.get_graph(), v);
+    const StateClass state = state_of(graph.get_graph(), v);
     if (state.marking[tasks[ordinal_l].exit_place] > 0 &&
         state.marking[tasks[ordinal_a].entry_place] > 0 &&
         state.marking[tasks[ordinal_b].entry_place] > 0) {
-      found = &state;
+      found = state;
       break;
     }
   }
-  ASSERT_NE(found, nullptr) << "no state with L completed and A/B pending";
+  ASSERT_TRUE(found.has_value()) << "no state with L completed and A/B pending";
 
   const int r_a = found->release_index(ordinal_a);
   const int r_b = found->release_index(ordinal_b);
@@ -507,7 +508,7 @@ TEST(FifoTest, FixedArrivalOrderEmitsSingleDispatchBranch) {
 
   FifoFiringRule rule(net);
   const std::vector<PolicyBranch> branches =
-      rule.branches(found->struct_enabled, net, PolicyContext{net, found});
+      rule.branches(found->struct_enabled, net, PolicyContext{net, &*found});
   ASSERT_EQ(branches.size(), 1u);
   EXPECT_TRUE(state_class::contains(branches.front().active, a_get_core));
   EXPECT_FALSE(state_class::contains(branches.front().active, b_get_core));

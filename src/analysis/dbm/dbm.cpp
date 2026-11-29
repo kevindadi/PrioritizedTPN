@@ -319,6 +319,19 @@ bool DBM::operator<(const DBM& other) const {
   return frozen_clocks_ < other.frozen_clocks_;
 }
 
+DBM DBM::from_raw(size_t clock_count, const int* data, const std::vector<size_t>& frozen_clocks,
+                  bool canonical) {
+  DBM dbm(0);
+  dbm.clock_count_ = clock_count;
+  const size_t total = clock_count * clock_count;
+  if (total > 0 && data != nullptr) {
+    dbm.matrix_.assign(data, data + total);
+  }
+  dbm.frozen_clocks_ = frozen_clocks;
+  dbm.canonical_ = canonical;
+  return dbm;
+}
+
 std::vector<MinimalConstraint> DBM::minimal_constraints() const {
   if (clock_count_ == 0) {
     return {};

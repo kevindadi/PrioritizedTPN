@@ -69,14 +69,18 @@ std::optional<Path> shortest_word(const LabelledEdges& edges, const std::vector<
   return path;
 }
 
-bool same_discrete_state(const StateClass& point, const StateClass& symbolic) {
+bool same_discrete_state(const StateClass& point, const DiscreteLayout& symbolic) {
   return point.marking == symbolic.marking && point.priority_enabled == symbolic.priority_enabled;
+}
+
+bool same_discrete_pair(const StateClass& left, const StateClass& right) {
+  return left.marking == right.marking && left.priority_enabled == right.priority_enabled;
 }
 
 // Only successor selection uses the symbolic path. Delay, progress, bounds and
 // resets are checked from a single concrete valuation, never an edge window.
 bool replay_step(const petri::PTPN& net, const StateClassReachabilityGraph& replay,
-                 StateClass& point, size_t transition, const StateClass& expected,
+                 StateClass& point, size_t transition, const DiscreteLayout& expected,
                  std::vector<TaskMetrics::PeriodicStep>& trace) {
   if (transition >= net.num_transitions() || !contains(point.priority_enabled, transition) ||
       !point.has_exec_clock(transition)) {
@@ -123,7 +127,7 @@ bool replay_step(const petri::PTPN& net, const StateClassReachabilityGraph& repl
 
 std::optional<TaskMetrics::PeriodicCertificate> replay_cycle(
     const petri::PTPN& net, StateClassReachabilityGraph& replay, const Path& prefix,
-    const Word& cycle, const std::vector<const StateClass*>& states) {
+    const Word& cycle, const std::vector<const DiscreteLayout*>& states) {
   for (StateClass point : replay.compute_initial_classes()) {
     if (!same_discrete_state(point, *states[prefix.start])) {
       continue;
@@ -142,7 +146,7 @@ std::optional<TaskMetrics::PeriodicCertificate> replay_cycle(
       continue;
     }
     const StateClass anchor = point;
-    if (!execute(cycle, result.cycle) || !same_discrete_state(point, anchor) ||
+    if (!execute(cycle, result.cycle) || !same_discrete_pair(point, anchor) ||
         point.clock_vars != anchor.clock_vars || !(point.zone == anchor.zone)) {
       continue;
     }
@@ -248,7 +252,7 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport& report) {
       }
     }
     for (auto initial : initial_vertices_) {
-      initials.push_back(graph_.vertex(initial).id);
+      initials.push_back(graph_.compact_vertex(initial).id);
     }
     replay.emplace(net_);  // only execution clocks constrain this supported policy
   }
@@ -321,9 +325,9 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport& report) {
       if (pending[v] && periodic_certification_) {
         long long jobs = 0;
         for (size_t place : task.chain_places) {
-          jobs += state_of_[v]->marking[place];
+          jobs += discrete_of_[v]->marking[place];
         }
-        pending[v] = jobs == 1 && state_of_[v]->marking[task.end_place] == 0;
+        pending[v] = jobs == 1 && discrete_of_[v]->marking[task.end_place] == 0;
       }
       any_pending = any_pending || pending[v];
     }
@@ -416,7 +420,7 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport& report) {
           if (prefix && tail) {
             Word cycle{{target, transition_id}};
             cycle.insert(cycle.end(), tail->steps.begin(), tail->steps.end());
-            metrics.periodic_certificate = replay_cycle(net_, *replay, *prefix, cycle, state_of_);
+            metrics.periodic_certificate = replay_cycle(net_, *replay, *prefix, cycle, discrete_of_);
             if (metrics.periodic_certificate) {
               progress_component[c] = 1;
               break;

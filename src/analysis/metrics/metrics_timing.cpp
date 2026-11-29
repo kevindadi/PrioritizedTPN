@@ -69,12 +69,12 @@ MetricsAnalyzer::CompletionObservation MetricsAnalyzer::observe_completions(
     return result;
   }
   for (size_t v = 0; v < num_vertices_; ++v) {
-    const std::vector<int>& source_marking = state_of_[v]->marking;
+    const std::vector<int>& source_marking = discrete_of_[v]->marking;
     if (task.end_place >= source_marking.size()) {
       continue;
     }
     for (const Edge& e : out_edges_[v]) {
-      const std::vector<int>& target_marking = state_of_[e.target]->marking;
+      const std::vector<int>& target_marking = discrete_of_[e.target]->marking;
       if (task.end_place >= target_marking.size()) {
         continue;
       }
@@ -183,8 +183,8 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
       DPResult best;
       for (const Edge& e : out_edges_[v]) {
         const int w = weight(v, e);
-        const bool completes = task.has_end && state_of_[e.target]->marking[task.end_place] >
-                                                   state_of_[v]->marking[task.end_place];
+        const bool completes = task.has_end && discrete_of_[e.target]->marking[task.end_place] >
+                                                   discrete_of_[v]->marking[task.end_place];
         if (completes) {
           DPResult cand;
           cand.reachable = true;
@@ -252,8 +252,8 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
           if (p == task.end_place) {
             continue;  // completion notification, not a job
           }
-          if (p < state_of_[v]->marking.size()) {
-            in_flight += state_of_[v]->marking[p];
+          if (p < discrete_of_[v]->marking.size()) {
+            in_flight += discrete_of_[v]->marking[p];
           }
         }
         observation_usable = in_flight <= 1;
@@ -270,12 +270,12 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
       std::set<size_t> uniq;
       bool released_at_zero = false;
       for (SCVertex initial : initial_vertices_) {
-        const size_t v = graph_.vertex(initial).id;
-        if (v >= state_of_.size() || state_of_[v] == nullptr) {
+        const size_t v = graph_.compact_vertex(initial).id;
+        if (v >= discrete_of_.size() || discrete_of_[v] == nullptr) {
           continue;
         }
-        if (task.entry_place < state_of_[v]->marking.size() &&
-            state_of_[v]->marking[task.entry_place] > 0) {
+        if (task.entry_place < discrete_of_[v]->marking.size() &&
+            discrete_of_[v]->marking[task.entry_place] > 0) {
           uniq.insert(v);
           released_at_zero = true;
         }
@@ -285,8 +285,8 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
       }
       for (size_t v = 0; v < num_vertices_; ++v) {
         for (const Edge& e : out_edges_[v]) {
-          if (state_of_[e.target]->marking[task.entry_place] >
-              state_of_[v]->marking[task.entry_place]) {
+          if (discrete_of_[e.target]->marking[task.entry_place] >
+              discrete_of_[v]->marking[task.entry_place]) {
             uniq.insert(e.target);
             tm.activations++;
           }
@@ -300,7 +300,7 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
     for (size_t v = 0; v < num_vertices_; ++v) {
       int sum = 0;
       for (size_t p : task.chain_places) {
-        sum += state_of_[v]->marking[p];
+        sum += discrete_of_[v]->marking[p];
       }
       tm.max_in_flight = std::max(tm.max_in_flight, sum);
     }
