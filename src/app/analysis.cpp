@@ -223,6 +223,180 @@ bool analyze_task_cones(const petri::PTPN& ptpn, const PipelineOptions& opts,
   return true;
 }
 
+// Two-stage screening:
+//   Stage 1 runs fast whole-net UPPER_BOUND zone merging to certify safe tasks
+//   (wcrt <= deadline) and discover whole-net deadlocks.
+//   Stage 2 runs exact per-task cone projection (EQUALITY + completion
+//   observation) only for tasks whose Stage 1 verdict was not `Meets`.
+bool analyze_two_stage_screen(const petri::PTPN& ptpn, const PipelineOptions& opts,
+                              state_class::CanonicalizationMode canonicalization,
+                              ConeAnalysisResult& result) {
+  if (ptpn.task_info().empty()) {
+    return false;
+  }
+
+  const auto screen_start = detail::PipelineClock::now();
+
+  state_class::StateClassReachabilityGraph stage1_graph(ptpn);
+  stage1_graph.set_canonicalization_mode(canonicalization);
+  stage1_graph.set_suspension_clock_projection(!opts.keep_suspension_clocks);
+  stage1_graph.set_reduction_mode(state_class::ReductionMode::UPPER_BOUND);
+  if (opts.extrapolation) {
+    stage1_graph.set_extrapolation(true);
+  }
+  {
+    state_class::StateClassReachabilityGraph::ResourceBudget budget;
+    budget.timeout_seconds = opts.timeout_seconds;
+    budget.max_memory_mb = opts.max_memory_mb;
+    stage1_graph.set_resource_budget(std::move(budget));
+  }
+  stage1_graph.build(opts.max_states);
+  const auto& stage1_stats = stage1_graph.get_statistics();
+
+  state_class::MetricsAnalyzer stage1_analyzer(stage1_graph.get_graph(), ptpn,
+                                               stage1_graph.get_initial_vertices(),
+                                               /*exact=*/false,
+                                               /*wcrt_lb_valid=*/false);
+  stage1_analyzer.set_completion_observation(false);
+  stage1_analyzer.set_graph_truncated(stage1_stats.truncated);
+  state_class::MetricsReport merged = stage1_analyzer.analyze();
+
+  size_t cone_tasks_refined = 0;
+  bool all_observed_exact = !stage1_stats.truncated && !opts.extrapolation;
+
+  for (state_class::TaskMetrics& tm : merged.tasks) {
+    const bool needs_exact_refinement =
+        stage1_stats.truncated || (tm.has_deadline && tm.verdict != state_class::DeadlineVerdict::Meets);
+    if (!needs_exact_refinement) {
+      continue;
+    }
+
+    petri::PTPN cone;
+    try {
+      cone = petri::project_cone(ptpn, tm.name);
+    } catch (const std::exception& error) {
+      spdlog::warn("[SCREEN] Cannot project undecided task '{}': {}", tm.name, error.what());
+      return false;
+    }
+
+    state_class::StateClassReachabilityGraph cone_graph(cone);
+    cone_graph.set_canonicalization_mode(canonicalization);
+    cone_graph.set_suspension_clock_projection(!opts.keep_suspension_clocks);
+    if (opts.extrapolation) {
+      cone_graph.set_extrapolation(true);
+    }
+    if (canonicalization == state_class::CanonicalizationMode::EQUALITY &&
+        !opts.extrapolation && opts.tie_mode != "arbitrary" && !opts.no_exact_wcrt) {
+      cone_graph.set_completion_observation(true);
+    }
+    cone_graph.build(opts.max_states);
+    const auto& cone_stats = cone_graph.get_statistics();
+    const bool cone_exact = canonicalization == state_class::CanonicalizationMode::EQUALITY &&
+                            !opts.extrapolation && !cone_stats.truncated;
+
+    merged.truncated = merged.truncated || cone_stats.truncated;
+    merged.states += cone_stats.total_states;
+    merged.transitions += cone_stats.total_transitions;
+
+    state_class::MetricsAnalyzer cone_analyzer(cone_graph.get_graph(), cone,
+                                               cone_graph.get_initial_vertices(), cone_exact,
+                                               /*wcrt_lb_valid=*/true);
+    cone_analyzer.set_completion_observation(cone_graph.observation_active());
+    cone_analyzer.set_graph_truncated(cone_stats.truncated);
+    state_class::MetricsReport cone_report = cone_analyzer.analyze();
+    merged.bounded = merged.bounded && cone_report.bounded;
+    merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
+                                  cone_report.overflow_places.end());
+    merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
+    merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
+
+    const auto metric_it = std::find_if(
+        cone_report.tasks.begin(), cone_report.tasks.end(),
+        [&](const state_class::TaskMetrics& metrics) { return metrics.name == tm.name; });
+    if (metric_it == cone_report.tasks.end()) {
+      spdlog::warn("[SCREEN] Cone for task '{}' produced no task metrics", tm.name);
+      return false;
+    }
+    tm = *metric_it;
+    if (merged.hyperperiod > 0 && tm.period > 0) {
+      tm.jobs_per_hyperperiod = static_cast<int>(merged.hyperperiod / tm.period);
+    }
+    if (!tm.wcrt_exact) {
+      all_observed_exact = false;
+    }
+    ++cone_tasks_refined;
+  }
+
+  merged.deadlock_analysis_certified = !stage1_stats.truncated;
+  bool unschedulable = !merged.deadlock_states.empty();
+  bool unknown = merged.truncated;
+  for (const auto& metrics : merged.tasks) {
+    if (metrics.local_deadlock || (metrics.has_deadline && metrics.deadline_missed)) {
+      unschedulable = true;
+      continue;
+    }
+    if (metrics.has_deadline && metrics.verdict == state_class::DeadlineVerdict::Unknown) {
+      unknown = true;
+    }
+  }
+  merged.schedulability = unschedulable
+                              ? state_class::Schedulability::Unschedulable
+                              : (unknown ? state_class::Schedulability::Unknown
+                                         : state_class::Schedulability::Schedulable);
+  merged.schedulable = merged.schedulability == state_class::Schedulability::Schedulable;
+  merged.exact = !merged.truncated && cone_tasks_refined == merged.tasks.size() &&
+                 canonicalization == state_class::CanonicalizationMode::EQUALITY &&
+                 !opts.extrapolation;
+  merged.wcrt_exact = all_observed_exact && cone_tasks_refined > 0;
+  merged.wcrt_lb_valid = cone_tasks_refined == merged.tasks.size();
+
+  spdlog::info(
+      "[SCREEN] Stage 1 states={}, refined_tasks={}/{}, schedulability={}",
+      stage1_stats.total_states, cone_tasks_refined, merged.tasks.size(),
+      state_class::schedulability_to_string(merged.schedulability));
+
+  result.report = std::move(merged);
+  result.duration_ms = detail::elapsed_ms(screen_start);
+  result.tasks = result.report.tasks.size();
+  return true;
+}
+
+int emit_reduced_report_and_finish(const ConeAnalysisResult& res, const char* label,
+                                   const std::string& input_label, const PipelineOptions& opts,
+                                   std::chrono::high_resolution_clock::time_point pipeline_start,
+                                   size_t initial_memory, ptpn::Diagnostics* diagnostics) {
+  const state_class::MetricsReport& report = res.report;
+  record_analysis_diagnostics(diagnostics, report, report.truncated,
+                              /*horizon_truncated=*/false, opts.max_states);
+  detail::log_step_timing(
+      label, res.duration_ms,
+      "tasks=" + std::to_string(res.tasks) + ", states=" +
+          std::to_string(report.states) + ", edges=" + std::to_string(report.transitions));
+  if (!opts.exports.metrics_json.empty()) {
+    if (!state_class::save_metrics_json(report, opts.exports.metrics_json)) {
+      spdlog::warn("[OUTPUT] Failed to export metrics");
+      if (diagnostics != nullptr) {
+        diagnostics->add("E-INT-002",
+                         "failed to write metrics JSON: " + opts.exports.metrics_json,
+                         "output:" + opts.exports.metrics_json, std::nullopt,
+                         "check that the output path is writable");
+      }
+      return 1;
+    }
+    spdlog::info("[OUTPUT] Metrics exported to: {}", opts.exports.metrics_json);
+    spdlog::info("[METRICS] schedulable={}, bounded={}, deadlocks={}",
+                 report.schedulable ? "true" : "false", report.bounded ? "true" : "false",
+                 report.deadlock_states.size());
+  }
+  const auto end_time = detail::PipelineClock::now();
+  const auto total_duration =
+      std::chrono::duration_cast<std::chrono::milliseconds>(end_time - pipeline_start);
+  const size_t total_memory = ptpn::get_memory_usage_mb() - initial_memory;
+  detail::log_step_timing(input_label + " pipeline (total)", total_duration.count(),
+                          std::to_string(total_memory) + " MB");
+  return 0;
+}
+
 }  // namespace
 
 bool should_run_analysis(const PipelineOptions& opts) {
@@ -263,6 +437,25 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
     }
   }
 
+  if (opts.reduction_mode == "screen" && should_run_analysis(opts)) {
+    if (!opts.exports.scg_dot.empty()) {
+      spdlog::warn(
+          "[SCREEN] --export-scg requires a single state-class graph; falling back "
+          "to full-graph analysis");
+    } else {
+      if (opts.time_horizon.has_value()) {
+        spdlog::warn("[SCREEN] --horizon is ignored in screen mode");
+      }
+      const auto canonicalization = parse_canonicalization(opts.canonicalization_mode);
+      ConeAnalysisResult screen_result;
+      if (analyze_two_stage_screen(ptpn, opts, canonicalization, screen_result)) {
+        return emit_reduced_report_and_finish(screen_result, "Screen analysis", input_label, opts,
+                                              pipeline_start, initial_memory, diagnostics);
+      }
+      spdlog::warn("[SCREEN] Two-stage screening unavailable; falling back to full-graph analysis");
+    }
+  }
+
   if (opts.reduction_mode == "cone" && should_run_analysis(opts)) {
     if (!opts.exports.scg_dot.empty()) {
       spdlog::warn(
@@ -275,36 +468,8 @@ int run_ptpn_postprocess(const petri::PTPN& ptpn, const std::string& input_label
       const auto canonicalization = parse_canonicalization(opts.canonicalization_mode);
       ConeAnalysisResult cone_result;
       if (analyze_task_cones(ptpn, opts, canonicalization, cone_result)) {
-        const state_class::MetricsReport& report = cone_result.report;
-        record_analysis_diagnostics(diagnostics, report, report.truncated,
-                                    /*horizon_truncated=*/false, opts.max_states);
-        detail::log_step_timing(
-            "Cone analysis", cone_result.duration_ms,
-            "tasks=" + std::to_string(cone_result.tasks) + ", states=" +
-                std::to_string(report.states) + ", edges=" + std::to_string(report.transitions));
-        if (!opts.exports.metrics_json.empty()) {
-          if (!state_class::save_metrics_json(report, opts.exports.metrics_json)) {
-            spdlog::warn("[OUTPUT] Failed to export metrics");
-            if (diagnostics != nullptr) {
-              diagnostics->add("E-INT-002",
-                               "failed to write metrics JSON: " + opts.exports.metrics_json,
-                               "output:" + opts.exports.metrics_json, std::nullopt,
-                               "check that the output path is writable");
-            }
-            return 1;
-          }
-          spdlog::info("[OUTPUT] Metrics exported to: {}", opts.exports.metrics_json);
-          spdlog::info("[METRICS] schedulable={}, bounded={}, deadlocks={}",
-                       report.schedulable ? "true" : "false", report.bounded ? "true" : "false",
-                       report.deadlock_states.size());
-        }
-        const auto end_time = detail::PipelineClock::now();
-        const auto total_duration =
-            std::chrono::duration_cast<std::chrono::milliseconds>(end_time - pipeline_start);
-        const size_t total_memory = ptpn::get_memory_usage_mb() - initial_memory;
-        detail::log_step_timing(input_label + " pipeline (total)", total_duration.count(),
-                                std::to_string(total_memory) + " MB");
-        return 0;
+        return emit_reduced_report_and_finish(cone_result, "Cone analysis", input_label, opts,
+                                              pipeline_start, initial_memory, diagnostics);
       }
       spdlog::warn("[CONE] Cone analysis unavailable; falling back to full-graph analysis");
     }

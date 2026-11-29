@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "analysis/dbm/clock_state.h"
+#include "analysis/lp/path_witness_lp.h"
 #include "analysis/metrics/metrics.h"
 #include "analysis/metrics/metrics_internal.h"
 
@@ -367,6 +368,26 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
           }
           if (tm.has_deadline && (obs.capped || obs.value > tm.deadline)) {
             tm.worst_case_path = build_witness_path(release_states, obs.witness_target);
+            if (!exact_ && !tm.worst_case_path.empty() &&
+                (net_.schedule_policy() == SchedulePolicy::FIXED ||
+                 net_.schedule_policy() == SchedulePolicy::FIXED_PRIOR_WITH_RESUME)) {
+              std::vector<size_t> seq;
+              seq.reserve(tm.worst_case_path.size());
+              for (const std::string& tname : tm.worst_case_path) {
+                for (size_t tid = 0; tid < net_.num_transitions(); ++tid) {
+                  if (net_.get_transition(petri::TransitionId{tid}).name == tname) {
+                    seq.push_back(tid);
+                    break;
+                  }
+                }
+              }
+              if (seq.size() == tm.worst_case_path.size()) {
+                const auto lp_res = lp::verify_path_timing_lp(net_, seq);
+                if (!lp_res.feasible) {
+                  tm.worst_case_path.clear();
+                }
+              }
+            }
           }
         }
         if (wcrt_lb_valid_) {

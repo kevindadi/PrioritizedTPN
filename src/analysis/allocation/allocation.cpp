@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "analysis/allocation/allocation_pruner.h"
 #include "analysis/metrics/metrics.h"
 #include "analysis/reachability/ptpn_analysis.h"
 #include "common/checked_output.h"
@@ -29,6 +30,9 @@ struct TaskSpec {
   std::string name;
   std::vector<int> domain;   // sorted ascending, distinct
   long long wcet_upper = 0;  // sum of segment upper bounds
+  long long bcet_lower = 0;  // sum of segment lower bounds
+  int period = 0;
+  int deadline = 0;
   bool fixed = false;        // domain size is exactly one
 };
 
@@ -51,6 +55,31 @@ long long wcet_upper_of(const TaskNode& task) {
     total += segment.second;
   }
   return total;
+}
+
+long long bcet_lower_of(const TaskNode& task) {
+  long long total = 0;
+  for (const auto& segment : task.time) {
+    total += segment.first;
+  }
+  return total;
+}
+
+std::vector<pruner::TaskAllocationSpec> to_pruner_specs(const std::vector<TaskSpec>& specs) {
+  std::vector<pruner::TaskAllocationSpec> out;
+  out.reserve(specs.size());
+  for (const TaskSpec& s : specs) {
+    pruner::TaskAllocationSpec p;
+    p.name = s.name;
+    p.domain = s.domain;
+    p.wcet_upper = s.wcet_upper;
+    p.bcet_lower = s.bcet_lower;
+    p.period = s.period;
+    p.deadline = s.deadline;
+    p.fixed = s.fixed;
+    out.push_back(std::move(p));
+  }
+  return out;
 }
 
 size_t saturating_product(size_t left, size_t right) {
@@ -201,6 +230,18 @@ CandidateSummary evaluate_candidate(const tdg::TDG& graph, const std::vector<Tas
   summary.max_core_load = 0;
   summary.states = 0;
   summary.deadlock_states = 0;
+
+  // Fast sound capacity lower-bound pruning before TDG2PN lowering or SCG build.
+  const pruner::CapacityCheckResult cap_check =
+      pruner::check_capacity_lower_bound(graph, to_pruner_specs(specs), cores, real_cores);
+  if (cap_check.prunable) {
+    summary.feasible = false;
+    summary.analysis_exact = false;
+    summary.max_wcrt_infinite = true;
+    summary.max_utilization = cap_check.max_utilization;
+    summary.max_core_load = cap_check.max_core_load;
+    return summary;
+  }
 
   try {
     tdg::TDG candidate = graph;
@@ -497,6 +538,10 @@ SearchReport search_allocations(const tdg::TDG& graph, const Options& options) {
     }
 
     spec.wcet_upper = wcet_upper_of(*task);
+    spec.bcet_lower = bcet_lower_of(*task);
+    const auto p_it = period_of.find(task->name);
+    spec.period = p_it != period_of.end() ? p_it->second : 0;
+    spec.deadline = task->deadline > 0 ? task->deadline : 0;
     spec.fixed = spec.domain.size() == 1;
     specs.push_back(std::move(spec));
   }
@@ -543,7 +588,11 @@ SearchReport search_allocations(const tdg::TDG& graph, const Options& options) {
     if (options.max_candidates == 0) {
       report.truncated = true;
     } else {
-      std::vector<int> cores = seed_assignment(specs, real_cores);
+      const bool use_milp_util =
+          options.objective == Objective::MAX_UTILIZATION && report.utilization_complete;
+      std::vector<int> cores =
+          pruner::compute_milp_seed_assignment(to_pruner_specs(specs), real_cores, use_milp_util)
+              .value_or(seed_assignment(specs, real_cores));
       CandidateSummary current =
           evaluate_candidate(graph, specs, cores, options, real_cores, report.utilization_complete);
       ++report.evaluated;

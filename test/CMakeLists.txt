@@ -14,7 +14,9 @@ add_executable(ptpn_test
   test_saturation.cpp
   test_tdg2pn_lowering.cpp
   test_cone_projection.cpp
+  test_lp_verification.cpp
   test_pipeline_golden.cpp
+  test_screen_reduction.cpp
   test_tdg_mermaid.cpp
   test_invariants.cpp
   test_parser_robustness.cpp

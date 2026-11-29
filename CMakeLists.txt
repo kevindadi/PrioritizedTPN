@@ -183,6 +183,18 @@ target_link_libraries(ptpn_reachability
     spdlog::spdlog
 )
 
+add_library(ptpn_lp STATIC
+    src/analysis/lp/lp_solver.cpp
+    src/analysis/lp/path_witness_lp.cpp
+)
+target_include_directories(ptpn_lp PUBLIC src)
+target_link_libraries(ptpn_lp
+    PUBLIC
+    ptpn_petri
+    PRIVATE
+    highs::highs
+)
+
 add_library(ptpn_metrics STATIC
     src/analysis/metrics/metrics.cpp
     src/analysis/metrics/metrics_json.cpp
@@ -195,6 +207,8 @@ add_library(ptpn_metrics STATIC
 target_link_libraries(ptpn_metrics
     PUBLIC
     ptpn_reachability
+    PRIVATE
+    ptpn_lp
 )
 
 # Analysis-side structural reductions (per-task cone projection).
@@ -210,11 +224,13 @@ target_link_libraries(ptpn_reductions
 # the exact state-class analysis and reports feasible/Pareto allocations.
 add_library(ptpn_allocation STATIC
     src/analysis/allocation/allocation.cpp
+    src/analysis/allocation/allocation_pruner.cpp
 )
 target_link_libraries(ptpn_allocation
     PUBLIC
     ptpn_tdg
     PRIVATE
+    ptpn_lp
     ptpn_metrics
     ptpn_lowering
     nlohmann_json::nlohmann_json
@@ -325,12 +341,13 @@ set(_ptpn_app_check_forbidden
     ptpn_allocation
     ptpn_dbm
     ptpn_lowering
+    ptpn_lp
     ptpn_metrics
     ptpn_reachability
     ptpn_reductions
 )
 set(_ptpn_app_check_forbidden_regex
-    "(^|[^A-Za-z0-9_])ptpn_(allocation|dbm|lowering|metrics|reachability|reductions)([^A-Za-z0-9_]|$)"
+    "(^|[^A-Za-z0-9_])ptpn_(allocation|dbm|lowering|lp|metrics|reachability|reductions)([^A-Za-z0-9_]|$)"
 )
 set(_ptpn_app_check_queue ptpn_app_check)
 set(_ptpn_app_check_visited)
@@ -406,6 +423,7 @@ target_link_libraries(PTPN_core
     ptpn_lowering
     ptpn_parser
     ptpn_dbm
+    ptpn_lp
     ptpn_reachability
     ptpn_metrics
     ptpn_reductions

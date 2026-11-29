@@ -33,28 +33,43 @@ This repository is the **CLI and MCP engine**. The desktop workbench lives in
 
 ## Build
 
-Requirements: C++17, CMake >= 3.27, Ninja, Boost (`graph`, `filesystem`,
-`thread`, `date_time`). `nlohmann/json`, `CLI11`, `spdlog`, `fmt`, and
-`GoogleTest` are fetched at configure time.
+Requirements: C++17, CMake >= 3.27, Ninja. All third-party dependencies
+(`nlohmann/json`, `CLI11`, `spdlog`, `fmt`, `unordered_dense`, `HiGHS`, and
+`GoogleTest`) are vendored as local Git submodules under `third_party/` and built
+offline without accessing Git or the network during configure/build.
 
 ```bash
-./test/fixtures/build.py                 # bootstrap vcpkg if missing, configure + build
+git clone --recurse-submodules <repo-url>
+./test/fixtures/build.py                 # configure + build offline
 ./test/fixtures/build.py --test          # build + ctest
 ctest --test-dir build --output-on-failure
 ```
 
-CI-style Linux build with system Boost:
+Direct CMake build:
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-Windows: open the repository in CLion/Visual Studio (`CMakePresets.json`
-configures Ninja + vcpkg), or pass the vcpkg toolchain explicitly, for example
-`-DCMAKE_TOOLCHAIN_FILE=D:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows`.
+Windows: open the repository in Visual Studio / CLion (`CMakePresets.json`
+configures offline Ninja builds).
 
 Docker (build context = repository root): `docker build -f Dockerfile -t ptpn .`.
+
+## Engine & Solver Highlights
+
+- **Arena-Compressed State-Class Graph**: `FlatSCGraph` + `DiscreteLayoutTable`
+  + monotonic `ZoneArena` eliminate Boost and per-state heap fragmentation.
+- **Vectorized DBM**: AVX2/NEON row relaxation, fast canonical consistency
+  checks, and UPPAAL-style Minimal Constraint Graph reduction.
+- **Fast Screening & Early Stop**: `--reduction screen` combines whole-net
+  `upper-bound` screening with exact per-task `cone` refinement on undecided
+  tasks; `--stop-on-miss` halts immediately on the first proven deadline miss or
+  deadlock.
+- **Bundled HiGHS LP/MILP (`third_party/HiGHS`)**: Zero-dependency MIT solver
+  used for MILP core-allocation pruning/seeding and exact stopwatch path-LP
+  timing verification.
 
 ## Usage
 
