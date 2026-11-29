@@ -135,6 +135,22 @@ target_link_libraries(ptpn_dbm
     ptpn_types
 )
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x64")
+    if(MSVC)
+        set(_ptpn_simd_flags /arch:AVX2)
+    else()
+        include(CheckCXXCompilerFlag)
+        check_cxx_compiler_flag("-mavx2" PTPN_HAVE_MAVX2)
+        if(PTPN_HAVE_MAVX2)
+            set(_ptpn_simd_flags -mavx2)
+        endif()
+    endif()
+    if(_ptpn_simd_flags)
+        target_compile_options(ptpn_dbm PUBLIC ${_ptpn_simd_flags})
+    endif()
+    unset(_ptpn_simd_flags)
+endif()
+
 add_library(ptpn_reachability STATIC
     src/analysis/reachability/state_class.cpp
     src/analysis/reachability/ptpn_analysis.cpp

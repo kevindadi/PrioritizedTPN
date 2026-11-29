@@ -1,6 +1,8 @@
 #ifndef ANALYSIS_DBM_DBM_H
 #define ANALYSIS_DBM_DBM_H
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -8,6 +10,16 @@ namespace state_class {
 
 struct DBMInstrumentation {
   size_t minimize_calls = 0;
+};
+
+struct MinimalConstraint {
+  uint16_t i = 0;
+  uint16_t j = 0;
+  int bound = 0;
+
+  bool operator==(const MinimalConstraint& other) const noexcept {
+    return i == other.i && j == other.j && bound == other.bound;
+  }
 };
 
 void reset_dbm_instrumentation();
@@ -82,6 +94,13 @@ class DBM {
     return matrix_;
   }
 
+  // UPPAAL-style Minimal Constraint Graph representation (omits redundant
+  // transitive bounds across zero-equivalence quotient representatives).
+  [[nodiscard]] std::vector<MinimalConstraint> minimal_constraints() const;
+  [[nodiscard]] static DBM from_minimal_constraints(
+      size_t clock_count, const std::vector<MinimalConstraint>& constraints,
+      const std::vector<size_t>& frozen_clocks = {});
+
   // Sorted vector of frozen clock indices.
   [[nodiscard]] const std::vector<size_t>& frozen_clocks() const {
     return frozen_clocks_;
@@ -94,6 +113,7 @@ class DBM {
   std::vector<int> matrix_;
   size_t clock_count_;
   std::vector<size_t> frozen_clocks_;  // sorted, unique
+  bool canonical_ = true;
 
   [[nodiscard]] size_t offset(size_t i, size_t j) const;
   void check_index(size_t i, size_t j) const;

@@ -4,6 +4,7 @@
 #include "analysis/dbm/clock_state.h"
 #include "analysis/dbm/dbm.h"
 #include "analysis/dbm/dbm_internal.h"
+#include "analysis/dbm/dbm_simd.h"
 
 namespace state_class {
 
@@ -13,25 +14,11 @@ DBM DBM::intersection(const DBM& other) const {
   }
 
   DBM result(clock_count_);
-
-  for (size_t i = 0; i < clock_count_; ++i) {
-    for (size_t j = 0; j < clock_count_; ++j) {
-      int bound1 = matrix_[offset(i, j)];
-      int bound2 = other.matrix_[other.offset(i, j)];
-      size_t ij = result.offset(i, j);
-
-      if (bound1 == INF_TIME) {
-        result.matrix_[ij] = bound2;
-      } else if (bound2 == INF_TIME) {
-        result.matrix_[ij] = bound1;
-      } else {
-        result.matrix_[ij] = std::min(bound1, bound2);
-      }
-    }
+  const size_t total = matrix_.size();
+  for (size_t idx = 0; idx < total; ++idx) {
+    result.matrix_[idx] = std::min(matrix_[idx], other.matrix_[idx]);
   }
-
   result.minimize();
-
   return result;
 }
 
@@ -99,6 +86,10 @@ bool DBM::included_in_downward_closure(const DBM& other, size_t clock) const {
 bool DBM::included_in(const DBM& other, size_t relaxed_column) const {
   if (clock_count_ != other.clock_count_) {
     return false;
+  }
+
+  if (relaxed_column >= clock_count_) {
+    return detail::zone_included_in(matrix_.data(), other.matrix_.data(), matrix_.size());
   }
 
   for (size_t i = 0; i < clock_count_; ++i) {

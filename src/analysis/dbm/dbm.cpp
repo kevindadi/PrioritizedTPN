@@ -9,11 +9,26 @@
 
 #include "analysis/dbm/clock_state.h"
 #include "analysis/dbm/dbm_internal.h"
+#include "analysis/dbm/dbm_simd.h"
 
 namespace state_class {
 
 namespace {
 std::atomic<size_t> g_dbm_minimize_calls{0};
+
+void minimize_raw_matrix(int* data, size_t n) noexcept {
+  for (size_t k = 0; k < n; ++k) {
+    const int* row_k = data + k * n;
+    for (size_t i = 0; i < n; ++i) {
+      int* row_i = data + i * n;
+      const int ik = row_i[k];
+      if (ik == INF_TIME) {
+        continue;
+      }
+      detail::relax_row(row_i, ik, row_k, n);
+    }
+  }
+}
 
 }  // namespace
 
@@ -27,7 +42,7 @@ DBMInstrumentation get_dbm_instrumentation() {
   };
 }
 
-DBM::DBM(size_t size) : clock_count_(size), matrix_(size * size, INF_TIME) {
+DBM::DBM(size_t size) : clock_count_(size), matrix_(size * size, INF_TIME), canonical_(true) {
   if (size > 0) {
     for (size_t i = 0; i < size; ++i) {
       matrix_[offset(i, i)] = 0;
@@ -44,13 +59,15 @@ DBM::DBM(size_t size) : clock_count_(size), matrix_(size * size, INF_TIME) {
 DBM::DBM(const DBM& other)
     : matrix_(other.matrix_),
       clock_count_(other.clock_count_),
-      frozen_clocks_(other.frozen_clocks_) {}
+      frozen_clocks_(other.frozen_clocks_),
+      canonical_(other.canonical_) {}
 
 DBM& DBM::operator=(const DBM& other) {
   if (this != &other) {
     matrix_ = other.matrix_;
     clock_count_ = other.clock_count_;
     frozen_clocks_ = other.frozen_clocks_;
+    canonical_ = other.canonical_;
   }
   return *this;
 }
@@ -67,7 +84,10 @@ void DBM::check_index(size_t i, size_t j) const {
 
 void DBM::set_constraint(size_t i, size_t j, int bound) {
   check_index(i, j);
-  matrix_[offset(i, j)] = bound;
+  if (matrix_[offset(i, j)] != bound) {
+    matrix_[offset(i, j)] = bound;
+    canonical_ = false;
+  }
 }
 
 int DBM::get_constraint(size_t i, size_t j) const {
@@ -76,8 +96,9 @@ int DBM::get_constraint(size_t i, size_t j) const {
 }
 
 bool DBM::is_consistent() const {
-  if (clock_count_ == 0)
+  if (clock_count_ == 0) {
     return true;
+  }
 
   for (size_t i = 0; i < clock_count_; ++i) {
     if (matrix_[offset(i, i)] < 0) {
@@ -85,11 +106,16 @@ bool DBM::is_consistent() const {
     }
   }
 
-  DBM temp(*this);
-  temp.minimize();
+  if (canonical_) {
+    return true;
+  }
+
+  thread_local std::vector<int> scratch;
+  scratch.assign(matrix_.begin(), matrix_.end());
+  minimize_raw_matrix(scratch.data(), clock_count_);
 
   for (size_t i = 0; i < clock_count_; ++i) {
-    if (temp.matrix_[offset(i, i)] < 0) {
+    if (scratch[i * clock_count_ + i] < 0) {
       return false;
     }
   }
@@ -100,28 +126,13 @@ bool DBM::is_consistent() const {
 void DBM::minimize() {
   g_dbm_minimize_calls.fetch_add(1, std::memory_order_relaxed);
 
-  if (clock_count_ == 0)
+  if (clock_count_ == 0) {
+    canonical_ = true;
     return;
-
-  for (size_t k = 0; k < clock_count_; ++k) {
-    for (size_t i = 0; i < clock_count_; ++i) {
-      const size_t ik = offset(i, k);
-      if (matrix_[ik] == INF_TIME)
-        continue;
-
-      for (size_t j = 0; j < clock_count_; ++j) {
-        const size_t kj = offset(k, j);
-        if (matrix_[kj] == INF_TIME)
-          continue;
-
-        const int new_bound = detail::safe_add_bound(matrix_[ik], matrix_[kj]);
-        const size_t ij = offset(i, j);
-        if (matrix_[ij] == INF_TIME || new_bound < matrix_[ij]) {
-          matrix_[ij] = new_bound;
-        }
-      }
-    }
   }
+
+  minimize_raw_matrix(matrix_.data(), clock_count_);
+  canonical_ = true;
 }
 
 bool DBM::minimize_and_check() {
@@ -137,39 +148,42 @@ bool DBM::minimize_and_check() {
 bool DBM::tighten(size_t i, size_t j, int bound) {
   check_index(i, j);
 
+  if (!canonical_) {
+    const size_t ij = offset(i, j);
+    if (matrix_[ij] > bound) {
+      matrix_[ij] = bound;
+    }
+    return minimize_and_check();
+  }
+
   const size_t ij = offset(i, j);
-  if (matrix_[ij] != INF_TIME && matrix_[ij] <= bound) {
+  if (matrix_[ij] <= bound) {
     return true;
   }
   matrix_[ij] = bound;
 
   const int ji = matrix_[offset(j, i)];
-  if (ji != INF_TIME && detail::safe_add_bound(bound, ji) < 0) {
-    matrix_[offset(i, i)] = detail::safe_add_bound(bound, ji);
-    return false;
+  if (ji != INF_TIME) {
+    const int cycle = detail::add_bound_exact(bound, ji);
+    if (cycle < 0) {
+      matrix_[offset(i, i)] = cycle;
+      return false;
+    }
   }
 
   // Re-close: any pair (a, b) can only improve via a -> i -> j -> b.
+  const int* row_j = matrix_.data() + j * clock_count_;
   for (size_t a = 0; a < clock_count_; ++a) {
-    const int ai = matrix_[offset(a, i)];
+    int* row_a = matrix_.data() + a * clock_count_;
+    const int ai = row_a[i];
     if (ai == INF_TIME) {
       continue;
     }
-    const int a_via = detail::safe_add_bound(ai, bound);
+    const int a_via = detail::add_bound_exact(ai, bound);
     if (a_via == INF_TIME) {
       continue;
     }
-    for (size_t b = 0; b < clock_count_; ++b) {
-      const int jb = matrix_[offset(j, b)];
-      if (jb == INF_TIME) {
-        continue;
-      }
-      const int candidate = detail::safe_add_bound(a_via, jb);
-      const size_t ab = offset(a, b);
-      if (matrix_[ab] == INF_TIME || candidate < matrix_[ab]) {
-        matrix_[ab] = candidate;
-      }
-    }
+    detail::relax_row(row_a, a_via, row_j, clock_count_);
   }
 
   for (size_t a = 0; a < clock_count_; ++a) {
@@ -303,6 +317,122 @@ bool DBM::operator<(const DBM& other) const {
   }
 
   return frozen_clocks_ < other.frozen_clocks_;
+}
+
+std::vector<MinimalConstraint> DBM::minimal_constraints() const {
+  if (clock_count_ == 0) {
+    return {};
+  }
+
+  const DBM* source = this;
+  DBM minimized_copy;
+  if (!canonical_) {
+    minimized_copy = *this;
+    minimized_copy.minimize();
+    source = &minimized_copy;
+  }
+
+  std::vector<MinimalConstraint> out;
+  for (size_t i = 0; i < clock_count_; ++i) {
+    const int diag = source->matrix_[i * clock_count_ + i];
+    if (diag < 0) {
+      // Preserve empty zone semantics cleanly without emitting the full matrix.
+      out.push_back(
+          MinimalConstraint{static_cast<uint16_t>(i), static_cast<uint16_t>(i), diag});
+      return out;
+    }
+  }
+
+  // 1. Partition clocks into zero-equivalence classes: i ~ j iff D[i,j] + D[j,i] == 0.
+  std::vector<size_t> rep(clock_count_);
+  std::vector<std::vector<size_t>> groups(clock_count_);
+  std::vector<size_t> reps;
+  for (size_t i = 0; i < clock_count_; ++i) {
+    size_t found = i;
+    for (size_t r : reps) {
+      const int ir = source->matrix_[i * clock_count_ + r];
+      const int ri = source->matrix_[r * clock_count_ + i];
+      if (ir != INF_TIME && ri != INF_TIME && static_cast<int64_t>(ir) + ri == 0) {
+        found = r;
+        break;
+      }
+    }
+    rep[i] = found;
+    if (found == i) {
+      reps.push_back(i);
+    }
+    groups[found].push_back(i);
+  }
+
+  // 2. Emit minimal zero-cycle for each nontrivial equivalence class.
+  for (size_t r : reps) {
+    const auto& g = groups[r];
+    if (g.size() <= 1) {
+      continue;
+    }
+    for (size_t idx = 0; idx < g.size(); ++idx) {
+      const size_t u = g[idx];
+      const size_t v = g[(idx + 1) % g.size()];
+      out.push_back(MinimalConstraint{static_cast<uint16_t>(u), static_cast<uint16_t>(v),
+                                      source->matrix_[u * clock_count_ + v]});
+    }
+  }
+
+  // 3. Minimal edges between quotient representatives (Larsen et al. 1997):
+  // keep (u, v) iff no third representative k provides D[u, k] + D[k, v] <= D[u, v].
+  for (size_t u : reps) {
+    for (size_t v : reps) {
+      if (u == v) {
+        continue;
+      }
+      const int uv = source->matrix_[u * clock_count_ + v];
+      if (uv == INF_TIME) {
+        continue;
+      }
+      bool redundant = false;
+      for (size_t k : reps) {
+        if (k == u || k == v) {
+          continue;
+        }
+        const int uk = source->matrix_[u * clock_count_ + k];
+        const int kv = source->matrix_[k * clock_count_ + v];
+        if (uk == INF_TIME || kv == INF_TIME) {
+          continue;
+        }
+        if (detail::add_bound_exact(uk, kv) <= uv) {
+          redundant = true;
+          break;
+        }
+      }
+      if (!redundant) {
+        out.push_back(MinimalConstraint{static_cast<uint16_t>(u), static_cast<uint16_t>(v), uv});
+      }
+    }
+  }
+
+  return out;
+}
+
+DBM DBM::from_minimal_constraints(size_t clock_count,
+                                   const std::vector<MinimalConstraint>& constraints,
+                                   const std::vector<size_t>& frozen_clocks) {
+  DBM dbm(0);
+  dbm.clock_count_ = clock_count;
+  dbm.matrix_.assign(clock_count * clock_count, INF_TIME);
+  dbm.frozen_clocks_ = frozen_clocks;
+  for (size_t i = 0; i < clock_count; ++i) {
+    dbm.matrix_[i * clock_count + i] = 0;
+  }
+  for (const MinimalConstraint& c : constraints) {
+    if (c.i < clock_count && c.j < clock_count) {
+      const size_t idx = static_cast<size_t>(c.i) * clock_count + c.j;
+      if (c.bound < dbm.matrix_[idx]) {
+        dbm.matrix_[idx] = c.bound;
+      }
+    }
+  }
+  dbm.minimize();
+  return dbm;
 }
 
 }  // namespace state_class

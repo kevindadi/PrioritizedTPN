@@ -4,6 +4,7 @@ add_executable(ptpn_test
   test_json_parser.cpp
   test_ptpn_parser.cpp
   test_analysis_semantics.cpp
+  test_dbm_simd.cpp
   test_extrapolation.cpp
   test_flat_sc_graph.cpp
   test_zone_merging.cpp
