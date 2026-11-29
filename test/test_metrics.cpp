@@ -254,11 +254,11 @@ TEST(MetricsTest, PeriodicCertificateRejectsAnInfeasibleSymbolicCycle) {
   net.set_task_info("L", low);
   StateClassReachabilityGraph replay(net);
   state_class::SCGraph graph;
-  const auto initial = boost::add_vertex(replay.compute_initial_class(), graph);
+  const auto initial = graph.add_vertex(replay.compute_initial_class());
   const auto timer = net.periodic_transitions().at("H").index();
   // At the initial marking Hget_core must happen before any delay. A graph
   // edge claiming H_fire can repeat here is not a concrete execution.
-  boost::add_edge(initial, initial, state_class::FiringEdge(static_cast<int>(timer), 2, 2), graph);
+  graph.add_edge(initial, initial, state_class::FiringEdge(static_cast<int>(timer), 2, 2));
   MetricsAnalyzer analyzer(graph, net, initial, /*exact=*/false);
   analyzer.set_periodic_certification(true);
   const auto report = analyzer.analyze();
@@ -279,7 +279,7 @@ TEST(MetricsTest, PeriodicCertificateRejectsPersistentClockDrift) {
 
   StateClassReachabilityGraph replay(net);
   state_class::SCGraph graph;
-  const auto initial = boost::add_vertex(replay.compute_initial_class(), graph);
+  const auto initial = graph.add_vertex(replay.compute_initial_class());
   auto cursor = initial;
   auto anchor = initial;
   const std::vector<std::string> word = {"Hget_core", "H_fire", "Hexec", "Hconsume", "Hget_core"};
@@ -290,20 +290,20 @@ TEST(MetricsTest, PeriodicCertificateRejectsPersistentClockDrift) {
     });
     ASSERT_NE(found, transitions.end());
     const size_t t = static_cast<size_t>(found - transitions.begin());
-    const auto elapsed = replay.time_elapse(boost::get(boost::vertex_name, graph, cursor));
+    const auto elapsed = replay.time_elapse(graph.vertex(cursor));
     auto successors = replay.fire_all(elapsed, t);
     ASSERT_EQ(successors.size(), 1u);
     auto& next = successors.front();
     if (i + 1 == word.size()) {
-      const auto& original = boost::get(boost::vertex_name, graph, anchor);
+      const auto& original = graph.vertex(anchor);
       ASSERT_EQ(original.marking, next.marking);
       ASSERT_EQ(original.priority_enabled, next.priority_enabled);
       ASSERT_FALSE(original.zone == next.zone);  // watchdog has advanced by two ticks
-      boost::add_edge(cursor, anchor, state_class::FiringEdge(static_cast<int>(t), 0, 0), graph);
+      graph.add_edge(cursor, anchor, state_class::FiringEdge(static_cast<int>(t), 0, 0));
     } else {
-      next.id = boost::num_vertices(graph);
-      const auto destination = boost::add_vertex(std::move(next), graph);
-      boost::add_edge(cursor, destination, state_class::FiringEdge(static_cast<int>(t), 0, 0), graph);
+      next.id = graph.num_vertices();
+      const auto destination = graph.add_vertex(std::move(next));
+      graph.add_edge(cursor, destination, state_class::FiringEdge(static_cast<int>(t), 0, 0));
       cursor = destination;
       if (i == 0) {
         anchor = cursor;
@@ -385,13 +385,13 @@ state_class::SCVertex add_manual_state(state_class::SCGraph& graph, std::vector<
   state_class::StateClass state;
   state.marking = std::move(marking);
   state.id = id;
-  return boost::add_vertex(std::move(state), graph);
+  return graph.add_vertex(std::move(state));
 }
 
 void add_manual_edge(state_class::SCGraph& graph, state_class::SCVertex from,
                      state_class::SCVertex to, int transition, int dwell_min, int dwell_max) {
   state_class::FiringEdge edge(transition, dwell_min, dwell_max, dwell_min, dwell_max);
-  boost::add_edge(from, to, edge, graph);
+  graph.add_edge(from, to, edge);
 }
 
 // Two single-shot tasks with equal priority on one core, both released at

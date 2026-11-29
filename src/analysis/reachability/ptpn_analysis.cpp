@@ -293,7 +293,7 @@ bool StateClassReachabilityGraph::find_match(const StateClass& state, SCVertex& 
       return false;
     }
     for (SCVertex candidate : it->second) {
-      const StateClass& existing = boost::get(boost::vertex_name, graph_, candidate);
+      const StateClass& existing = graph_.vertex(candidate);
       if (check_inclusion(state, existing)) {
         match = candidate;
         return true;
@@ -308,7 +308,7 @@ bool StateClassReachabilityGraph::find_match(const StateClass& state, SCVertex& 
       return false;
     }
     for (SCVertex candidate : it->second) {
-      const StateClass& existing = boost::get(boost::vertex_name, graph_, candidate);
+      const StateClass& existing = graph_.vertex(candidate);
       if (check_equality(state, existing)) {
         match = candidate;
         return true;
@@ -322,7 +322,7 @@ bool StateClassReachabilityGraph::find_match(const StateClass& state, SCVertex& 
     return false;
   }
   for (SCVertex candidate : it->second) {
-    const StateClass& existing = boost::get(boost::vertex_name, graph_, candidate);
+    const StateClass& existing = graph_.vertex(candidate);
     if (can_merge_into(state, existing, mode_)) {
       match = candidate;
       return true;
@@ -335,16 +335,16 @@ SCVertex StateClassReachabilityGraph::add_state(StateClass state) {
   state.id = next_id_++;
   if (reduction_mode_ == ReductionMode::UPPER_BOUND) {
     MarkingActiveKey key{state.marking, state.priority_enabled};
-    SCVertex v = boost::add_vertex(std::move(state), graph_);
+    SCVertex v = graph_.add_vertex(std::move(state));
     vertices_by_marking_and_active_[std::move(key)].push_back(v);
     return v;
   }
   if (mode_ == CanonicalizationMode::EQUALITY) {
     const size_t hash = hash_state_class(state);
-    SCVertex v = boost::add_vertex(std::move(state), graph_);
+    SCVertex v = graph_.add_vertex(std::move(state));
     vertices_by_hash_[hash].push_back(v);
     if (response_dominance_task_ != NO_TASK) {
-      const auto& inserted = boost::get(boost::vertex_name, graph_, v);
+      const auto& inserted = graph_.vertex(v);
       if (inserted.release_index(response_dominance_task_) > 0) {
         vertices_by_marking_and_active_[{inserted.marking, inserted.priority_enabled}].push_back(v);
       }
@@ -352,7 +352,7 @@ SCVertex StateClassReachabilityGraph::add_state(StateClass state) {
     return v;
   }
   const std::vector<int> marking = state.marking;
-  SCVertex v = boost::add_vertex(std::move(state), graph_);
+  SCVertex v = graph_.add_vertex(std::move(state));
   vertices_by_marking_[marking].push_back(v);
   return v;
 }
@@ -366,8 +366,7 @@ bool StateClassReachabilityGraph::response_dominated(const StateClass& state) co
     return false;
   }
   return std::any_of(bucket->second.begin(), bucket->second.end(), [&](SCVertex vertex) {
-    return check_response_dominance(state, boost::get(boost::vertex_name, graph_, vertex),
-                                    response_dominance_task_);
+    return check_response_dominance(state, graph_.vertex(vertex), response_dominance_task_);
   });
 }
 
@@ -375,10 +374,6 @@ std::vector<StateClassReachabilityGraph::ExpansionRecord>
 StateClassReachabilityGraph::expand_vertex(SCVertex u, size_t max_states) {
   std::vector<ExpansionRecord> records;
 
-  // Extract everything needed from the source state up front instead of
-  // deep-copying the whole StateClass: with vecS vertex storage, the reference
-  // returned by boost::get is invalidated by add_vertex, so no reference into
-  // the graph may be held across add_state below.
   struct EntryBounds {
     bool has_clock = false;
     int low = 0;
@@ -389,7 +384,7 @@ StateClassReachabilityGraph::expand_vertex(SCVertex u, size_t max_states) {
   std::vector<EntryBounds> entry_bounds;
   StateClass elapsed;
   {
-    const StateClass& current = boost::get(boost::vertex_name, graph_, u);
+    const StateClass& current = graph_.vertex(u);
     elapsed = time_elapse(current);
     enabled.assign(current.priority_enabled.begin(), current.priority_enabled.end());
     entry_bounds.resize(enabled.size());
@@ -463,7 +458,7 @@ StateClassReachabilityGraph::expand_vertex(SCVertex u, size_t max_states) {
             stats_.merged_states++;
           }
         }
-        boost::add_edge(u, v, edge, graph_);
+        graph_.add_edge(u, v, edge);
         stats_.total_transitions++;
         records.push_back({v, edge, false});
         continue;
@@ -481,7 +476,7 @@ StateClassReachabilityGraph::expand_vertex(SCVertex u, size_t max_states) {
 
       v = add_state(std::move(successor));
       stats_.total_states++;
-      boost::add_edge(u, v, edge, graph_);
+      graph_.add_edge(u, v, edge);
       stats_.total_transitions++;
       records.push_back({v, edge, true});
     }
@@ -610,7 +605,7 @@ size_t StateClassReachabilityGraph::build(size_t max_states) {
     };
 
     std::priority_queue<QueueEntry, std::vector<QueueEntry>, LaterFirst> queue;
-    const size_t initial_count = static_cast<size_t>(boost::num_vertices(graph_));
+    const size_t initial_count = graph_.num_vertices();
     std::vector<long long> min_time(initial_count, 0);
     std::vector<char> settled(initial_count, 0);
     for (SCVertex v : initial_vertices_) {

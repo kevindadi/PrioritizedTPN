@@ -248,7 +248,7 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport& report) {
       }
     }
     for (auto initial : initial_vertices_) {
-      initials.push_back(boost::get(boost::vertex_name, graph_, initial).id);
+      initials.push_back(graph_.vertex(initial).id);
     }
     replay.emplace(net_);  // only execution clocks constrain this supported policy
   }

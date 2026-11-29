@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <boost/graph/adjacency_list.hpp>
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <string>
@@ -95,10 +94,9 @@ TEST(InvariantsTest, StateClassSetsLayoutAndZoneAreConsistent) {
     graph.build(5000);
     const auto& scg = graph.get_graph();
 
-    size_t vertex_count = 0;
-    for (auto [vi, vend] = boost::vertices(scg); vi != vend; ++vi) {
-      ++vertex_count;
-      const StateClass& state = boost::get(boost::vertex_name, scg, *vi);
+    size_t vertex_count = scg.num_vertices();
+    for (state_class::SCVertex vi = 0; vi < vertex_count; ++vi) {
+      const StateClass& state = scg.vertex(vi);
 
       // E_struct(M) is exactly the set of transitions enabled by the marking.
       size_t enabled_count = 0;
@@ -131,13 +129,14 @@ TEST(InvariantsTest, StateClassSetsLayoutAndZoneAreConsistent) {
     }
 
     size_t edge_count = 0;
-    for (auto [ei, eend] = boost::edges(scg); ei != eend; ++ei) {
-      ++edge_count;
-      const auto source = boost::source(*ei, scg);
-      const StateClass& state = boost::get(boost::vertex_name, scg, source);
-      const auto& edge = boost::get(boost::edge_name, scg, *ei);
-      EXPECT_TRUE(
-          state_class::contains(state.priority_enabled, static_cast<size_t>(edge.transition_id)));
+    for (state_class::SCVertex source = 0; source < scg.num_vertices(); ++source) {
+      const StateClass& state = scg.vertex(source);
+      for (const auto& rec : scg.out_edges(source)) {
+        ++edge_count;
+        const auto& edge = rec.weight;
+        EXPECT_TRUE(
+            state_class::contains(state.priority_enabled, static_cast<size_t>(edge.transition_id)));
+      }
     }
 
     EXPECT_EQ(graph.get_statistics().total_states, vertex_count);

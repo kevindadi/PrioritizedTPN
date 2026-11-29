@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -269,7 +270,7 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
       std::set<size_t> uniq;
       bool released_at_zero = false;
       for (SCVertex initial : initial_vertices_) {
-        const size_t v = boost::get(boost::vertex_name, graph_, initial).id;
+        const size_t v = graph_.vertex(initial).id;
         if (v >= state_of_.size() || state_of_[v] == nullptr) {
           continue;
         }

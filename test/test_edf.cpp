@@ -309,8 +309,8 @@ TEST(EdfTest, EdfDiffersFromRmAndDmWhenAbsoluteDeadlinesDisagree) {
   ASSERT_NE(ordinal_b, SIZE_MAX);
 
   bool found_order_constraint = false;
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = graph.get_graph().vertex(v);
     const int r_a = state.release_index(ordinal_a);
     const int r_b = state.release_index(ordinal_b);
     if (r_a <= 0 || r_b <= 0) {
@@ -635,8 +635,8 @@ TEST(EdfTest, ReleaseClockLayoutInvariantsHoldOnEveryState) {
   bool saw_two_in_flight = false;
   bool saw_no_in_flight = false;
 
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = graph.get_graph().vertex(v);
 
     ASSERT_EQ(state.zone.size(), state.clock_vars.size());
     ASSERT_EQ(state.release_clock_of_task.size(), tasks.size());

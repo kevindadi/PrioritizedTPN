@@ -104,7 +104,7 @@ void expect_rejected(const std::string& json, const std::string& message_substri
 }
 
 const StateClass& state_of(const state_class::SCGraph& graph, state_class::SCVertex vertex) {
-  return boost::get(boost::vertex_name, graph, vertex);
+  return graph.vertex(vertex);
 }
 
 bool any_task_running(const std::vector<TaskChain>& tasks, const std::vector<int>& marking,
@@ -341,12 +341,11 @@ TEST(FifoTest, EqualArrivalTiesEnumerateBothDispatchOrders) {
   bool saw_b_first = false;
   bool saw_a_waited = false;
   bool saw_b_waited = false;
-  for (auto [it, end] = boost::edges(full_graph.get_graph()); it != end; ++it) {
-    const FiringEdge& edge = boost::get(boost::edge_name, full_graph.get_graph(), *it);
-    const StateClass& source =
-        state_of(full_graph.get_graph(), boost::source(*it, full_graph.get_graph()));
-    const StateClass& target =
-        state_of(full_graph.get_graph(), boost::target(*it, full_graph.get_graph()));
+  for (size_t src = 0; src < full_graph.get_graph().num_vertices(); ++src) {
+    const StateClass& source = state_of(full_graph.get_graph(), src);
+    for (const auto& rec : full_graph.get_graph().out_edges(src)) {
+      const FiringEdge& edge = rec.weight;
+      const StateClass& target = state_of(full_graph.get_graph(), rec.target);
 
     if (edge.transition_id == static_cast<int>(a_get_core) && source.marking[a_entry] > 0 &&
         source.marking[b_entry] > 0 && target.marking[a_entry] == 0 &&
@@ -374,6 +373,7 @@ TEST(FifoTest, EqualArrivalTiesEnumerateBothDispatchOrders) {
       ASSERT_GT(r, 0);
       EXPECT_EQ(release_bounds(source, r), std::make_pair(1, 1));
       saw_b_waited = true;
+    }
     }
   }
   EXPECT_TRUE(saw_a_first);
@@ -485,8 +485,8 @@ TEST(FifoTest, FixedArrivalOrderEmitsSingleDispatchBranch) {
   ASSERT_FALSE(graph.get_statistics().truncated);
 
   const StateClass* found = nullptr;
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = state_of(graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = state_of(graph.get_graph(), v);
     if (state.marking[tasks[ordinal_l].exit_place] > 0 &&
         state.marking[tasks[ordinal_a].entry_place] > 0 &&
         state.marking[tasks[ordinal_b].entry_place] > 0) {
@@ -560,8 +560,8 @@ TEST(FifoTest, RunningJobKeepsTheCoreUntilExit) {
 
   bool saw_l_running_with_h_pending = false;
   size_t max_running = 0;
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = state_of(graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = state_of(graph.get_graph(), v);
     EXPECT_TRUE(state.suspended.empty());
 
     size_t running = 0;
@@ -621,10 +621,11 @@ TEST(FifoTest, ReleaseClockLifecycleAcrossDispatchMergeAndCompletion) {
   bool saw_dispatch_after_wait = false;
   bool saw_completion_drop = false;
 
-  for (auto [it, end] = boost::edges(graph.get_graph()); it != end; ++it) {
-    const FiringEdge& edge = boost::get(boost::edge_name, graph.get_graph(), *it);
-    const StateClass& source = state_of(graph.get_graph(), boost::source(*it, graph.get_graph()));
-    const StateClass& target = state_of(graph.get_graph(), boost::target(*it, graph.get_graph()));
+  for (size_t src = 0; src < graph.get_graph().num_vertices(); ++src) {
+    const StateClass& source = state_of(graph.get_graph(), src);
+    for (const auto& rec : graph.get_graph().out_edges(src)) {
+      const FiringEdge& edge = rec.weight;
+      const StateClass& target = state_of(graph.get_graph(), rec.target);
 
     if (edge.transition_id == static_cast<int>(a_fire)) {
       const bool source_pending = source.marking[tasks[ordinal_a].entry_place] > 0;
@@ -666,6 +667,7 @@ TEST(FifoTest, ReleaseClockLifecycleAcrossDispatchMergeAndCompletion) {
       EXPECT_EQ(target.release_index(ordinal_l), -1);
       saw_completion_drop = true;
     }
+    }
   }
 
   EXPECT_TRUE(saw_merge);
@@ -674,8 +676,8 @@ TEST(FifoTest, ReleaseClockLifecycleAcrossDispatchMergeAndCompletion) {
 
   // Release clocks exist exactly for in-flight jobs and form the canonical
   // prefix immediately after x0, in task-ordinal order.
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = state_of(graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = state_of(graph.get_graph(), v);
     ASSERT_EQ(state.zone.size(), state.clock_vars.size());
     ASSERT_EQ(state.release_clock_of_task.size(), tasks.size());
     std::vector<size_t> in_flight;

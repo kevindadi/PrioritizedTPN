@@ -1,6 +1,6 @@
 #include "export/export_dot.h"
 
-#include <boost/filesystem.hpp>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <spdlog/spdlog.h>
@@ -179,7 +179,7 @@ std::string render_dot(const PetriExportModel& model) {
 
 bool save_to_dot(const PetriExportModel& model, const std::string& file_path) {
   try {
-    boost::filesystem::path dot_filename(file_path);
+    std::filesystem::path dot_filename(file_path);
     // Parent directories are never created: an unwritable path fails the open
     // and surfaces as E-INT-002 in the caller, like the other output writers.
     std::ofstream ofs(dot_filename.string());
@@ -195,7 +195,7 @@ bool save_to_dot(const PetriExportModel& model, const std::string& file_path) {
     }
 
     spdlog::info("[PETRI_EXPORT] DOT file saved to: {}",
-                 boost::filesystem::absolute(dot_filename).string());
+                 std::filesystem::absolute(dot_filename).string());
     return true;
   } catch (const std::exception& e) {
     spdlog::error("[PETRI_EXPORT] Error saving DOT file: {}", e.what());

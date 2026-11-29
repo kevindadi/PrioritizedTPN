@@ -107,8 +107,8 @@ TEST(ResponseDominance, DistinguishesPointFromVariableFrozenProgress) {
 
 std::set<std::vector<int>> reachable_markings(const state_class::SCGraph& graph) {
   std::set<std::vector<int>> markings;
-  for (auto [it, end] = boost::vertices(graph); it != end; ++it) {
-    markings.insert(boost::get(boost::vertex_name, graph, *it).marking);
+  for (size_t v = 0; v < graph.num_vertices(); ++v) {
+    markings.insert(graph.vertex(v).marking);
   }
   return markings;
 }
@@ -288,10 +288,10 @@ TEST(ZoneMergingTest, NeverMergesAcrossDifferentActiveSets) {
   // Two initial classes, one per equal-priority tie resolution, sharing the
   // marking but selecting different active sets.
   const state_class::SCGraph& graph = merged.get_graph();
-  EXPECT_GE(boost::num_vertices(graph), 2u);
+  EXPECT_GE(graph.num_vertices(), 2u);
   std::set<state_class::TransitionSet> active_sets;
-  for (auto [it, end] = boost::vertices(graph); it != end; ++it) {
-    const state_class::StateClass& state = boost::get(boost::vertex_name, graph, *it);
+  for (size_t v = 0; v < graph.num_vertices(); ++v) {
+    const state_class::StateClass& state = graph.vertex(v);
     if (state.marking == ptpn.get_marking()) {
       active_sets.insert(state.priority_enabled);
     }

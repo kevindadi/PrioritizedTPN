@@ -19,6 +19,11 @@ ptpn_require_submodule("json" "CMakeLists.txt")
 set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
 set(JSON_Install OFF CACHE BOOL "" FORCE)
 add_subdirectory(json EXCLUDE_FROM_ALL)
+# ArthurSonzogni/nlohmann_json_cmake_fetchcontent omits nlohmann_json.natvis while
+# its CMakeLists.txt attaches it to INTERFACE_SOURCES under MSVC.
+if(TARGET nlohmann_json AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/json/nlohmann_json.natvis")
+    set_target_properties(nlohmann_json PROPERTIES INTERFACE_SOURCES "")
+endif()
 
 ptpn_require_submodule("CLI11" "CMakeLists.txt")
 set(CLI11_BUILD_TESTS OFF CACHE BOOL "" FORCE)

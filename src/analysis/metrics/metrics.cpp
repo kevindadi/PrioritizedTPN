@@ -65,32 +65,29 @@ void MetricsAnalyzer::set_periodic_certification(bool enabled) {
 }
 
 void MetricsAnalyzer::flatten_graph() {
-  num_vertices_ = boost::num_vertices(graph_);
+  num_vertices_ = graph_.num_vertices();
   out_edges_.assign(num_vertices_, {});
   state_of_.assign(num_vertices_, nullptr);
 
-  typedef boost::graph_traits<SCGraph>::vertex_iterator VIt;
-  VIt vi, vi_end;
-  for (std::tie(vi, vi_end) = boost::vertices(graph_); vi != vi_end; ++vi) {
-    const StateClass& s = boost::get(boost::vertex_name, graph_, *vi);
+  for (size_t v = 0; v < num_vertices_; ++v) {
+    const StateClass& s = graph_.vertex(v);
     state_of_[s.id] = &s;
   }
 
-  typedef boost::graph_traits<SCGraph>::edge_iterator EIt;
-  EIt ei, ei_end;
-  for (std::tie(ei, ei_end) = boost::edges(graph_); ei != ei_end; ++ei) {
-    const SCVertex src = boost::source(*ei, graph_);
-    const SCVertex tgt = boost::target(*ei, graph_);
-    const FiringEdge& fe = boost::get(boost::edge_name, graph_, *ei);
-    const size_t sid = boost::get(boost::vertex_name, graph_, src).id;
-    const size_t tid = boost::get(boost::vertex_name, graph_, tgt).id;
-    Edge e;
-    e.target = tid;
-    e.transition_id = fe.transition_id;
-    e.dwell_min = fe.dwell_min;
-    e.dwell_max = fe.dwell_max;
-    e.observed_response = fe.observed_response;
-    out_edges_[sid].push_back(e);
+  for (size_t v = 0; v < num_vertices_; ++v) {
+    const size_t sid = graph_.vertex(v).id;
+    const auto& edges = graph_.out_edges(v);
+    out_edges_[sid].reserve(edges.size());
+    for (const OutEdgeRecord& rec : edges) {
+      const size_t tid = graph_.vertex(rec.target).id;
+      Edge e;
+      e.target = tid;
+      e.transition_id = rec.weight.transition_id;
+      e.dwell_min = rec.weight.dwell_min;
+      e.dwell_max = rec.weight.dwell_max;
+      e.observed_response = rec.weight.observed_response;
+      out_edges_[sid].push_back(e);
+    }
   }
 }
 

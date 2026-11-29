@@ -1,19 +1,17 @@
 #ifndef ANALYSIS_REACHABILITY_PTPN_ANALYSIS_H
 #define ANALYSIS_REACHABILITY_PTPN_ANALYSIS_H
 
-#include <boost/graph/adjacency_list.hpp>
-#include <boost/graph/graph_traits.hpp>
+#include <ankerl/unordered_dense.h>
 #include <chrono>
 #include <cstddef>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "analysis/reachability/canonicalization.h"
+#include "analysis/reachability/flat_sc_graph.h"
 #include "analysis/reachability/scheduling/firing_rule.h"
 #include "analysis/reachability/state_class.h"
 #include "analysis/reachability/symmetry.h"
@@ -21,15 +19,7 @@
 
 namespace state_class {
 
-// Boost graph where each vertex carries a symbolic state class and each edge
-// records which transition fired.
-typedef boost::adjacency_list<boost::vecS, boost::vecS, boost::directedS,
-                              boost::property<boost::vertex_name_t, StateClass>,
-                              boost::property<boost::edge_name_t, FiringEdge>>
-    SCGraph;
-
-typedef boost::graph_traits<SCGraph>::vertex_descriptor SCVertex;
-typedef boost::graph_traits<SCGraph>::edge_descriptor SCEdge;
+using SCGraph = FlatSCGraph;
 
 // Sound one-sided reduction of the state-class graph. It is deliberately
 // separate from CanonicalizationMode: canonicalization controls how equality of
@@ -294,17 +284,18 @@ class StateClassReachabilityGraph {
     size_t operator()(const MarkingActiveKey& key) const;
   };
 
-  std::unordered_map<std::vector<int>, std::vector<SCVertex>, MarkingHash> vertices_by_marking_;
+  ankerl::unordered_dense::map<std::vector<int>, std::vector<SCVertex>, MarkingHash>
+      vertices_by_marking_;
   // Equality mode only: exact-identity hash -> candidate vertices. Collisions
   // are resolved with check_equality, so lookup is O(1) expected instead of a
   // linear scan over every zone variant of the same marking.
-  std::unordered_map<size_t, std::vector<SCVertex>> vertices_by_hash_;
+  ankerl::unordered_dense::map<size_t, std::vector<SCVertex>> vertices_by_hash_;
   // UPPER_BOUND mode only: (marking, selected active set) -> vertices.
-  std::unordered_map<MarkingActiveKey, std::vector<SCVertex>, MarkingActiveHash>
+  ankerl::unordered_dense::map<MarkingActiveKey, std::vector<SCVertex>, MarkingActiveHash>
       vertices_by_marking_and_active_;
   // UPPER_BOUND mode only: existing vertices that absorbed at least one
   // candidate, used to count `Statistics::merged_states`.
-  std::unordered_set<SCVertex> merge_targets_;
+  ankerl::unordered_dense::set<SCVertex> merge_targets_;
 
   [[nodiscard]] int effective_earliest(size_t transition) const;
   [[nodiscard]] bool response_dominated(const StateClass& state) const;

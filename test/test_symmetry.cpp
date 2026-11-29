@@ -145,8 +145,8 @@ petri::PTPN make_symmetric_pair() {
 // set is exactly the structural enabling of the marking and the clock layout
 // matches the derived indices.
 void expect_canonical_invariants(const petri::PTPN& net, const state_class::SCGraph& graph) {
-  for (auto [it, end] = boost::vertices(graph); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, graph, *it);
+  for (size_t v = 0; v < graph.num_vertices(); ++v) {
+    const StateClass& state = graph.vertex(v);
     const auto expected = state_class::Scheduling::structural_enabled(net, state.marking);
     ASSERT_EQ(state.struct_enabled, expected);
 

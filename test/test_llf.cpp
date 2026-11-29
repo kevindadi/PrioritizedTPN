@@ -356,8 +356,8 @@ TEST(LlfTest, ReleaseChangesLaxityOrderAndPreemptsTheRunningJob) {
 
   bool saw_b_running = false;
   bool saw_a_resumed = false;
-  for (auto [it, end] = boost::vertices(llf_graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, llf_graph.get_graph(), *it);
+  for (size_t v = 0; v < llf_graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = llf_graph.get_graph().vertex(v);
     const bool a_in_flight = state_class::task_in_flight(tasks[ordinal_a], state.marking);
     const bool b_in_flight = state_class::task_in_flight(tasks[ordinal_b], state.marking);
 
@@ -410,8 +410,8 @@ TEST(LlfTest, ReleaseChangesLaxityOrderAndPreemptsTheRunningJob) {
   const size_t edf_a_exec = chain_transition(edf_net, "A", 3);
   const size_t edf_b_get_core = chain_transition(edf_net, "B", 1);
   bool saw_edf_keeps_a = false;
-  for (auto [it, end] = boost::vertices(edf_graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, edf_graph.get_graph(), *it);
+  for (size_t v = 0; v < edf_graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = edf_graph.get_graph().vertex(v);
     if (state_class::task_in_flight(edf_tasks[edf_a], state.marking) &&
         state_class::task_in_flight(edf_tasks[edf_b], state.marking) &&
         state_class::contains(state.priority_enabled, edf_a_exec) &&
@@ -530,29 +530,30 @@ TEST(LlfTest, MultiSegmentPreemptionFreezesExecutionOnly) {
   bool saw_segment_continuity = false;
   bool saw_b_running = false;
   bool saw_resume = false;
-  for (auto [it, end] = boost::edges(graph.get_graph()); it != end; ++it) {
-    const auto source_vertex = boost::source(*it, graph.get_graph());
-    const auto target_vertex = boost::target(*it, graph.get_graph());
-    const state_class::FiringEdge& edge = boost::get(boost::edge_name, graph.get_graph(), *it);
-    if (static_cast<size_t>(edge.transition_id) != a_exec1) {
-      continue;
+  for (size_t source_vertex = 0; source_vertex < graph.get_graph().num_vertices(); ++source_vertex) {
+    const StateClass& source = graph.get_graph().vertex(source_vertex);
+    for (const auto& rec : graph.get_graph().out_edges(source_vertex)) {
+      const auto target_vertex = rec.target;
+      const state_class::FiringEdge& edge = rec.weight;
+      if (static_cast<size_t>(edge.transition_id) != a_exec1) {
+        continue;
+      }
+      const StateClass& target = graph.get_graph().vertex(target_vertex);
+      if (!state_class::task_in_flight(tasks[ordinal_a], target.marking)) {
+        continue;
+      }
+      // First segment completed, second starts: chi_A stays exactly -6
+      // (age 2 + remaining budget 2 - deadline 10), even though h_2 is fresh.
+      EXPECT_TRUE(chi_exact(target, ordinal_a, -6));
+      EXPECT_TRUE(chi_exact(source, ordinal_a, -6));
+      EXPECT_TRUE(state_class::contains(target.priority_enabled, a_exec2));
+      saw_segment_continuity = true;
     }
-    const StateClass& source = boost::get(boost::vertex_name, graph.get_graph(), source_vertex);
-    const StateClass& target = boost::get(boost::vertex_name, graph.get_graph(), target_vertex);
-    if (!state_class::task_in_flight(tasks[ordinal_a], target.marking)) {
-      continue;
-    }
-    // First segment completed, second starts: chi_A stays exactly -6
-    // (age 2 + remaining budget 2 - deadline 10), even though h_2 is fresh.
-    EXPECT_TRUE(chi_exact(target, ordinal_a, -6));
-    EXPECT_TRUE(chi_exact(source, ordinal_a, -6));
-    EXPECT_TRUE(state_class::contains(target.priority_enabled, a_exec2));
-    saw_segment_continuity = true;
   }
   EXPECT_TRUE(saw_segment_continuity);
 
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = graph.get_graph().vertex(v);
     const bool a_in_flight = state_class::task_in_flight(tasks[ordinal_a], state.marking);
     const bool b_in_flight = state_class::task_in_flight(tasks[ordinal_b], state.marking);
 
@@ -676,8 +677,8 @@ TEST(LlfTest, TimeElapseRateLawForExecutingWaitingAndSegmentBoundaries) {
   const size_t preempt_a_exec = chain_transition(preempt_net, "A", 3);
   const size_t preempt_b_exec = chain_transition(preempt_net, "B", 3);
   bool checked_preempted_rate = false;
-  for (auto [it, end] = boost::vertices(preempt_graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, preempt_graph.get_graph(), *it);
+  for (size_t v = 0; v < preempt_graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = preempt_graph.get_graph().vertex(v);
     if (!state_class::contains(state.priority_enabled, preempt_b_exec) ||
         !state_class::task_in_flight(preempt_tasks[preempt_a], state.marking)) {
       continue;
@@ -718,52 +719,51 @@ TEST(LlfTest, LaxityLifecycleResetsCarriesAndDropsClock) {
   bool saw_carry_segment = false;
   bool saw_completed_drop = false;
 
-  for (auto [it, end] = boost::edges(graph.get_graph()); it != end; ++it) {
-    const auto source_vertex = boost::source(*it, graph.get_graph());
-    const auto target_vertex = boost::target(*it, graph.get_graph());
-    const StateClass& source = boost::get(boost::vertex_name, graph.get_graph(), source_vertex);
-    const StateClass& target = boost::get(boost::vertex_name, graph.get_graph(), target_vertex);
+  for (size_t source_vertex = 0; source_vertex < graph.get_graph().num_vertices(); ++source_vertex) {
+    const StateClass& source = graph.get_graph().vertex(source_vertex);
+    for (const auto& rec : graph.get_graph().out_edges(source_vertex)) {
+      const auto target_vertex = rec.target;
+      const StateClass& target = graph.get_graph().vertex(target_vertex);
 
-    for (size_t ordinal = 0; ordinal < tasks.size(); ++ordinal) {
-      const bool in_source = state_class::task_in_flight(tasks[ordinal], source.marking);
-      const bool in_target = state_class::task_in_flight(tasks[ordinal], target.marking);
-      if (!in_source && in_target) {
-        // Fresh job: exactly chi = wcet - deadline.
-        ASSERT_TRUE(target.has_laxity_clock(ordinal));
-        const int expected = tasks[ordinal].wcet - tasks[ordinal].deadline;
-        EXPECT_TRUE(chi_exact(target, ordinal, expected)) << tasks[ordinal].name;
-        if (ordinal == ordinal_b) {
-          saw_fresh_b = true;
-        }
-      } else if (in_source && !in_target) {
-        // Completed job: its clock is gone and the exit place is marked.
-        EXPECT_FALSE(target.has_laxity_clock(ordinal));
-        EXPECT_GT(target.marking[tasks[ordinal].exit_place], 0);
-        saw_completed_drop = true;
-      } else if (in_source && in_target) {
-        ASSERT_TRUE(target.has_laxity_clock(ordinal));
-        const int source_index = source.laxity_index(ordinal);
-        const int target_index = target.laxity_index(ordinal);
-        ASSERT_GT(source_index, 0);
-        ASSERT_GT(target_index, 0);
-        // Firing one of the task's own chain transitions does not reset or
-        // advance chi: execution froze it (deterministic segment).
-        bool own_transition = false;
-        for (size_t transition : tasks[ordinal].transitions) {
-          if (static_cast<size_t>(
-                  boost::get(boost::edge_name, graph.get_graph(), *it).transition_id) ==
-              transition) {
-            own_transition = true;
-            break;
+      for (size_t ordinal = 0; ordinal < tasks.size(); ++ordinal) {
+        const bool in_source = state_class::task_in_flight(tasks[ordinal], source.marking);
+        const bool in_target = state_class::task_in_flight(tasks[ordinal], target.marking);
+        if (!in_source && in_target) {
+          // Fresh job: exactly chi = wcet - deadline.
+          ASSERT_TRUE(target.has_laxity_clock(ordinal));
+          const int expected = tasks[ordinal].wcet - tasks[ordinal].deadline;
+          EXPECT_TRUE(chi_exact(target, ordinal, expected)) << tasks[ordinal].name;
+          if (ordinal == ordinal_b) {
+            saw_fresh_b = true;
           }
-        }
-        if (own_transition) {
-          EXPECT_EQ(source.zone.get_constraint(0, static_cast<size_t>(source_index)),
-                    target.zone.get_constraint(0, static_cast<size_t>(target_index)));
-          EXPECT_EQ(source.zone.get_constraint(static_cast<size_t>(source_index), 0),
-                    target.zone.get_constraint(static_cast<size_t>(target_index), 0));
-          if (ordinal == ordinal_a) {
-            saw_carry_segment = true;
+        } else if (in_source && !in_target) {
+          // Completed job: its clock is gone and the exit place is marked.
+          EXPECT_FALSE(target.has_laxity_clock(ordinal));
+          EXPECT_GT(target.marking[tasks[ordinal].exit_place], 0);
+          saw_completed_drop = true;
+        } else if (in_source && in_target) {
+          ASSERT_TRUE(target.has_laxity_clock(ordinal));
+          const int source_index = source.laxity_index(ordinal);
+          const int target_index = target.laxity_index(ordinal);
+          ASSERT_GT(source_index, 0);
+          ASSERT_GT(target_index, 0);
+          // Firing one of the task's own chain transitions does not reset or
+          // advance chi: execution froze it (deterministic segment).
+          bool own_transition = false;
+          for (size_t transition : tasks[ordinal].transitions) {
+            if (static_cast<size_t>(rec.weight.transition_id) == transition) {
+              own_transition = true;
+              break;
+            }
+          }
+          if (own_transition) {
+            EXPECT_EQ(source.zone.get_constraint(0, static_cast<size_t>(source_index)),
+                      target.zone.get_constraint(0, static_cast<size_t>(target_index)));
+            EXPECT_EQ(source.zone.get_constraint(static_cast<size_t>(source_index), 0),
+                      target.zone.get_constraint(static_cast<size_t>(target_index), 0));
+            if (ordinal == ordinal_a) {
+              saw_carry_segment = true;
+            }
           }
         }
       }
@@ -777,8 +777,8 @@ TEST(LlfTest, LaxityLifecycleResetsCarriesAndDropsClock) {
   // not reset chi. (Not exercised by this net, which has no overlap; the
   // supported class rejects overlap instead.) Completed tasks never carry a
   // laxity clock in any stored state.
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = graph.get_graph().vertex(v);
     for (size_t ordinal = 0; ordinal < tasks.size(); ++ordinal) {
       EXPECT_EQ(state.has_laxity_clock(ordinal),
                 state_class::task_in_flight(tasks[ordinal], state.marking))
@@ -807,8 +807,8 @@ TEST(LlfTest, LaxityLayoutAndStateIdentity) {
   size_t identity_ordinal = SIZE_MAX;
   StateClass identity_state;
 
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = graph.get_graph().vertex(v);
     ASSERT_EQ(state.zone.size(), state.clock_vars.size());
     ASSERT_FALSE(state.clock_vars.empty());
     EXPECT_EQ(state.clock_vars.front().kind, ClockKind::Zero);
@@ -1200,8 +1200,8 @@ TEST(LlfTest, EveryStoredActiveStateEnforcesMaximumUrgency) {
     graph.build(200000);
     ASSERT_FALSE(graph.get_statistics().truncated);
     size_t checked = 0;
-    for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-      const StateClass& state = boost::get(boost::vertex_name, graph.get_graph(), *it);
+    for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+      const StateClass& state = graph.get_graph().vertex(v);
       std::vector<size_t> in_flight;
       size_t active = SIZE_MAX;
       size_t active_count = 0;

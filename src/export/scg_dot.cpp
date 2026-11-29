@@ -312,34 +312,31 @@ std::string ScgFormatter::render_dot() const {
   // A state class is a symbolic set derived from time intervals, not a concrete
   // point on a global timeline. The node therefore shows the LOCAL clock zone
   // (DBM constraints), never a fixed absolute timestamp.
-  typedef boost::graph_traits<state_class::SCGraph>::vertex_iterator VIt;
-  VIt vi, vi_end;
-  for (std::tie(vi, vi_end) = boost::vertices(graph_); vi != vi_end; ++vi) {
-    const state_class::StateClass& state = boost::get(boost::vertex_name, graph_, *vi);
+  const size_t n_vertices = graph_.num_vertices();
+  for (state_class::SCVertex v = 0; v < n_vertices; ++v) {
+    const state_class::StateClass& state = graph_.vertex(v);
     out << "  s" << state.id << " [label=" << format_state_label_html(state) << ", tooltip=\""
         << escape_dot(format_state_dump(state)) << "\"];\n";
   }
 
   out << "\n";
 
-  typedef boost::graph_traits<state_class::SCGraph>::edge_iterator EIt;
-  EIt ei, ei_end;
-  for (std::tie(ei, ei_end) = boost::edges(graph_); ei != ei_end; ++ei) {
-    const state_class::SCVertex src = boost::source(*ei, graph_);
-    const state_class::SCVertex tgt = boost::target(*ei, graph_);
-    const state_class::FiringEdge& edge = boost::get(boost::edge_name, graph_, *ei);
-    const state_class::StateClass& src_state = boost::get(boost::vertex_name, graph_, src);
-    const state_class::StateClass& tgt_state = boost::get(boost::vertex_name, graph_, tgt);
-    const std::string window =
-        "[" + std::to_string(edge.firing_min) + ", " +
-        (edge.firing_max == state_class::INF_TIME ? "inf" : std::to_string(edge.firing_max)) + "]";
-    const std::string dwell =
-        "[" + std::to_string(edge.dwell_min) + ", " +
-        (edge.dwell_max == state_class::INF_TIME ? "inf" : std::to_string(edge.dwell_max)) + "]";
-    const std::string label = format_transition_label(static_cast<size_t>(edge.transition_id)) +
-                              "\\n@" + window + " dwell=" + dwell;
-    out << "  s" << src_state.id << " -> s" << tgt_state.id << " [label=\"" << escape_dot(label)
-        << "\"];\n";
+  for (state_class::SCVertex src = 0; src < n_vertices; ++src) {
+    const state_class::StateClass& src_state = graph_.vertex(src);
+    for (const state_class::OutEdgeRecord& rec : graph_.out_edges(src)) {
+      const state_class::FiringEdge& edge = rec.weight;
+      const state_class::StateClass& tgt_state = graph_.vertex(rec.target);
+      const std::string window =
+          "[" + std::to_string(edge.firing_min) + ", " +
+          (edge.firing_max == state_class::INF_TIME ? "inf" : std::to_string(edge.firing_max)) + "]";
+      const std::string dwell =
+          "[" + std::to_string(edge.dwell_min) + ", " +
+          (edge.dwell_max == state_class::INF_TIME ? "inf" : std::to_string(edge.dwell_max)) + "]";
+      const std::string label = format_transition_label(static_cast<size_t>(edge.transition_id)) +
+                                "\\n@" + window + " dwell=" + dwell;
+      out << "  s" << src_state.id << " -> s" << tgt_state.id << " [label=\"" << escape_dot(label)
+          << "\"];\n";
+    }
   }
 
   out << "}\n";

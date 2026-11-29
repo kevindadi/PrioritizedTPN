@@ -1,4 +1,3 @@
-#include <boost/graph/adjacency_list.hpp>
 #include <gtest/gtest.h>
 #include <set>
 #include <stdexcept>
@@ -20,9 +19,8 @@ using state_class::StateClassReachabilityGraph;
 std::multiset<int> out_edge_transitions(const state_class::SCGraph& graph,
                                         state_class::SCVertex vertex) {
   std::multiset<int> result;
-  for (auto [it, end] = boost::out_edges(vertex, graph); it != end; ++it) {
-    const auto& edge = boost::get(boost::edge_name, graph, *it);
-    result.insert(edge.transition_id);
+  for (const auto& rec : graph.out_edges(vertex)) {
+    result.insert(rec.weight.transition_id);
   }
   return result;
 }
@@ -278,8 +276,7 @@ TEST(PtpnAnalysisTest, PriorityFilterFiresHighPriorityNotEarliest) {
   StateClassReachabilityGraph graph(ptpn);
   graph.build(64);
 
-  const StateClass initial =
-      boost::get(boost::vertex_name, graph.get_graph(), graph.get_initial_vertex());
+  const StateClass initial = graph.get_graph().vertex(graph.get_initial_vertex());
   EXPECT_EQ(initial.priority_enabled, (state_class::TransitionSet{1}));
   EXPECT_EQ(initial.suspended, (state_class::TransitionSet{0}));
 
@@ -482,9 +479,9 @@ TEST(PtpnAnalysisTest, SuspensionClockProjectionPreservesMetrics) {
 
   // The suspended set survives the projection; only the w_t columns disappear.
   const StateClass& projected_initial =
-      boost::get(boost::vertex_name, projected.get_graph(), projected.get_initial_vertex());
+      projected.get_graph().vertex(projected.get_initial_vertex());
   const StateClass& kept_initial =
-      boost::get(boost::vertex_name, kept.get_graph(), kept.get_initial_vertex());
+      kept.get_graph().vertex(kept.get_initial_vertex());
   EXPECT_EQ(projected_initial.suspended, (state_class::TransitionSet{0}));
   EXPECT_EQ(kept_initial.suspended, (state_class::TransitionSet{0}));
   EXPECT_FALSE(projected_initial.has_susp_clock(0));

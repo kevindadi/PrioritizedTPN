@@ -1,16 +1,14 @@
-# PTPN — Linux build image with system Boost (apt).
+# PTPN — Offline Linux build image (all third-party deps bundled in third_party/).
 #
-# Run this command from the repository root: the build context stays the repo
-# root, so all COPY paths below are relative to it.
-#
-# Build (native arch — arm64 on Apple Silicon, amd64 on Intel):
+# Run this command from the repository root after checking out submodules:
+#   git submodule update --init --recursive
 #   docker build -f Dockerfile -t ptpn .
 #
 # Force x86_64 Linux:
 #   docker build -f Dockerfile --platform linux/amd64 -t ptpn .
 #
 # Run (TDG example; test/fixtures/ is mounted at /data, the default WORKDIR):
-#   docker run --rm -v "$PWD/example:/data" ptpn tdg \
+#   docker run --rm -v "$PWD/test/fixtures:/data" ptpn tdg \
 #     -f /data/l-bench/pipeline-40t-8c-5l.json
 
 # syntax=docker/dockerfile:1
@@ -23,15 +21,10 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
-        curl \
-        git \
         g++ \
+        gcc \
         ninja-build \
         cmake \
-        libboost-all-dev \
-        zip \
-        unzip \
-        tar \
     && rm -rf /var/lib/apt/lists/*
 
 

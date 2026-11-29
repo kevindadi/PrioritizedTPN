@@ -1,4 +1,3 @@
-#include <boost/graph/adjacency_list.hpp>
 #include <gtest/gtest.h>
 #include <set>
 #include <vector>
@@ -16,8 +15,8 @@ using state_class::StateClassReachabilityGraph;
 // Collects the set of distinct markings stored in the reachability graph.
 std::set<std::vector<int>> reachable_markings(const state_class::SCGraph& graph) {
   std::set<std::vector<int>> markings;
-  for (auto [it, end] = boost::vertices(graph); it != end; ++it) {
-    markings.insert(boost::get(boost::vertex_name, graph, *it).marking);
+  for (size_t v = 0; v < graph.num_vertices(); ++v) {
+    markings.insert(graph.vertex(v).marking);
   }
   return markings;
 }

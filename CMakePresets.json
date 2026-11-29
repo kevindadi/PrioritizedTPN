@@ -9,31 +9,28 @@
     {
       "name": "windows-base",
       "hidden": true,
-      "displayName": "Windows MinGW + vcpkg (base)",
-      "description": "MinGW-w64 GCC + Ninja with the vcpkg manifest dependencies. VCPKG_ROOT points at the vcpkg checkout used on this machine; change it in one place if yours lives elsewhere.",
+      "displayName": "Windows Ninja (Offline Submodules)",
+      "description": "Ninja build using local third_party/ Git submodules with zero network/vcpkg dependencies.",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/cmake-build-debug-mingw",
-      "environment": {
-        "VCPKG_ROOT": "D:/vcpkg"
-      },
+      "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "VCPKG_TARGET_TRIPLET": "x64-mingw-dynamic"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
     },
     {
       "name": "windows-debug",
-      "displayName": "Windows MinGW Debug (Ninja + vcpkg)",
+      "displayName": "Windows Debug (Ninja)",
       "inherits": "windows-base",
+      "binaryDir": "${sourceDir}/build-debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
       }
     },
     {
       "name": "windows-release",
-      "displayName": "Windows MinGW Release (Ninja + vcpkg)",
+      "displayName": "Windows Release (Ninja)",
       "inherits": "windows-base",
-      "binaryDir": "${sourceDir}/cmake-build-release-mingw",
+      "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }

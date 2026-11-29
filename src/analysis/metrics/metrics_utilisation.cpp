@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <numeric>
+#include <set>
 
 #include "analysis/dbm/clock_state.h"
 #include "analysis/metrics/metrics.h"

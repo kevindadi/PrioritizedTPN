@@ -557,8 +557,8 @@ TEST(LlfMultiCoreTest, PreemptionIsPerCoreAndDoesNotDelayOtherCores) {
   graph.build(200000);
   ASSERT_FALSE(graph.get_statistics().truncated);
   bool saw_preemption = false;
-  for (auto [it, end] = boost::vertices(graph.get_graph()); it != end; ++it) {
-    const StateClass& state = boost::get(boost::vertex_name, graph.get_graph(), *it);
+  for (size_t v = 0; v < graph.get_graph().num_vertices(); ++v) {
+    const StateClass& state = graph.get_graph().vertex(v);
     if (!contains(state.priority_enabled, h_exec) ||
         !state_class::task_in_flight(tasks[ordinal_l], state.marking) ||
         !state_class::task_in_flight(tasks[ordinal_h], state.marking)) {
