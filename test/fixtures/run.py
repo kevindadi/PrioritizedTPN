@@ -56,7 +56,7 @@ RE_STATS_PTPN_TOTAL = re.compile(
     r"\[STATS\] PTPN pipeline \(total\):\s*(\d+)\s*ms(?: \((\d+) MB\))?"
 )
 RE_BUILD_TRUNCATED = re.compile(r"build complete:.*truncated=(true|false)")
-RE_TDG_DOT = re.compile(r"\[DOT\] Exported (\d+) nodes, (\d+) edges")
+RE_TDG_MERMAID = re.compile(r"\[MERMAID\] Exported (\d+) nodes, (\d+) edges")
 RE_MEMORY_MB = re.compile(r"\((\d+) MB\)")
 
 
@@ -467,7 +467,7 @@ def parse_lbench_log(text: str) -> dict:
         stats["scg_states"] = int(m.group(2))
         stats["scg_edges"] = int(m.group(3))
         stats["scg_dedup_hits"] = int(m.group(4))
-    if m := RE_TDG_DOT.search(text):
+    if m := RE_TDG_MERMAID.search(text):
         stats["tdg_nodes"] = int(m.group(1))
         stats["tdg_edges"] = int(m.group(2))
     for pattern in (RE_STATS_TOTAL, RE_STATS_PTPN_TOTAL):
