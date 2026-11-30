@@ -8,7 +8,7 @@
 #   docker build -f Dockerfile --platform linux/amd64 -t ptpn .
 #
 # Run (TDG example; test/fixtures/ is mounted at /data, the default WORKDIR):
-#   docker run --rm -v "$PWD/test/fixtures:/data" ptpn tdg \
+#   docker run --rm -v "$PWD/test/fixtures:/data" ptpn analyze \
 #     -f /data/l-bench/pipeline-40t-8c-5l.json
 
 # syntax=docker/dockerfile:1

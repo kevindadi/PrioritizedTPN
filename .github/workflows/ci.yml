@@ -33,9 +33,10 @@ jobs:
 
       - name: CLI smoke test
         run: |
-          ./build/ptpn tdg -f test/fixtures/motivating-examples/hw.json --no-analysis \
+          ./build/ptpn analyze -f test/fixtures/motivating-examples/hw.json --no-analysis \
             --export-tdg /tmp/hw.tdg.mmd --export-ptpn /tmp/hw.ptpn.dot --export-wcet /tmp/hw.wcet.json
           ./build/ptpn check -f test/fixtures/introduction/demo-pending.json --diagnostics json
-          ./build/ptpn describe -f test/fixtures/introduction/demo.json
-          ./build/ptpn tdg -f test/fixtures/introduction/demo.json --no-analysis \
+          ./build/ptpn inspect -f test/fixtures/introduction/demo.json
+          ./build/ptpn analyze -f test/fixtures/introduction/demo.json --no-analysis \
             --export-tdg /tmp/demo.tdg.mmd
+          ./build/ptpn explain E-VAL-015
