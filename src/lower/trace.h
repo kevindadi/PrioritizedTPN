@@ -1,0 +1,96 @@
+#ifndef PTPN_LOWER_TRACE_H
+#define PTPN_LOWER_TRACE_H
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "common/ids.h"
+#include "model/ptpn/net.h"
+#include "model/tdg/policy.h"
+
+namespace ptpn::lower {
+
+// Semantic lock span for one lock acquired by a task.
+// All downstream consumers (PIP/PCP/SRP, lock metrics, cone projection) inspect
+// these semantic sets instead of assuming fixed chain positional offsets.
+struct LockSpanTrace {
+  std::string lock_name;
+  PlaceId lock_place = kInvalidPlace;
+  std::vector<PlaceId> request_places;
+  std::vector<TransitionId> acquire_transitions;
+  std::vector<PlaceId> hold_places;
+  std::vector<TransitionId> release_transitions;
+};
+
+// Semantic provenance of one lowered TDG task inside a petri::Net.
+struct TaskTrace {
+  std::string name;
+  int core = kControlCore;
+  int priority = 0;
+  int wcet = 0;
+  int bcet = 0;
+  int period = 0;
+  int deadline = 0;
+  std::vector<std::string> locks;
+
+  PlaceId entry_place = kInvalidPlace;
+  PlaceId exit_place = kInvalidPlace;
+  std::optional<TransitionId> periodic_transition;
+  std::optional<PlaceId> period_place;
+
+  // All task-owned places (excluding shared CPU/lock resources and period_place).
+  std::vector<PlaceId> all_places;
+  // Places where a token indicates an in-flight job (all_places \ {exit_place}).
+  std::vector<PlaceId> in_flight_places;
+  // Places past entry_place (job already dispatched/admitted into service).
+  std::vector<PlaceId> admitted_places;
+
+  // All task-owned transitions (excluding periodic release, edge bridge, and sink).
+  std::vector<TransitionId> all_transitions;
+  // Timed execution segments (for utilization, busy-time, LLF rate, interference).
+  std::vector<TransitionId> exec_transitions;
+  // Transitions whose firing moves a job into exit_place.
+  std::vector<TransitionId> completion_transitions;
+
+  std::vector<LockSpanTrace> lock_spans;
+};
+
+// Complete semantic source-mapping produced by TDG -> PTPN lowering.
+// `tasks` is sorted deterministically by `TaskTrace::name`.
+struct LoweringTrace {
+  tdg::SchedulePolicy policy = tdg::SchedulePolicy::Fixed;
+  std::vector<TaskTrace> tasks;
+  std::unordered_map<std::string, TaskId> task_by_name;
+  std::vector<PlaceId> cpu_places;
+  std::unordered_map<std::string, PlaceId> lock_places;
+  std::unordered_map<std::string, std::pair<NetNodeRef, NetNodeRef>> node_spans;
+
+  [[nodiscard]] const TaskTrace* find_task(std::string_view name) const noexcept {
+    const auto it = task_by_name.find(std::string(name));
+    if (it == task_by_name.end() || it->second.index() >= tasks.size()) {
+      return nullptr;
+    }
+    return &tasks[it->second.index()];
+  }
+
+  void rebuild_index() {
+    task_by_name.clear();
+    task_by_name.reserve(tasks.size());
+    for (std::size_t i = 0; i < tasks.size(); ++i) {
+      task_by_name.emplace(tasks[i].name, TaskId{i});
+    }
+  }
+};
+
+struct LoweredSystem {
+  petri::Net net;
+  LoweringTrace trace;
+};
+
+}  // namespace ptpn::lower
+
+#endif  // PTPN_LOWER_TRACE_H

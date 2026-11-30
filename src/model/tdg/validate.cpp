@@ -1,0 +1,335 @@
+#include "model/tdg/validate.h"
+
+#include <algorithm>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+
+namespace ptpn::tdg {
+
+namespace {
+
+bool is_valid_wcet_kind(std::string_view kind) {
+  return kind == "model" || kind == "certified" || kind == "measured" || kind == "estimated" ||
+         kind == "pending";
+}
+
+std::string format_segment(const TimeSegment& seg) {
+  return "[" + std::to_string(seg.min) + ", " + std::to_string(seg.max) + "]";
+}
+
+}  // namespace
+
+ValidationResult validate_graph(const Graph& graph, bool allow_pending_time,
+                                Diagnostics* diagnostics) {
+  ValidationResult result;
+  if (diagnostics != nullptr) {
+    diagnostics->remove_category("validation");
+  }
+
+  const auto add_error = [&](std::string code, std::string message,
+                             std::optional<std::string> subject = std::nullopt,
+                             std::optional<std::string> fix = std::nullopt) {
+    result.add_error(message);
+    if (diagnostics != nullptr) {
+      diagnostics->add(std::move(code), std::move(message), std::move(subject), std::nullopt,
+                       std::move(fix));
+    }
+  };
+
+  const auto add_warning = [&](std::string code, std::string message,
+                               std::optional<std::string> subject = std::nullopt,
+                               std::optional<std::string> fix = std::nullopt) {
+    result.add_warning(message);
+    if (diagnostics != nullptr) {
+      diagnostics->add_warning(std::move(code), std::move(message), std::move(subject),
+                               std::nullopt, std::move(fix));
+    }
+  };
+
+  if (graph.platform.task_place_capacity < 1) {
+    add_error("E-VAL-001",
+              "task_place_capacity must be >= 1, got " +
+                  std::to_string(graph.platform.task_place_capacity),
+              "config:task_place_capacity",
+              "set configuration.task_place_capacity to 1 (one in-flight job per task)");
+  }
+
+  if (graph.platform.num_cpus < 1) {
+    add_error("E-VAL-002",
+              "num_cpus must be >= 1, got " + std::to_string(graph.platform.num_cpus),
+              "config:num_cpus", "set configuration.num_cpus to at least 1");
+  }
+
+  if (graph.platform.cores_per_cpu < 1) {
+    add_error("E-VAL-003",
+              "cores_per_cpu must be >= 1, got " + std::to_string(graph.platform.cores_per_cpu),
+              "config:cores_per_cpu",
+              "set configuration.cores_per_cpu to a positive value (1 is the supported value)");
+  }
+
+  if (graph.has_policy && graph.policy == SchedulePolicy::Unknown) {
+    add_error("E-VAL-034", "Unknown scheduling policy: '" + graph.raw_policy + "'",
+              "config:policy",
+              "use fixed, fixed_prior_with_restart, fixed_prior_with_resume, fifo, rm, dm, edf, "
+              "llf, pip, pcp, or srp");
+  }
+
+  const int max_core = std::max(0, graph.platform.num_cpus - 1);
+  const std::set<std::string> defined_locks(graph.shared_locks.begin(), graph.shared_locks.end());
+  std::set<std::string> node_ids;
+  std::unordered_map<std::string, bool> is_task_by_id;
+
+  for (const Node& node : graph.nodes()) {
+    const std::string& id = node_id(node);
+    if (!node_ids.insert(id).second) {
+      add_error("E-VAL-004", "Duplicate node ID: " + id, "node:" + id,
+                "rename one of the duplicate nodes or remove the duplicate");
+    }
+
+    if (const auto* task = as_task(node)) {
+      is_task_by_id.try_emplace(id, true);
+
+      if (task->core < 0 || task->core > max_core) {
+        add_error("E-VAL-006",
+                  "Invalid core number for node " + id + ": " + std::to_string(task->core) +
+                      " (valid range: 0-" + std::to_string(max_core) + ")",
+                  "task:" + id,
+                  "set core to an integer in [0, num_cpus-1] (or remove it to use core 0)");
+      }
+
+      if (task->has_deadline && task->deadline < 0) {
+        add_error("E-VAL-007",
+                  "Invalid deadline for node " + id + ": " + std::to_string(task->deadline) +
+                      " (must be >= 0)",
+                  "task:" + id, "set deadline to a non-negative value or remove the field");
+      }
+
+      if (task->has_allowed_cores) {
+        if (task->allowed_cores.empty()) {
+          add_error("E-VAL-008", "Node " + id + " has an empty allowed_cores array", "task:" + id,
+                    "list at least one core in allowed_cores or remove the field");
+        }
+
+        std::set<int> seen_cores;
+        for (const int allowed_core : task->allowed_cores) {
+          if (allowed_core < 0 || allowed_core > max_core) {
+            add_error("E-VAL-009",
+                      "Invalid allowed core for node " + id + ": " + std::to_string(allowed_core) +
+                          " (valid range: 0-" + std::to_string(max_core) + ")",
+                      "task:" + id, "list only cores in [0, num_cpus-1] in allowed_cores");
+          }
+          if (!seen_cores.insert(allowed_core).second) {
+            add_error("E-VAL-010",
+                      "Duplicate allowed core for node " + id + ": " + std::to_string(allowed_core),
+                      "task:" + id, "remove duplicate entries from allowed_cores");
+          }
+        }
+
+        if (!task->allowed_cores.empty() && task->has_core &&
+            !seen_cores.contains(task->core)) {
+          add_error("E-VAL-011",
+                    "Core " + std::to_string(task->core) + " of node " + id +
+                        " is not in its allowed_cores domain",
+                    "task:" + id,
+                    "include the task's core in allowed_cores or set core to an allowed one");
+        }
+      }
+
+      if (!is_valid_wcet_kind(task->wcet.kind)) {
+        add_error("E-VAL-012",
+                  "Invalid wcet_kind for node " + id + ": '" + task->wcet.kind +
+                      "' (expected model, certified, measured, estimated, or pending)",
+                  "task:" + id, "use model, certified, measured, estimated, or pending");
+      }
+
+      for (const std::string& lock : task->locks) {
+        if (!defined_locks.contains(lock)) {
+          add_error("E-VAL-013", "Node " + id + " uses undefined lock: " + lock, "lock:" + lock,
+                    "add the lock to configuration.shared_locks or remove it from the task");
+        }
+        if (lock_kind_from_name(lock) == LockKind::Unknown) {
+          add_error("E-VAL-014",
+                    "Node " + id + " uses invalid lock prefix '" + lock +
+                        "': must start with 'mutex' or 'spin'",
+                    "lock:" + lock, "rename the lock to start with 'mutex' or 'spin'");
+        }
+      }
+
+      const int expected_count = expected_time_segment_count(task->locks.size());
+      const int actual_count = static_cast<int>(task->time.size());
+      const bool is_pending = (task->wcet.kind == "pending" && task->time.empty());
+      if (is_pending) {
+        if (!allow_pending_time) {
+          add_error("E-VAL-015",
+                    "Node " + id +
+                        " has pending timing (wcet_kind='pending' with empty time; expected " +
+                        std::to_string(expected_count) + " interval(s))",
+                    "task:" + id,
+                    "fill time with 2*lock_count+1 [min, max] intervals and update wcet_kind");
+        }
+      } else if (actual_count != expected_count) {
+        add_error("E-VAL-015",
+                  "Node " + id + " has " + std::to_string(task->locks.size()) + " lock(s) but " +
+                      std::to_string(actual_count) + " time interval(s) (expected " +
+                      std::to_string(expected_count) + ")",
+                  "task:" + id, "provide 2*lock_count+1 time intervals (pre/CS/post per lock)");
+      }
+
+      for (const TimeSegment& seg : task->time) {
+        if (seg.min < 0 || seg.min > seg.max) {
+          add_error("E-VAL-016",
+                    "Invalid time interval for node " + id + ": " + format_segment(seg),
+                    "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+        }
+      }
+      continue;
+    }
+
+    const auto& sync = std::get<SyncNodeSpec>(node);
+    is_task_by_id.try_emplace(id, false);
+    if (sync.kind == SyncNodeSpec::Kind::Unknown) {
+      add_error("E-VAL-005", "Unknown node type: " + sync.raw_type + " for node " + id,
+                "node:" + id, "use one of: task, fork, join, empty");
+    }
+
+    for (const std::string& lock : sync.locks) {
+      if (!defined_locks.contains(lock)) {
+        add_error("E-VAL-013", "Node " + id + " uses undefined lock: " + lock, "lock:" + lock,
+                  "add the lock to configuration.shared_locks or remove it from the task");
+      }
+      if (lock_kind_from_name(lock) == LockKind::Unknown) {
+        add_error("E-VAL-014",
+                  "Node " + id + " uses invalid lock prefix '" + lock +
+                      "': must start with 'mutex' or 'spin'",
+                  "lock:" + lock, "rename the lock to start with 'mutex' or 'spin'");
+      }
+    }
+
+    if (sync.parsed_time_count > 0 && (sync.time.min < 0 || sync.time.min > sync.time.max)) {
+      add_error("E-VAL-016",
+                "Invalid time interval for node " + id + ": " + format_segment(sync.time),
+                "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+    }
+
+    if (sync.kind == SyncNodeSpec::Kind::Fork || sync.kind == SyncNodeSpec::Kind::Join) {
+      const std::string kind_str = sync.kind == SyncNodeSpec::Kind::Fork ? "fork" : "join";
+      if (!sync.locks.empty()) {
+        add_warning("E-VAL-028",
+                    "Node " + id + " is " + kind_str + " but declares locks (ignored)",
+                    "node:" + id, "remove locks from fork/join nodes");
+      }
+      if (sync.parsed_time_count > 1) {
+        add_warning("E-VAL-029",
+                    "Node " + id + " is " + kind_str +
+                        " with multiple time intervals; only the first is used",
+                    "node:" + id, "keep at most one time interval for a fork/join node");
+      }
+      if (sync.has_core && sync.core != kControlCore && (sync.core < 0 || sync.core > max_core)) {
+        add_error("E-VAL-017",
+                  "Invalid core number for " + kind_str + " node " + id + ": " +
+                      std::to_string(sync.core) + " (valid: -1 for control core, or 0-" +
+                      std::to_string(max_core) + ")",
+                  "node:" + id, "use -1 (control core) or a core in [0, num_cpus-1]");
+      }
+    }
+  }
+
+  for (const EdgeSpec& edge : graph.edges) {
+    const std::string edge_subject = "edge:" + edge.source + "->" + edge.target;
+    if (!node_ids.contains(edge.source)) {
+      add_error("E-VAL-018", "Edge references unknown source node: " + edge.source, edge_subject,
+                "add a node with this id or fix the edge source");
+    }
+    if (!node_ids.contains(edge.target)) {
+      add_error("E-VAL-019", "Edge references unknown target node: " + edge.target, edge_subject,
+                "add a node with this id or fix the edge target");
+    }
+  }
+
+  for (const StartBinding& start : graph.start_bindings) {
+    if (!node_ids.contains(start.task)) {
+      add_error("E-VAL-020", "Start task references unknown node: " + start.task,
+                "task:" + start.task, "reference an existing node id");
+      continue;
+    }
+    if (!is_task_by_id.at(start.task)) {
+      add_error("E-VAL-021", "Start task must reference a task node: " + start.task,
+                "task:" + start.task, "reference a node with type 'task'");
+      continue;
+    }
+    if (start.tokens < 0) {
+      add_error("E-VAL-022", "Start task token count must be non-negative: " + start.task,
+                "task:" + start.task, "set tokens to a non-negative integer");
+    }
+    if (graph.has_incoming_edge(start.task)) {
+      add_warning("E-VAL-030", "Start task " + start.task + " has predecessor edges",
+                  "task:" + start.task, "remove predecessor edges or remove the start binding");
+    }
+  }
+
+  for (const std::string& end_task : graph.end_tasks) {
+    if (!node_ids.contains(end_task)) {
+      add_error("E-VAL-023", "End task references unknown node: " + end_task, "task:" + end_task,
+                "reference an existing node id");
+      continue;
+    }
+    if (!is_task_by_id.at(end_task)) {
+      add_error("E-VAL-024", "End task must reference a task node: " + end_task, "task:" + end_task,
+                "reference a node with type 'task'");
+      continue;
+    }
+    if (graph.has_outgoing_edge(end_task)) {
+      add_warning("E-VAL-031", "End task " + end_task + " has successor edges", "task:" + end_task,
+                  "remove successor edges or remove the end binding");
+    }
+  }
+
+  for (const PeriodicBinding& periodic : graph.periodic_bindings) {
+    if (!node_ids.contains(periodic.task)) {
+      add_error("E-VAL-025", "Periodic task references unknown node: " + periodic.task,
+                "task:" + periodic.task, "reference an existing node id");
+      continue;
+    }
+    if (!is_task_by_id.at(periodic.task)) {
+      add_error("E-VAL-026", "Periodic task must reference a task node: " + periodic.task,
+                "task:" + periodic.task, "reference a node with type 'task'");
+      continue;
+    }
+    if (periodic.period <= 0) {
+      add_error("E-VAL-027", "Periodic task period must be positive: " + periodic.task,
+                "task:" + periodic.task, "set a positive period for the periodic binding");
+    }
+  }
+
+  const bool has_tasks =
+      std::any_of(graph.nodes().begin(), graph.nodes().end(),
+                  [](const Node& n) { return as_task(n) != nullptr; });
+  if (!has_tasks && !graph.nodes().empty()) {
+    add_warning("E-VAL-032", "No task nodes found in graph", "system:nodes",
+                "add at least one node with type 'task'");
+  }
+
+  return result;
+}
+
+std::vector<PendingMeasurement> collect_pending_measurements(const Graph& graph) {
+  std::vector<PendingMeasurement> pending;
+  for (const Node& node : graph.nodes()) {
+    const auto* task = as_task(node);
+    if (task == nullptr || task->wcet.kind != "pending" || !task->time.empty()) {
+      continue;
+    }
+    PendingMeasurement entry;
+    entry.task = task->id;
+    entry.expected_segments = expected_time_segment_count(task->locks.size());
+    entry.locks = task->locks;
+    entry.wcet_method = task->wcet.method;
+    entry.wcet_artifact = task->wcet.artifact;
+    pending.push_back(std::move(entry));
+  }
+  return pending;
+}
+
+}  // namespace ptpn::tdg

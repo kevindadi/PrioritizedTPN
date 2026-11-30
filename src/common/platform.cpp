@@ -1,4 +1,6 @@
 #if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
 #  include <windows.h>
 #  include <psapi.h>
 #elif defined(__APPLE__)
@@ -8,20 +10,21 @@
 #  include <sys/resource.h>
 #endif
 
-#include "common/memory.h"
+#include "common/platform.h"
 
 namespace ptpn {
 
 std::size_t get_memory_usage_mb() {
 #if defined(_WIN32)
   PROCESS_MEMORY_COUNTERS pmc;
-  if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+  if (GetCurrentProcess() != nullptr &&
+      GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
     return pmc.WorkingSetSize / 1024 / 1024;
   }
   return 0;
 #elif defined(__APPLE__)
   const task_t task = mach_task_self();
-  struct task_basic_info t_info{};
+  struct task_basic_info t_info {};
   mach_msg_type_number_t t_info_count = TASK_BASIC_INFO_COUNT;
   if (task_info(task, TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&t_info), &t_info_count) ==
       KERN_SUCCESS) {
@@ -29,12 +32,30 @@ std::size_t get_memory_usage_mb() {
   }
   return 0;
 #else
-  struct rusage usage;
+  struct rusage usage {};
   if (getrusage(RUSAGE_SELF, &usage) == 0) {
     return static_cast<std::size_t>(usage.ru_maxrss) / 1024;
   }
   return 0;
 #endif
+}
+
+bool finish_output(std::ofstream& out) {
+  out.flush();
+  if (!out) {
+    return false;
+  }
+  out.close();
+  return static_cast<bool>(out);
+}
+
+bool write_text_file(const std::string& path, std::string_view contents) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out.is_open()) {
+    return false;
+  }
+  out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+  return finish_output(out);
 }
 
 }  // namespace ptpn
