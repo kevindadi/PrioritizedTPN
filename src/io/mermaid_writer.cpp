@@ -1,22 +1,20 @@
-#include "export/tdg_mermaid.h"
+#include "io/mermaid_writer.h"
 
 #include <algorithm>
 #include <cctype>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
 #include <string>
-#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include <spdlog/spdlog.h>
+#include "common/platform.h"
+#include "model/tdg/policy.h"
 
-#include "common/checked_output.h"
-#include "model/tdg.h"
+namespace ptpn::io {
 
 namespace {
 
@@ -69,6 +67,10 @@ std::string escape_mermaid_label(const std::string& text) {
   return escaped;
 }
 
+std::string format_time_range(const tdg::TimeSegment& seg) {
+  return "[" + std::to_string(seg.min) + ", " + std::to_string(seg.max) + "]";
+}
+
 std::string format_segment_label(int index, const std::vector<std::string>& locks) {
   const int lock_count = static_cast<int>(locks.size());
   if (lock_count == 0) {
@@ -96,12 +98,12 @@ std::string format_segment_label(int index, const std::vector<std::string>& lock
 }
 
 std::string lock_type_tag(const std::string& lock_name) {
-  switch (get_lock_type(lock_name)) {
-    case LockType::MUTEX:
+  switch (tdg::lock_kind_from_name(lock_name)) {
+    case tdg::LockKind::Mutex:
       return "[M]";
-    case LockType::SPIN:
+    case tdg::LockKind::Spin:
       return "[S]";
-    case LockType::UNKNOWN:
+    case tdg::LockKind::Unknown:
     default:
       return "[?]";
   }
@@ -109,7 +111,7 @@ std::string lock_type_tag(const std::string& lock_name) {
 
 std::string format_locks(const std::vector<std::string>& locks) {
   std::ostringstream oss;
-  for (size_t i = 0; i < locks.size(); ++i) {
+  for (std::size_t i = 0; i < locks.size(); ++i) {
     if (i > 0) {
       oss << ' ';
     }
@@ -118,35 +120,33 @@ std::string format_locks(const std::vector<std::string>& locks) {
   return oss.str();
 }
 
-std::string build_task_label(
-    const TaskNode& task, const tdg::TDG& tdg, const std::set<std::string>& start_names,
-    const std::set<std::string>& end_names,
-    const std::unordered_map<std::string, int>& periodic_map) {
+std::string build_task_label(const tdg::TaskSpec& task, const std::set<std::string>& start_names,
+                             const std::set<std::string>& end_names,
+                             const std::unordered_map<std::string, int>& periodic_map) {
   std::ostringstream line1;
-  line1 << task.name;
-  if (start_names.count(task.name) > 0) {
+  line1 << task.id;
+  if (start_names.contains(task.id)) {
     line1 << " [start]";
   }
-  if (end_names.count(task.name) > 0) {
+  if (end_names.contains(task.id)) {
     line1 << " [end]";
   }
 
   std::ostringstream line2;
   line2 << "prio=" << task.priority;
-  if (const auto pit = periodic_map.find(task.name); pit != periodic_map.end()) {
+  if (const auto pit = periodic_map.find(task.id); pit != periodic_map.end()) {
     line2 << " period=" << pit->second;
   }
   if (task.deadline > 0) {
     line2 << " dl=" << task.deadline;
   }
-  if (const auto ait = tdg.task_allowed_cores.find(task.name);
-      ait != tdg.task_allowed_cores.end() && ait->second.size() > 1) {
+  if (task.allowed_cores.size() > 1) {
     line2 << " cores={";
-    for (size_t i = 0; i < ait->second.size(); ++i) {
+    for (std::size_t i = 0; i < task.allowed_cores.size(); ++i) {
       if (i > 0) {
         line2 << ',';
       }
-      line2 << ait->second[i];
+      line2 << task.allowed_cores[i];
     }
     line2 << '}';
   }
@@ -155,11 +155,11 @@ std::string build_task_label(
   if (task.time.empty()) {
     line3 << "time=pending";
   } else {
-    for (size_t i = 0; i < task.time.size(); ++i) {
+    for (std::size_t i = 0; i < task.time.size(); ++i) {
       if (i > 0) {
         line3 << ", ";
       }
-      line3 << format_segment_label(static_cast<int>(i), task.lock) << '='
+      line3 << format_segment_label(static_cast<int>(i), task.locks) << '='
             << format_time_range(task.time[i]);
     }
   }
@@ -167,66 +167,65 @@ std::string build_task_label(
   std::string label = escape_mermaid_label(line1.str()) + "\\n" +
                       escape_mermaid_label(line2.str()) + "\\n" +
                       escape_mermaid_label(line3.str());
-  if (!task.lock.empty()) {
-    label += "\\n" + escape_mermaid_label("locks=" + format_locks(task.lock));
+  if (!task.locks.empty()) {
+    label += "\\n" + escape_mermaid_label("locks=" + format_locks(task.locks));
   }
   return label;
 }
 
-void write_node_declaration(
-    std::ostringstream& oss, const std::string& indent, const NodeType& node, const tdg::TDG& tdg,
-    const std::set<std::string>& start_names, const std::set<std::string>& end_names,
-    const std::unordered_map<std::string, int>& periodic_map) {
-  visit_node(node, [&](const auto& typed_node) {
-    using Node = std::decay_t<decltype(typed_node)>;
-    const std::string id = mermaid_node_id(typed_node.name);
-    if constexpr (std::is_same_v<Node, TaskNode>) {
-      oss << indent << id << "[\""
-          << build_task_label(typed_node, tdg, start_names, end_names, periodic_map) << "\"]\n";
-    } else if constexpr (std::is_same_v<Node, ForkTask>) {
-      oss << indent << id << "{{\"" << escape_mermaid_label(typed_node.name) << "\\nfork\"}}\n";
-    } else if constexpr (std::is_same_v<Node, JoinTask>) {
-      oss << indent << id << "{{\"" << escape_mermaid_label(typed_node.name) << "\\njoin\"}}\n";
+void write_node_declaration(std::ostringstream& oss, const std::string& indent,
+                            const tdg::Node& node, const std::set<std::string>& start_names,
+                            const std::set<std::string>& end_names,
+                            const std::unordered_map<std::string, int>& periodic_map) {
+  if (const auto* task = tdg::as_task(node)) {
+    const std::string id = mermaid_node_id(task->id);
+    oss << indent << id << "[\"" << build_task_label(*task, start_names, end_names, periodic_map)
+        << "\"]\n";
+  } else if (const auto* sync = tdg::as_sync(node)) {
+    const std::string id = mermaid_node_id(sync->id);
+    if (sync->kind == tdg::SyncNodeSpec::Kind::Fork) {
+      oss << indent << id << "{{\"" << escape_mermaid_label(sync->id) << "\\nfork\"}}\n";
+    } else if (sync->kind == tdg::SyncNodeSpec::Kind::Join) {
+      oss << indent << id << "{{\"" << escape_mermaid_label(sync->id) << "\\njoin\"}}\n";
     } else {
-      oss << indent << id << "([\"" << escape_mermaid_label(typed_node.name) << "\\nempty\"])\n";
+      oss << indent << id << "([\"" << escape_mermaid_label(sync->id) << "\\nempty\"])\n";
     }
-  });
+  }
 }
 
-int node_core_group(const NodeType& node) {
-  return visit_node(node, [](const auto& typed_node) -> int {
-    using Node = std::decay_t<decltype(typed_node)>;
-    if constexpr (std::is_same_v<Node, TaskNode>) {
-      return typed_node.core;
-    } else if constexpr (std::is_same_v<Node, ForkTask> || std::is_same_v<Node, JoinTask>) {
-      return typed_node.core >= 0 ? typed_node.core : -1;
-    } else {
-      return -1;
+int node_core_group(const tdg::Node& node) {
+  if (const auto* task = tdg::as_task(node)) {
+    return task->core;
+  }
+  if (const auto* sync = tdg::as_sync(node)) {
+    if (sync->kind == tdg::SyncNodeSpec::Kind::Fork ||
+        sync->kind == tdg::SyncNodeSpec::Kind::Join) {
+      return sync->core >= 0 ? sync->core : -1;
     }
-  });
+  }
+  return -1;
 }
 
 }  // namespace
 
-namespace tdg {
-
-std::string to_mermaid_string(const TDG& tdg) {
+std::string format_tdg_mermaid(const tdg::Graph& graph) {
   std::set<std::string> start_names;
-  for (const auto& binding : tdg.start_tasks) {
+  for (const auto& binding : graph.start_bindings) {
     if (binding.tokens > 0) {
       start_names.insert(binding.task);
     }
   }
-  std::set<std::string> end_names(tdg.end_tasks.begin(), tdg.end_tasks.end());
+  std::set<std::string> end_names(graph.end_tasks.begin(), graph.end_tasks.end());
   std::unordered_map<std::string, int> periodic_map;
-  for (const auto& binding : tdg.periodic_tasks) {
+  for (const auto& binding : graph.periodic_bindings) {
     periodic_map[binding.task] = binding.period;
   }
 
-  std::map<int, std::vector<std::pair<std::string, const NodeType*>>> core_groups;
-  std::vector<std::pair<std::string, const NodeType*>> unpinned_nodes;
+  std::map<int, std::vector<std::pair<std::string, const tdg::Node*>>> core_groups;
+  std::vector<std::pair<std::string, const tdg::Node*>> unpinned_nodes;
 
-  for (const auto& [name, node] : tdg.nodes_type) {
+  for (const auto& node : graph.nodes()) {
+    const std::string& name = tdg::node_id(node);
     const int core = node_core_group(node);
     if (core >= 0) {
       core_groups[core].emplace_back(name, &node);
@@ -249,22 +248,22 @@ std::string to_mermaid_string(const TDG& tdg) {
     oss << "  subgraph core_" << core << "[\"Core " << core << "\"]\n";
     for (const auto& [name, node] : nodes) {
       (void)name;
-      write_node_declaration(oss, "    ", *node, tdg, start_names, end_names, periodic_map);
+      write_node_declaration(oss, "    ", *node, start_names, end_names, periodic_map);
     }
     oss << "  end\n";
   }
 
   for (const auto& [name, node] : unpinned_nodes) {
     (void)name;
-    write_node_declaration(oss, "  ", *node, tdg, start_names, end_names, periodic_map);
+    write_node_declaration(oss, "  ", *node, start_names, end_names, periodic_map);
   }
 
-  std::vector<const TdgEdge*> edges;
-  edges.reserve(tdg.tdg_edges.size());
-  for (const auto& edge : tdg.tdg_edges) {
+  std::vector<const tdg::EdgeSpec*> edges;
+  edges.reserve(graph.edges.size());
+  for (const auto& edge : graph.edges) {
     edges.push_back(&edge);
   }
-  std::sort(edges.begin(), edges.end(), [](const TdgEdge* lhs, const TdgEdge* rhs) {
+  std::sort(edges.begin(), edges.end(), [](const tdg::EdgeSpec* lhs, const tdg::EdgeSpec* rhs) {
     if (lhs->source != rhs->source) {
       return lhs->source < rhs->source;
     }
@@ -277,7 +276,7 @@ std::string to_mermaid_string(const TDG& tdg) {
     return lhs->style < rhs->style;
   });
 
-  for (const TdgEdge* edge : edges) {
+  for (const tdg::EdgeSpec* edge : edges) {
     const std::string src = mermaid_node_id(edge->source);
     const std::string dst = mermaid_node_id(edge->target);
     oss << "  " << src << ' ';
@@ -300,26 +299,8 @@ std::string to_mermaid_string(const TDG& tdg) {
   return oss.str();
 }
 
-bool export_to_mermaid(const TDG& tdg, const std::string& output_path) {
-  spdlog::info("[MERMAID] Exporting to: {}", output_path);
-
-  std::ofstream file(output_path);
-  if (!file.is_open()) {
-    spdlog::error("[MERMAID] Failed to create file: {}", output_path);
-    return false;
-  }
-
-  file << to_mermaid_string(tdg);
-  // Flush and close before logging success so delayed write errors (for
-  // example ENOSPC on /dev/full) are observed.
-  if (!ptpn::finish_output(file)) {
-    spdlog::error("[MERMAID] Failed to write file: {}", output_path);
-    return false;
-  }
-
-  spdlog::info("[MERMAID] Exported {} nodes, {} edges to {}", tdg.nodes_type.size(),
-               tdg.tdg_edges.size(), output_path);
-  return true;
+bool write_tdg_mermaid(const tdg::Graph& graph, const std::string& path) {
+  return write_text_file(path, format_tdg_mermaid(graph));
 }
 
-}  // namespace tdg
+}  // namespace ptpn::io

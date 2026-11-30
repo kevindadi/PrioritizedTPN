@@ -1,0 +1,690 @@
+#include "cli/commands.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <spdlog/spdlog.h>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "common/diagnostic_codes.h"
+#include "common/diagnostics.h"
+#include "common/platform.h"
+#include "engine/explorer.h"
+#include "io/dot_writers.h"
+#include "io/json_writers.h"
+#include "io/mermaid_writer.h"
+#include "io/tdg_json_reader.h"
+#include "model/ptpn/net.h"
+#include "model/tdg/policy.h"
+#include "model/tdg/validate.h"
+#include "verify/allocation.h"
+#include "verify/metrics.h"
+#include "verify/workflows.h"
+
+namespace ptpn::cli {
+
+namespace {
+
+struct DiagnosticsCliOptions {
+  std::string output;
+  std::string file;
+
+  [[nodiscard]] bool engaged() const noexcept {
+    return !output.empty() || !file.empty();
+  }
+};
+
+void add_diagnostics_flags(CLI::App* cmd, DiagnosticsCliOptions& opts) {
+  cmd->add_option("--diagnostics", opts.output,
+                  "Emit versioned diagnostics JSON envelope on stdout (json)")
+      ->check(CLI::IsMember({"json"}));
+  cmd->add_option("--diagnostics-file", opts.file,
+                  "Write versioned diagnostics JSON envelope to PATH");
+}
+
+tdg::SchedulePolicy parse_policy_flag(const std::string& value) {
+  const tdg::SchedulePolicy parsed = tdg::parse_schedule_policy(value);
+  if (parsed == tdg::SchedulePolicy::Unknown) {
+    throw CLI::ValidationError(
+        value,
+        "Expected fixed, fixed_prior_with_restart, fixed_prior_with_resume, fifo, rm, dm, edf, "
+        "llf, pip, pcp, or srp");
+  }
+  return parsed;
+}
+
+engine::CanonicalizationMode parse_canonicalization_flag(const std::string& value) {
+  if (value == "max-lower") {
+    return engine::CanonicalizationMode::MaxLowerBound;
+  }
+  if (value == "intersection") {
+    return engine::CanonicalizationMode::Intersection;
+  }
+  return engine::CanonicalizationMode::Equality;
+}
+
+verify::WorkflowReduction parse_reduction_flag(const std::string& value) {
+  if (value == "upper-bound") {
+    return verify::WorkflowReduction::UpperBound;
+  }
+  if (value == "cone") {
+    return verify::WorkflowReduction::Cone;
+  }
+  if (value == "symmetry") {
+    return verify::WorkflowReduction::Symmetry;
+  }
+  if (value == "screen") {
+    return verify::WorkflowReduction::Screen;
+  }
+  return verify::WorkflowReduction::None;
+}
+
+verify::AllocationObjective parse_objective_flag(const std::string& value) {
+  if (value == "max-utilization") {
+    return verify::AllocationObjective::MaxUtilization;
+  }
+  if (value == "max-load") {
+    return verify::AllocationObjective::MaxLoad;
+  }
+  return verify::AllocationObjective::MaxWcrt;
+}
+
+int emit_write_failure(Diagnostics* diagnostics, const std::string& label, const std::string& path) {
+  spdlog::warn("[OUTPUT] Failed to write {} to {}", label, path);
+  std::cerr << "ERROR: Failed to write " << label << ": " << path << '\n';
+  if (diagnostics != nullptr) {
+    diagnostics->add("E-INT-002", "failed to write " + label + ": " + path, "output:" + path,
+                     std::nullopt, "check that the output path is writable");
+    return diagnostics->exit_code();
+  }
+  return 1;
+}
+
+// --- analyze (alias: tdg) --------------------------------------------------
+
+class AnalyzeCommand final : public CommandHandler {
+ public:
+  CLI::App* register_on(CLI::App& root) override {
+    app_ = root.add_subcommand("analyze", "Lower and analyze a TDG JSON model");
+    app_->alias("tdg");
+
+    app_->add_option("-f,--file", input_file_, "Input TDG JSON file")->required(true);
+    app_->add_option("-m,--max-states", max_states_,
+                     "Maximum number of state classes (default: 10000)");
+    app_->add_flag("--no-analysis", skip_analysis_, "Skip state-class reachability analysis");
+    app_->add_flag("--certify-periodic", certify_periodic_,
+                   "Search for a concrete positive-time periodic noncompletion witness");
+    app_->add_flag("--debug", debug_, "Enable debug logging");
+    app_->add_option("--canonicalization", canonicalization_,
+                     "Canonicalization mode: equality, max-lower, intersection")
+        ->check(CLI::IsMember({"equality", "max-lower", "intersection"}));
+    app_->add_option("--reduction", reduction_,
+                     "Reduction: none, upper-bound, cone, symmetry, screen")
+        ->check(CLI::IsMember({"none", "upper-bound", "cone", "symmetry", "screen"}));
+    app_->add_flag("--extrapolation", extrapolation_, "Enable k-extrapolation of clock zones");
+    app_->add_flag("--keep-suspension-clocks", keep_suspension_clocks_,
+                   "Keep suspension clocks w_t in the state-class DBM");
+    app_->add_option("--horizon", time_horizon_, "WCRT time horizon bound")
+        ->check(CLI::NonNegativeNumber);
+    app_->add_option("--tie", tie_mode_, "Equal-priority tie handling: fifo or arbitrary")
+        ->check(CLI::IsMember({"fifo", "arbitrary"}));
+    app_->add_flag("--no-exact-wcrt", no_exact_wcrt_,
+                   "Disable completion observation; use dwell-DP WCRT bounds");
+    app_->add_flag("--stop-on-miss", stop_on_miss_,
+                   "Stop exploration on the first certified miss or deadlock");
+    app_->add_option("--timeout", timeout_seconds_, "Exploration wall-clock budget (seconds)")
+        ->check(CLI::PositiveNumber);
+    app_->add_option("--max-memory", max_memory_mb_, "Exploration RSS ceiling (MiB)")
+        ->check(CLI::PositiveNumber);
+
+    const CLI::Validator non_empty(
+        [](std::string& s) { return s.empty() ? std::string("Expected a task name") : std::string{}; },
+        "TASK");
+    auto* prio_wcrt = app_->add_option("--priority-wcrt", priority_wcrt_task_,
+                                       "Analyze one startup job, pruning independent lower-priority "
+                                       "work")
+                          ->check(non_empty);
+    app_->add_option("--response-dominance", response_dominance_task_,
+                     "Analyze one job using age dominance")
+        ->check(non_empty)
+        ->excludes(prio_wcrt);
+
+    app_->add_option("--policy", policy_str_, "Override TDG scheduling policy")
+        ->transform([this](const std::string& v) {
+          policy_override_ = parse_policy_flag(v);
+          return v;
+        });
+
+    add_diagnostics_flags(app_, diagnostics_);
+    app_->add_option("--export-tdg,--mermaid", export_tdg_,
+                     "Write TDG Mermaid flowchart (.mmd) to PATH");
+    app_->add_option("--export-wcet", export_wcet_, "Write per-task WCET summary JSON to PATH");
+    app_->add_option("--export-ptpn,--dot", export_ptpn_,
+                     "Write PTPN structure Graphviz DOT to PATH");
+    app_->add_option("--export-scg,--scg-dot", export_scg_,
+                     "Write state-class reachability graph DOT to PATH");
+    app_->add_option("--export-metrics,--metrics", export_metrics_,
+                     "Write performance metrics JSON to PATH");
+
+    return app_;
+  }
+
+  [[nodiscard]] bool parsed() const override {
+    return app_ != nullptr && app_->parsed();
+  }
+  [[nodiscard]] bool diagnostics_engaged() const override {
+    return diagnostics_.engaged();
+  }
+  [[nodiscard]] bool diagnostics_stdout() const override {
+    return diagnostics_.output == "json";
+  }
+  [[nodiscard]] const std::string& diagnostics_file() const override {
+    return diagnostics_.file;
+  }
+  [[nodiscard]] bool debug_mode() const override {
+    return debug_;
+  }
+
+  int execute(Diagnostics* diagnostics) override {
+    io::TdgReadOptions read_opts;
+    read_opts.allow_pending_time = false;
+    read_opts.policy_override = policy_override_;
+
+    auto loaded = io::read_tdg_json_file(input_file_, read_opts, diagnostics);
+    if (!loaded) {
+      if (diagnostics == nullptr) {
+        std::cerr << "ERROR: " << loaded.error() << '\n';
+        return 1;
+      }
+      return diagnostics->exit_code();
+    }
+    const tdg::Graph graph = std::move(loaded).take();
+
+    if (!export_tdg_.empty() && !io::write_tdg_mermaid(graph, export_tdg_)) {
+      return emit_write_failure(diagnostics, "TDG Mermaid", export_tdg_);
+    }
+    if (!export_wcet_.empty() && !io::write_wcet_json(graph, export_wcet_)) {
+      return emit_write_failure(diagnostics, "WCET JSON", export_wcet_);
+    }
+
+    const bool force_analysis =
+        !export_scg_.empty() || !export_metrics_.empty() || certify_periodic_;
+    const bool run_analysis = force_analysis || !skip_analysis_;
+    const bool need_ptpn = run_analysis || !export_ptpn_.empty();
+    if (!need_ptpn) {
+      return diagnostics != nullptr ? diagnostics->exit_code() : 0;
+    }
+
+    verify::AnalysisOptions opts;
+    opts.run_analysis = run_analysis;
+    opts.compute_metrics =
+        !export_metrics_.empty() || diagnostics != nullptr || !priority_wcrt_task_.empty() ||
+        !response_dominance_task_.empty() || certify_periodic_;
+    opts.build_scg_graph = !export_scg_.empty();
+    opts.canonicalization = parse_canonicalization_flag(canonicalization_);
+    opts.reduction = parse_reduction_flag(reduction_);
+    opts.tie_mode = petri::parse_tie_mode(tie_mode_);
+    opts.extrapolation = extrapolation_;
+    opts.project_suspension_clocks = !keep_suspension_clocks_;
+    opts.completion_observation = !no_exact_wcrt_;
+    opts.stop_on_miss = stop_on_miss_;
+    opts.certify_periodic = certify_periodic_;
+    opts.time_horizon = time_horizon_;
+    opts.max_states = max_states_;
+    opts.budget.timeout_seconds = timeout_seconds_;
+    opts.budget.max_memory_mb = max_memory_mb_;
+    opts.priority_wcrt_task = priority_wcrt_task_;
+    opts.response_dominance_task = response_dominance_task_;
+
+    auto wf = verify::run_analysis_workflow(graph, opts, diagnostics);
+    if (!wf) {
+      if (diagnostics == nullptr) {
+        std::cerr << "ERROR: " << wf.error() << '\n';
+        return 1;
+      }
+      return diagnostics->exit_code();
+    }
+    const auto& result = wf.value();
+
+    if (debug_) {
+      std::cout << result.system.net.to_string();
+    }
+
+    if (!export_ptpn_.empty() &&
+        !io::write_ptpn_dot(result.system.net, export_ptpn_, &result.system.trace)) {
+      return emit_write_failure(diagnostics, "PTPN DOT", export_ptpn_);
+    }
+    if (!export_scg_.empty() && result.graph.has_value() &&
+        !io::write_scg_dot(*result.graph, result.system.net, export_scg_)) {
+      return emit_write_failure(diagnostics, "SCG DOT", export_scg_);
+    }
+    if (!export_metrics_.empty() && result.report.has_value() &&
+        !io::write_metrics_json(*result.report, export_metrics_)) {
+      return emit_write_failure(diagnostics, "metrics JSON", export_metrics_);
+    }
+
+    if (diagnostics != nullptr) {
+      io::populate_analysis_diagnostics_result(*diagnostics, result);
+      return diagnostics->exit_code();
+    }
+    return 0;
+  }
+
+ private:
+  CLI::App* app_ = nullptr;
+  std::string input_file_;
+  std::size_t max_states_ = 10000;
+  bool skip_analysis_ = false;
+  bool certify_periodic_ = false;
+  bool debug_ = false;
+  std::string canonicalization_ = "equality";
+  std::string reduction_ = "none";
+  bool extrapolation_ = false;
+  bool keep_suspension_clocks_ = false;
+  std::optional<int> time_horizon_;
+  std::string tie_mode_ = "fifo";
+  bool no_exact_wcrt_ = false;
+  bool stop_on_miss_ = false;
+  std::optional<double> timeout_seconds_;
+  std::optional<std::size_t> max_memory_mb_;
+  std::string priority_wcrt_task_;
+  std::string response_dominance_task_;
+  std::string policy_str_;
+  std::optional<tdg::SchedulePolicy> policy_override_;
+  DiagnosticsCliOptions diagnostics_;
+  std::string export_tdg_;
+  std::string export_wcet_;
+  std::string export_ptpn_;
+  std::string export_scg_;
+  std::string export_metrics_;
+};
+
+// --- check ------------------------------------------------------------------
+
+class CheckCommand final : public CommandHandler {
+ public:
+  CLI::App* register_on(CLI::App& root) override {
+    app_ = root.add_subcommand("check", "Parse and validate a TDG JSON model");
+    app_->add_option("-f,--file", input_file_, "Input TDG JSON file")->required(true);
+    add_diagnostics_flags(app_, diagnostics_);
+    return app_;
+  }
+
+  [[nodiscard]] bool parsed() const override {
+    return app_ != nullptr && app_->parsed();
+  }
+  [[nodiscard]] bool diagnostics_engaged() const override {
+    return diagnostics_.engaged();
+  }
+  [[nodiscard]] bool diagnostics_stdout() const override {
+    return diagnostics_.output == "json";
+  }
+  [[nodiscard]] const std::string& diagnostics_file() const override {
+    return diagnostics_.file;
+  }
+  [[nodiscard]] bool debug_mode() const override {
+    return false;
+  }
+  [[nodiscard]] bool logs_to_stderr() const override {
+    return true;
+  }
+
+  int execute(Diagnostics* diagnostics) override {
+    Diagnostics local;
+    Diagnostics& collector = diagnostics != nullptr ? *diagnostics : local;
+
+    io::TdgReadOptions opts;
+    opts.allow_pending_time = true;
+    opts.validate = false;
+    auto loaded = io::read_tdg_json_file(input_file_, opts, &collector);
+    if (!loaded) {
+      if (diagnostics == nullptr) {
+        std::cerr << "ERROR: Failed to parse JSON file: " << loaded.error() << '\n';
+        return 1;
+      }
+      return collector.exit_code();
+    }
+
+    tdg::validate_graph(loaded.value(), /*allow_pending_time=*/true, &collector);
+    const std::size_t task_count = loaded.value().tasks().size();
+    const std::size_t edge_count = loaded.value().edges.size();
+    const bool ok = collector.ok();
+    if (ok) {
+      io::populate_check_diagnostics_result(collector, loaded.value());
+    }
+
+    if (diagnostics == nullptr) {
+      std::cerr << io::format_diagnostics_text(collector);
+    }
+    std::cerr << "TDG check: " << task_count << " tasks, " << edge_count << " edges, "
+              << (ok ? "ok" : "failed") << '\n';
+
+    return diagnostics != nullptr ? collector.exit_code() : (ok ? 0 : 1);
+  }
+
+ private:
+  CLI::App* app_ = nullptr;
+  std::string input_file_;
+  DiagnosticsCliOptions diagnostics_;
+};
+
+// --- inspect (alias: describe) ----------------------------------------------
+
+class InspectCommand final : public CommandHandler {
+ public:
+  CLI::App* register_on(CLI::App& root) override {
+    app_ = root.add_subcommand("inspect", "Describe a TDG JSON model's effective semantics");
+    app_->alias("describe");
+    app_->add_option("-f,--file", input_file_, "Input TDG JSON file")->required(true);
+    app_->add_option("--policy", policy_str_, "Override scheduling policy")
+        ->transform([this](const std::string& v) {
+          policy_override_ = parse_policy_flag(v);
+          return v;
+        });
+    app_->add_option("--tie", tie_mode_, "Equal-priority tie handling (fifo or arbitrary)")
+        ->check(CLI::IsMember({"fifo", "arbitrary"}));
+    add_diagnostics_flags(app_, diagnostics_);
+    return app_;
+  }
+
+  [[nodiscard]] bool parsed() const override {
+    return app_ != nullptr && app_->parsed();
+  }
+  [[nodiscard]] bool diagnostics_engaged() const override {
+    return diagnostics_.engaged();
+  }
+  [[nodiscard]] bool diagnostics_stdout() const override {
+    return diagnostics_.output == "json";
+  }
+  [[nodiscard]] const std::string& diagnostics_file() const override {
+    return diagnostics_.file;
+  }
+  [[nodiscard]] bool debug_mode() const override {
+    return false;
+  }
+  [[nodiscard]] bool logs_to_stderr() const override {
+    return true;
+  }
+
+  int execute(Diagnostics* diagnostics) override {
+    Diagnostics local;
+    Diagnostics& collector = diagnostics != nullptr ? *diagnostics : local;
+
+    io::TdgReadOptions opts;
+    opts.allow_pending_time = true;
+    opts.policy_override = policy_override_;
+    auto loaded = io::read_tdg_json_file(input_file_, opts, &collector);
+    if (!loaded) {
+      if (diagnostics == nullptr) {
+        std::cerr << io::format_diagnostics_text(collector);
+        return 1;
+      }
+      return collector.exit_code();
+    }
+    const tdg::Graph& graph = loaded.value();
+    const auto pending = tdg::collect_pending_measurements(graph);
+    const std::string text =
+        !pending.empty()
+            ? io::format_pending_measurements_text(graph, pending, input_file_)
+            : io::format_tdg_description(graph, collector, tie_mode_, policy_str_);
+
+    if (diagnostics != nullptr) {
+      io::populate_inspect_diagnostics_result(collector, text);
+      if (collector.exit_code() != 0) {
+        return collector.exit_code();
+      }
+    }
+    std::cout << text;
+    return 0;
+  }
+
+ private:
+  CLI::App* app_ = nullptr;
+  std::string input_file_;
+  std::string policy_str_;
+  std::optional<tdg::SchedulePolicy> policy_override_;
+  std::string tie_mode_ = "fifo";
+  DiagnosticsCliOptions diagnostics_;
+};
+
+// --- allocate ---------------------------------------------------------------
+
+class AllocateCommand final : public CommandHandler {
+ public:
+  CLI::App* register_on(CLI::App& root) override {
+    app_ = root.add_subcommand("allocate",
+                               "Search deterministic core allocations with exact PTPN analysis");
+    app_->add_option("-f,--file", input_file_, "Input TDG JSON file")->required(true);
+    app_->add_option("-o,--output", output_file_, "Output allocation report JSON")
+        ->required(true);
+    app_->add_option("--objective", objective_str_,
+                     "Objective: max-wcrt, max-utilization, max-load (default: max-wcrt)")
+        ->check(CLI::IsMember({"max-wcrt", "max-utilization", "max-load"}))
+        ->transform([this](const std::string& v) {
+          objective_ = parse_objective_flag(v);
+          return v;
+        });
+    app_->add_option("--max-candidates", max_candidates_, "Maximum candidate evaluations (default: 64)")
+        ->check(CLI::Range(std::size_t{1}, std::size_t{1000000}));
+    app_->add_option("--candidate-max-states", candidate_max_states_,
+                     "State-class limit per candidate (default: 200000)")
+        ->check(CLI::PositiveNumber);
+    app_->add_flag("--require-certified-wcet", require_certified_wcet_,
+                   "Require certified WCET provenance for best allocation");
+    app_->add_flag("--debug", debug_, "Enable debug logging");
+    add_diagnostics_flags(app_, diagnostics_);
+    app_->add_option("--policy", policy_str_, "Override scheduling policy")
+        ->transform([this](const std::string& v) {
+          policy_override_ = parse_policy_flag(v);
+          return v;
+        });
+    return app_;
+  }
+
+  [[nodiscard]] bool parsed() const override {
+    return app_ != nullptr && app_->parsed();
+  }
+  [[nodiscard]] bool diagnostics_engaged() const override {
+    return diagnostics_.engaged();
+  }
+  [[nodiscard]] bool diagnostics_stdout() const override {
+    return diagnostics_.output == "json";
+  }
+  [[nodiscard]] const std::string& diagnostics_file() const override {
+    return diagnostics_.file;
+  }
+  [[nodiscard]] bool debug_mode() const override {
+    return debug_;
+  }
+
+  int execute(Diagnostics* diagnostics) override {
+    io::TdgReadOptions read_opts;
+    read_opts.allow_pending_time = false;
+    read_opts.policy_override = policy_override_;
+    auto loaded = io::read_tdg_json_file(input_file_, read_opts, diagnostics);
+    if (!loaded) {
+      if (diagnostics == nullptr) {
+        std::cerr << "ERROR: " << loaded.error() << '\n';
+        return 1;
+      }
+      return diagnostics->exit_code();
+    }
+
+    verify::AllocationOptions alloc_opts;
+    alloc_opts.max_candidates = max_candidates_;
+    alloc_opts.candidate_max_states = candidate_max_states_;
+    alloc_opts.objective = objective_;
+    alloc_opts.require_certified_wcet = require_certified_wcet_;
+
+    const spdlog::level::level_enum previous = spdlog::get_level();
+    if (!debug_) {
+      spdlog::set_level(spdlog::level::warn);
+    }
+    const verify::AllocationReport report =
+        verify::search_allocations(loaded.value(), alloc_opts);
+    spdlog::set_level(previous);
+
+    if (diagnostics != nullptr) {
+      io::populate_allocation_diagnostics_result(*diagnostics, report);
+    }
+
+    if (!io::write_allocation_json(report, output_file_)) {
+      return emit_write_failure(diagnostics, "allocation report", output_file_);
+    }
+
+    return diagnostics != nullptr ? diagnostics->exit_code() : 0;
+  }
+
+ private:
+  CLI::App* app_ = nullptr;
+  std::string input_file_;
+  std::string output_file_;
+  std::string objective_str_ = "max-wcrt";
+  verify::AllocationObjective objective_ = verify::AllocationObjective::MaxWcrt;
+  std::size_t max_candidates_ = 64;
+  std::size_t candidate_max_states_ = 200000;
+  bool require_certified_wcet_ = false;
+  bool debug_ = false;
+  std::string policy_str_;
+  std::optional<tdg::SchedulePolicy> policy_override_;
+  DiagnosticsCliOptions diagnostics_;
+};
+
+// --- explain ----------------------------------------------------------------
+
+std::string shorten_text(const std::string& text, std::size_t limit) {
+  if (text.size() <= limit) {
+    return text;
+  }
+  std::size_t cut = text.rfind(' ', limit);
+  if (cut == std::string::npos || cut < limit / 2) {
+    cut = limit;
+  }
+  return text.substr(0, cut) + "...";
+}
+
+std::string detail_text(const DiagnosticCodeInfo& info) {
+  std::ostringstream out;
+  out << info.code << "  [" << info.category << "/" << info.severity << "]\n";
+  out << "  stage:   " << info.stage << "\n";
+  out << "  trigger: " << info.trigger << "\n";
+  out << "  subject: " << info.subject << "\n";
+  out << "  fix:     " << info.fix << "\n";
+  out << "  group:   " << info.group << "\n";
+  return out.str();
+}
+
+class ExplainCommand final : public CommandHandler {
+ public:
+  CLI::App* register_on(CLI::App& root) override {
+    app_ = root.add_subcommand("explain",
+                               "Explain diagnostic codes (no code: list the catalog)");
+    app_->add_option("codes", codes_, "Diagnostic code(s), e.g. E-VAL-015 R-ANA-002");
+    add_diagnostics_flags(app_, diagnostics_);
+    return app_;
+  }
+
+  [[nodiscard]] bool parsed() const override {
+    return app_ != nullptr && app_->parsed();
+  }
+  [[nodiscard]] bool diagnostics_engaged() const override {
+    return diagnostics_.engaged();
+  }
+  [[nodiscard]] bool diagnostics_stdout() const override {
+    return diagnostics_.output == "json";
+  }
+  [[nodiscard]] const std::string& diagnostics_file() const override {
+    return diagnostics_.file;
+  }
+  [[nodiscard]] bool debug_mode() const override {
+    return false;
+  }
+  [[nodiscard]] bool logs_to_stderr() const override {
+    return true;
+  }
+
+  int execute(Diagnostics* diagnostics) override {
+    const std::vector<DiagnosticCodeInfo>& catalog = diagnostic_code_catalog();
+    if (codes_.empty()) {
+      if (diagnostics != nullptr) {
+        io::populate_explain_diagnostics_result(*diagnostics, catalog);
+        return diagnostics->exit_code();
+      }
+      std::ostringstream listing;
+      std::string group;
+      for (const DiagnosticCodeInfo& info : catalog) {
+        if (info.group != group) {
+          group = info.group;
+          listing << "\n" << group << "\n";
+        }
+        listing << "  " << info.code << "  [" << info.category << "/" << info.severity << "]  "
+                << shorten_text(info.trigger, 78) << "\n";
+      }
+      std::cout << "diagnostic codes; 'ptpn explain CODE' for details\n" << listing.str();
+      return 0;
+    }
+
+    std::vector<DiagnosticCodeInfo> entries;
+    std::vector<std::string> unknown;
+    for (const std::string& code : codes_) {
+      if (const DiagnosticCodeInfo* info = find_diagnostic_code(code)) {
+        entries.push_back(*info);
+      } else {
+        unknown.push_back(code);
+      }
+    }
+
+    if (!unknown.empty()) {
+      std::string joined;
+      for (const std::string& code : unknown) {
+        if (!joined.empty()) {
+          joined += ", ";
+        }
+        joined += code;
+      }
+      if (diagnostics != nullptr) {
+        diagnostics->add("E-SYN-003", "unknown diagnostic code(s): " + joined,
+                         "argument:" + unknown.front(), std::nullopt,
+                         "run 'ptpn explain' for the full catalog");
+        return diagnostics->exit_code();
+      }
+      std::cerr << "ERROR: E-SYN-003: unknown diagnostic code(s): " << joined << '\n'
+                << "  fix: run 'ptpn explain' for the full catalog\n";
+      return 2;
+    }
+
+    if (diagnostics != nullptr) {
+      io::populate_explain_diagnostics_result(*diagnostics, entries);
+      return diagnostics->exit_code();
+    }
+    for (const auto& info : entries) {
+      std::cout << detail_text(info);
+    }
+    return 0;
+  }
+
+ private:
+  CLI::App* app_ = nullptr;
+  std::vector<std::string> codes_;
+  DiagnosticsCliOptions diagnostics_;
+};
+
+}  // namespace
+
+void register_all_commands(CLI::App& root,
+                           std::vector<std::unique_ptr<CommandHandler>>& handlers) {
+  handlers.push_back(std::make_unique<AnalyzeCommand>());
+  handlers.push_back(std::make_unique<CheckCommand>());
+  handlers.push_back(std::make_unique<InspectCommand>());
+  handlers.push_back(std::make_unique<AllocateCommand>());
+  handlers.push_back(std::make_unique<ExplainCommand>());
+  for (auto& cmd : handlers) {
+    cmd->register_on(root);
+  }
+}
+
+}  // namespace ptpn::cli

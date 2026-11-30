@@ -1,0 +1,457 @@
+#include "io/tdg_json_reader.h"
+
+#include <algorithm>
+#include <fstream>
+#include <limits>
+#include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+#include <sstream>
+#include <string>
+#include <utility>
+
+#include "common/ids.h"
+#include "model/tdg/validate.h"
+
+namespace ptpn::io {
+
+namespace {
+
+SourceLocation line_col_at_byte(std::string_view text, std::string_view file,
+                                std::size_t byte_offset) {
+  SourceLocation loc;
+  loc.file = std::string(file);
+  if (text.empty()) {
+    return loc;
+  }
+  const std::size_t clamped = std::min(byte_offset, text.size());
+  int line = 1;
+  int column = 1;
+  for (std::size_t i = 0; i < clamped; ++i) {
+    if (text[i] == '\n') {
+      ++line;
+      column = 1;
+    } else {
+      ++column;
+    }
+  }
+  loc.line = line;
+  loc.column = column;
+  return loc;
+}
+
+bool checked_int(const nlohmann::json& j, int& out) {
+  if (j.is_boolean() || !j.is_number_integer()) {
+    return false;
+  }
+  if (j.is_number_unsigned()) {
+    const auto u = j.get<std::uint64_t>();
+    if (u > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+      return false;
+    }
+    out = static_cast<int>(u);
+    return true;
+  }
+  const auto s = j.get<std::int64_t>();
+  if (s < std::numeric_limits<int>::min() || s > std::numeric_limits<int>::max()) {
+    return false;
+  }
+  out = static_cast<int>(s);
+  return true;
+}
+
+void emit_syntax_error(Diagnostics* diagnostics, const std::string& code, const std::string& msg,
+                       const std::string& subject, const std::optional<SourceLocation>& loc,
+                       const std::string& fix) {
+  if (diagnostics != nullptr) {
+    diagnostics->add(code, msg, subject, loc, fix);
+  }
+}
+
+}  // namespace
+
+Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_view source_label,
+                                        const TdgReadOptions& options, Diagnostics* diagnostics) {
+  nlohmann::json root;
+  try {
+    root = nlohmann::json::parse(json_text.begin(), json_text.end());
+  } catch (const nlohmann::json::parse_error& e) {
+    spdlog::error("[JSON] Parse error: {}", e.what());
+    const std::size_t offset = e.byte > 0 ? e.byte - 1 : 0;
+    const SourceLocation loc = line_col_at_byte(json_text, source_label, offset);
+    const std::string msg = std::string("JSON parse error: ") + e.what();
+    emit_syntax_error(diagnostics, "E-SYN-001", msg, std::string("file:") + std::string(source_label),
+                      loc, "fix JSON syntax near line " + std::to_string(loc.line));
+    return Result<tdg::Graph>::failure(msg);
+  } catch (const std::exception& e) {
+    spdlog::error("[JSON] Parse error: {}", e.what());
+    const std::string msg = std::string("JSON parse error: ") + e.what();
+    emit_syntax_error(diagnostics, "E-SYN-001", msg, std::string("file:") + std::string(source_label),
+                      SourceLocation{std::string(source_label), 0, 0, 0},
+                      "check input encoding and JSON syntax");
+    return Result<tdg::Graph>::failure(msg);
+  }
+
+  if (!root.is_object()) {
+    const std::string msg = "Top-level JSON value must be an object";
+    emit_syntax_error(diagnostics, "E-VAL-033", msg, "file:" + std::string(source_label),
+                      SourceLocation{std::string(source_label), 0, 0, 0},
+                      "wrap the TDG definition in a JSON object");
+    return Result<tdg::Graph>::failure(msg);
+  }
+
+  tdg::Graph graph;
+  const std::string src_file(source_label);
+
+  const auto fail_schema = [&](const std::string& msg, const std::string& subject,
+                               const std::string& fix) -> Result<tdg::Graph> {
+    emit_syntax_error(diagnostics, "E-VAL-033", msg, subject,
+                      SourceLocation{src_file, 0, 0, 0}, fix);
+    return Result<tdg::Graph>::failure(msg);
+  };
+
+  if (root.contains("graph")) {
+    if (!root["graph"].is_object()) {
+      return fail_schema("'graph' field must be an object", "config:graph",
+                         "replace 'graph' with a JSON object");
+    }
+    const auto& g = root["graph"];
+    if (g.contains("name")) {
+      if (!g["name"].is_string()) {
+        return fail_schema("'graph.name' must be a string", "config:graph.name",
+                           "provide a string name");
+      }
+      graph.name = g["name"].get<std::string>();
+    }
+  }
+
+  if (root.contains("configuration")) {
+    if (!root["configuration"].is_object()) {
+      return fail_schema("'configuration' field must be an object", "config:configuration",
+                         "provide configuration as a JSON object");
+    }
+    const auto& cfg = root["configuration"];
+    if (cfg.contains("num_cpus")) {
+      if (!checked_int(cfg["num_cpus"], graph.platform.num_cpus)) {
+        return fail_schema("'configuration.num_cpus' must be an integer", "config:num_cpus",
+                           "set num_cpus to a positive integer");
+      }
+    }
+    if (cfg.contains("cores_per_cpu")) {
+      if (!checked_int(cfg["cores_per_cpu"], graph.platform.cores_per_cpu)) {
+        return fail_schema("'configuration.cores_per_cpu' must be an integer",
+                           "config:cores_per_cpu", "set cores_per_cpu to a positive integer");
+      }
+    }
+    if (cfg.contains("task_place_capacity")) {
+      if (!checked_int(cfg["task_place_capacity"], graph.platform.task_place_capacity)) {
+        return fail_schema("'configuration.task_place_capacity' must be an integer",
+                           "config:task_place_capacity",
+                           "set task_place_capacity to a positive integer");
+      }
+    }
+    if (cfg.contains("policy")) {
+      if (!cfg["policy"].is_string()) {
+        return fail_schema("'configuration.policy' must be a string", "config:policy",
+                           "set configuration.policy to a valid policy name");
+      }
+      graph.has_policy = true;
+      graph.raw_policy = cfg["policy"].get<std::string>();
+      graph.policy = tdg::parse_schedule_policy(graph.raw_policy);
+    }
+    if (cfg.contains("shared_locks")) {
+      if (!cfg["shared_locks"].is_array()) {
+        return fail_schema("'configuration.shared_locks' must be an array", "config:shared_locks",
+                           "list shared lock names as an array of strings");
+      }
+      for (const auto& lock : cfg["shared_locks"]) {
+        if (!lock.is_string()) {
+          return fail_schema("entries in 'configuration.shared_locks' must be strings",
+                             "config:shared_locks", "use string lock names");
+        }
+        graph.shared_locks.push_back(lock.get<std::string>());
+      }
+    }
+    if (cfg.contains("start")) {
+      if (!cfg["start"].is_array()) {
+        return fail_schema("'configuration.start' must be an array", "config:start",
+                           "provide start bindings as an array");
+      }
+      for (const auto& entry : cfg["start"]) {
+        tdg::StartBinding binding;
+        if (entry.is_string()) {
+          binding.task = entry.get<std::string>();
+          binding.tokens = 1;
+        } else if (entry.is_object()) {
+          if (!entry.contains("task") || !entry["task"].is_string()) {
+            return fail_schema("'configuration.start' object must contain string 'task'",
+                               "config:start", "set 'task' to a task ID");
+          }
+          binding.task = entry["task"].get<std::string>();
+          if (entry.contains("tokens")) {
+            if (!checked_int(entry["tokens"], binding.tokens)) {
+              return fail_schema("'configuration.start.tokens' must be an integer", "config:start",
+                                 "set 'tokens' to a non-negative integer");
+            }
+          }
+        } else {
+          return fail_schema("'configuration.start' entries must be strings or objects",
+                             "config:start", "use task ID strings or {task, tokens} objects");
+        }
+        graph.start_bindings.push_back(std::move(binding));
+      }
+    }
+    if (cfg.contains("end")) {
+      if (!cfg["end"].is_array()) {
+        return fail_schema("'configuration.end' must be an array", "config:end",
+                           "provide end task IDs as an array of strings");
+      }
+      for (const auto& entry : cfg["end"]) {
+        if (!entry.is_string()) {
+          return fail_schema("'configuration.end' entries must be strings", "config:end",
+                             "use task ID strings");
+        }
+        graph.end_tasks.push_back(entry.get<std::string>());
+      }
+    }
+    if (cfg.contains("periodic")) {
+      if (!cfg["periodic"].is_array()) {
+        return fail_schema("'configuration.periodic' must be an array", "config:periodic",
+                           "provide periodic bindings as an array of {task, period}");
+      }
+      for (const auto& entry : cfg["periodic"]) {
+        if (!entry.is_object() || !entry.contains("task") || !entry["task"].is_string() ||
+            !entry.contains("period")) {
+          return fail_schema(
+              "'configuration.periodic' entries must be objects with 'task' and 'period'",
+              "config:periodic", "provide {task, period} objects");
+        }
+        tdg::PeriodicBinding binding;
+        binding.task = entry["task"].get<std::string>();
+        if (!checked_int(entry["period"], binding.period)) {
+          return fail_schema("'configuration.periodic.period' must be an integer",
+                             "config:periodic", "set period to a positive integer");
+        }
+        graph.periodic_bindings.push_back(std::move(binding));
+      }
+    }
+  }
+
+  if (root.contains("nodes")) {
+    if (!root["nodes"].is_array()) {
+      return fail_schema("'nodes' must be an array", "config:nodes", "provide nodes as an array");
+    }
+    for (const auto& node_json : root["nodes"]) {
+      if (!node_json.is_object()) {
+        return fail_schema("each entry in 'nodes' must be a JSON object", "config:nodes",
+                           "represent each node as a JSON object");
+      }
+      if (!node_json.contains("id") || !node_json["id"].is_string()) {
+        return fail_schema("each node must have a string 'id'", "config:nodes",
+                           "add a string 'id' field to every node");
+      }
+      const std::string id = node_json["id"].get<std::string>();
+      if (!node_json.contains("type") || !node_json["type"].is_string()) {
+        return fail_schema("node '" + id + "' must have a string 'type'", "node:" + id,
+                           "add \"type\": \"task\" | \"fork\" | \"join\" | \"empty\"");
+      }
+      const std::string type = node_json["type"].get<std::string>();
+
+      std::vector<tdg::TimeSegment> parsed_time;
+      if (node_json.contains("time")) {
+        if (!node_json["time"].is_array()) {
+          return fail_schema("node '" + id + "' field 'time' must be an array", "node:" + id,
+                             "represent 'time' as an array of [min, max] pairs");
+        }
+        for (const auto& seg_json : node_json["time"]) {
+          if (!seg_json.is_array() || seg_json.size() != 2) {
+            return fail_schema("node '" + id + "' time interval must be a 2-element [min, max]",
+                               "node:" + id, "use [min, max] integer arrays");
+          }
+          tdg::TimeSegment seg;
+          if (!checked_int(seg_json[0], seg.min) || !checked_int(seg_json[1], seg.max)) {
+            return fail_schema("node '" + id + "' time interval endpoints must be integers",
+                               "node:" + id, "use integer [min, max] bounds");
+          }
+          parsed_time.push_back(seg);
+        }
+      }
+
+      std::vector<std::string> parsed_locks;
+      if (node_json.contains("locks")) {
+        if (!node_json["locks"].is_array()) {
+          return fail_schema("node '" + id + "' field 'locks' must be an array", "node:" + id,
+                             "provide locks as an array of strings");
+        }
+        for (const auto& lk : node_json["locks"]) {
+          if (!lk.is_string()) {
+            return fail_schema("node '" + id + "' lock names must be strings", "node:" + id,
+                               "use string lock names");
+          }
+          parsed_locks.push_back(lk.get<std::string>());
+        }
+      }
+
+      if (type == "task") {
+        tdg::TaskSpec task;
+        task.id = id;
+        task.time = std::move(parsed_time);
+        task.locks = std::move(parsed_locks);
+
+        if (node_json.contains("core")) {
+          if (!checked_int(node_json["core"], task.core)) {
+            return fail_schema("node '" + id + "' field 'core' must be an integer", "task:" + id,
+                               "set core to a valid integer");
+          }
+          task.has_core = true;
+        }
+        if (node_json.contains("priority")) {
+          if (!checked_int(node_json["priority"], task.priority)) {
+            return fail_schema("node '" + id + "' field 'priority' must be an integer",
+                               "task:" + id, "set priority to an integer");
+          }
+          task.has_priority = true;
+        }
+        if (node_json.contains("deadline")) {
+          if (!checked_int(node_json["deadline"], task.deadline)) {
+            return fail_schema("node '" + id + "' field 'deadline' must be an integer",
+                               "task:" + id, "set deadline to a non-negative integer");
+          }
+          task.has_deadline = true;
+        }
+        if (node_json.contains("allowed_cores")) {
+          if (!node_json["allowed_cores"].is_array()) {
+            return fail_schema("node '" + id + "' field 'allowed_cores' must be an array",
+                               "task:" + id, "provide allowed_cores as an integer array");
+          }
+          task.has_allowed_cores = true;
+          for (const auto& ac : node_json["allowed_cores"]) {
+            int c = 0;
+            if (!checked_int(ac, c)) {
+              return fail_schema("node '" + id + "' allowed_cores entries must be integers",
+                                 "task:" + id, "use integer core indices");
+            }
+            task.allowed_cores.push_back(c);
+          }
+          if (!task.has_core && !task.allowed_cores.empty()) {
+            task.core = task.allowed_cores.front();
+          }
+        }
+        if (node_json.contains("wcet_kind")) {
+          if (!node_json["wcet_kind"].is_string()) {
+            return fail_schema("node '" + id + "' field 'wcet_kind' must be a string",
+                               "task:" + id, "set wcet_kind to a string");
+          }
+          task.wcet.kind = node_json["wcet_kind"].get<std::string>();
+        }
+        if (node_json.contains("wcet_method")) {
+          if (!node_json["wcet_method"].is_string()) {
+            return fail_schema("node '" + id + "' field 'wcet_method' must be a string",
+                               "task:" + id, "set wcet_method to a string");
+          }
+          task.wcet.method = node_json["wcet_method"].get<std::string>();
+        }
+        if (node_json.contains("wcet_artifact")) {
+          if (!node_json["wcet_artifact"].is_string()) {
+            return fail_schema("node '" + id + "' field 'wcet_artifact' must be a string",
+                               "task:" + id, "set wcet_artifact to a string");
+          }
+          task.wcet.artifact = node_json["wcet_artifact"].get<std::string>();
+        }
+
+        graph.add_task(std::move(task));
+      } else {
+        tdg::SyncNodeSpec sync;
+        sync.id = id;
+        sync.raw_type = type;
+        if (type == "fork") {
+          sync.kind = tdg::SyncNodeSpec::Kind::Fork;
+        } else if (type == "join") {
+          sync.kind = tdg::SyncNodeSpec::Kind::Join;
+        } else if (type == "empty") {
+          sync.kind = tdg::SyncNodeSpec::Kind::Empty;
+        } else {
+          sync.kind = tdg::SyncNodeSpec::Kind::Unknown;
+        }
+        sync.locks = std::move(parsed_locks);
+        sync.parsed_time_count = parsed_time.size();
+        if (!parsed_time.empty()) {
+          sync.time = parsed_time.front();
+        }
+        if (node_json.contains("core")) {
+          if (!checked_int(node_json["core"], sync.core)) {
+            return fail_schema("node '" + id + "' field 'core' must be an integer", "node:" + id,
+                               "set core to an integer");
+          }
+          sync.has_core = true;
+        }
+        if (node_json.contains("priority")) {
+          if (!checked_int(node_json["priority"], sync.priority)) {
+            return fail_schema("node '" + id + "' field 'priority' must be an integer",
+                               "node:" + id, "set priority to an integer");
+          }
+          sync.has_priority = true;
+        }
+        graph.add_sync(std::move(sync));
+      }
+    }
+  }
+
+  if (root.contains("edges")) {
+    if (!root["edges"].is_array()) {
+      return fail_schema("'edges' must be an array", "config:edges", "provide edges as an array");
+    }
+    for (const auto& edge_json : root["edges"]) {
+      if (!edge_json.is_object() || !edge_json.contains("source") ||
+          !edge_json["source"].is_string() || !edge_json.contains("target") ||
+          !edge_json["target"].is_string()) {
+        return fail_schema("each edge must have string 'source' and 'target'", "config:edges",
+                           "provide {source, target} edge objects");
+      }
+      tdg::EdgeSpec edge;
+      edge.source = edge_json["source"].get<std::string>();
+      edge.target = edge_json["target"].get<std::string>();
+      if (edge_json.contains("label") && edge_json["label"].is_string()) {
+        edge.label = edge_json["label"].get<std::string>();
+      }
+      if (edge_json.contains("style") && edge_json["style"].is_string()) {
+        edge.style = edge_json["style"].get<std::string>();
+      }
+      graph.edges.push_back(std::move(edge));
+    }
+  }
+
+  if (options.policy_override.has_value()) {
+    graph.policy = *options.policy_override;
+    graph.has_policy = true;
+    graph.raw_policy = tdg::to_string(*options.policy_override);
+  }
+
+  if (options.validate) {
+    const tdg::ValidationResult validation =
+        tdg::validate_graph(graph, options.allow_pending_time, diagnostics);
+    if (!validation.success) {
+      return Result<tdg::Graph>::failure(validation.errors.empty() ? "Validation failed"
+                                                                    : validation.errors.front());
+    }
+  }
+
+  return Result<tdg::Graph>::success(std::move(graph));
+}
+
+Result<tdg::Graph> read_tdg_json_file(const std::string& path, const TdgReadOptions& options,
+                                      Diagnostics* diagnostics) {
+  std::ifstream in(path);
+  if (!in.is_open()) {
+    spdlog::error("[JSON] Failed to open file: {}", path);
+    const std::string msg = "Failed to open file: " + path;
+    emit_syntax_error(diagnostics, "E-SYN-002", msg, "file:" + path,
+                      SourceLocation{path, 0, 0, 0},
+                      "check that the input file exists and is readable");
+    return Result<tdg::Graph>::failure(msg);
+  }
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return read_tdg_json_string(ss.str(), path, options, diagnostics);
+}
+
+}  // namespace ptpn::io
