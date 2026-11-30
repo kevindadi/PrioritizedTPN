@@ -1,0 +1,136 @@
+#ifndef PTPN_ENGINE_SEMANTICS_H
+#define PTPN_ENGINE_SEMANTICS_H
+
+#include <cstddef>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "engine/state_class.h"
+#include "model/ptpn/net.h"
+
+namespace ptpn::engine {
+
+enum class PreemptionMode {
+  Resume,         // Freeze execution clock on preemption; resume from frozen value
+  Restart,        // Structural restart encoding
+  NonPreemptive,  // No preemption
+};
+
+struct BranchConstraint {
+  std::size_t left_task = 0;
+  std::size_t right_task = 0;
+  int bound = 0;
+  ClockKind domain = ClockKind::Release;
+
+  bool operator==(const BranchConstraint& other) const noexcept = default;
+};
+
+struct PolicyBranch {
+  TransitionSet active;
+  std::vector<BranchConstraint> constraints;
+
+  bool operator==(const PolicyBranch& other) const noexcept = default;
+};
+
+struct CoreChoice {
+  TransitionSet active;
+  std::vector<BranchConstraint> constraints;
+};
+
+struct PolicyContext {
+  const petri::Net& net;
+  const StateClass* state = nullptr;
+  const TransitionSet* running = nullptr;
+  std::span<const JobClockProbe> probes{};
+};
+
+std::vector<PolicyBranch> combine_core_choices(
+    const TransitionSet& control, const std::map<int, std::vector<CoreChoice>>& by_core);
+
+// Abstract firing-rule interface for the pure P-TPN reachability engine.
+// DefaultPtpnRule implements intrinsic static-priority P-TPN semantics;
+// external schedulers in passes/ext_schedulers/ plug in via this interface.
+class ISchedulerRule {
+ public:
+  virtual ~ISchedulerRule() = default;
+
+  virtual int effective_priority(const PolicyContext& context, std::size_t transition) const = 0;
+
+  virtual bool admissible(const PolicyContext& context, std::size_t transition) const;
+
+  virtual PreemptionMode preemption_mode() const = 0;
+
+  [[nodiscard]] petri::TieMode tie_mode() const noexcept {
+    return tie_;
+  }
+
+  void set_tie_mode(petri::TieMode mode) noexcept {
+    tie_ = mode;
+  }
+
+  [[nodiscard]] std::optional<bool> job_admitted(const PolicyContext& context,
+                                                 std::size_t transition) const;
+
+  virtual bool uses_release_clocks() const {
+    return false;
+  }
+
+  virtual bool uses_laxity_clocks() const {
+    return false;
+  }
+
+  virtual bool supports_completion_observation() const {
+    return false;
+  }
+
+  [[nodiscard]] bool uses_job_clocks() const {
+    return uses_release_clocks() || uses_laxity_clocks();
+  }
+
+  virtual std::vector<PolicyBranch> branches(const TransitionSet& struct_enabled,
+                                             const petri::Net& net,
+                                             const PolicyContext& context) const;
+
+ private:
+  petri::TieMode tie_ = petri::TieMode::Fifo;
+
+  void ensure_admission_index(const petri::Net& net,
+                              std::span<const JobClockProbe> probes) const;
+
+  mutable const petri::Net* admission_net_ = nullptr;
+  mutable const JobClockProbe* admission_probes_ptr_ = nullptr;
+  mutable std::size_t admission_probes_size_ = 0;
+  mutable std::vector<int> admission_task_;
+};
+
+// Intrinsic P-TPN firing rule reading priority directly from Net transitions.
+class DefaultPtpnRule final : public ISchedulerRule {
+ public:
+  explicit DefaultPtpnRule(PreemptionMode mode = PreemptionMode::Resume) : mode_(mode) {}
+
+  int effective_priority(const PolicyContext& context, std::size_t transition) const override;
+  PreemptionMode preemption_mode() const override {
+    return mode_;
+  }
+  bool supports_completion_observation() const override {
+    return true;
+  }
+
+ private:
+  PreemptionMode mode_;
+};
+
+[[nodiscard]] TransitionSet structural_enabled(const petri::Net& net,
+                                               std::span<const int> marking);
+
+[[nodiscard]] std::vector<TransitionSet> priority_branches(const TransitionSet& struct_enabled,
+                                                           const petri::Net& net,
+                                                           const ISchedulerRule& rule,
+                                                           const PolicyContext& context);
+
+}  // namespace ptpn::engine
+
+#endif  // PTPN_ENGINE_SEMANTICS_H

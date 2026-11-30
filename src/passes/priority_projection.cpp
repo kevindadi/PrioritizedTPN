@@ -1,0 +1,89 @@
+#include "passes/priority_projection.h"
+
+#include <algorithm>
+#include <set>
+#include <string>
+
+#include "common/ids.h"
+#include "common/result.h"
+
+namespace ptpn::passes {
+
+tdg::Graph project_priority_wcrt(const tdg::Graph& graph, std::string_view target) {
+  const auto unsupported = [](const std::string& reason) {
+    return UnsupportedClassError("--priority-wcrt " + reason, "option:priority-wcrt");
+  };
+
+  if ((graph.policy != tdg::SchedulePolicy::Fixed &&
+       graph.policy != tdg::SchedulePolicy::FixedResume) ||
+      graph.platform.cores_per_cpu != 1 || graph.platform.task_place_capacity != 1) {
+    throw unsupported("requires fixed-priority resume, one slot per core, and unit task capacity");
+  }
+  if (!graph.collect_all_locks().empty() ||
+      std::any_of(graph.edges.begin(), graph.edges.end(),
+                  [](const tdg::EdgeSpec& edge) { return !edge.is_self_loop(); })) {
+    throw unsupported("requires independent tasks without locks or dependency edges");
+  }
+
+  const tdg::TaskSpec* focus = graph.find_task(target);
+  if (focus == nullptr) {
+    throw UnsupportedClassError("--priority-wcrt target is not a task: " + std::string(target),
+                                "task:" + std::string(target));
+  }
+
+  std::set<std::string> hidden;
+  for (const tdg::Node& node : graph.nodes()) {
+    const tdg::TaskSpec* task = tdg::as_task(node);
+    if (task == nullptr || task->core < 0 || task->core >= graph.platform.num_cpus ||
+        task->time.size() != 1 || !task->locks.empty() || task->time.front().min <= 0 ||
+        task->time.front().min > task->time.front().max || task->time.front().max >= kInfTime) {
+      throw unsupported("requires real-core tasks with one finite, positive execution segment");
+    }
+    if (task->core != focus->core || task->priority < focus->priority) {
+      hidden.insert(task->id);
+    }
+  }
+
+  std::set<std::string> started;
+  long long visible_budget = 0;
+  for (const tdg::StartBinding& binding : graph.start_bindings) {
+    if (binding.tokens > 1 || (binding.tokens == 1 && !started.insert(binding.task).second)) {
+      throw unsupported("requires at most one startup job per task");
+    }
+    if (binding.tokens == 1 && !hidden.contains(binding.task)) {
+      const tdg::TaskSpec* task = graph.find_task(binding.task);
+      if (task != nullptr) {
+        visible_budget += task->time.front().max;
+        if (visible_budget >= kInfTime) {
+          throw unsupported("startup execution budget exceeds the clock bound representation");
+        }
+      }
+    }
+  }
+  if (!started.contains(std::string(target))) {
+    throw unsupported("requires one startup job for the target task");
+  }
+
+  std::set<std::string> periodic;
+  for (const tdg::PeriodicBinding& binding : graph.periodic_bindings) {
+    if (!hidden.contains(binding.task) || binding.period <= 0 || binding.period >= kInfTime ||
+        !periodic.insert(binding.task).second) {
+      throw unsupported(
+          "allows periodic releases only for hidden tasks with private positive timers");
+    }
+  }
+
+  tdg::Graph projected = graph;
+  std::erase_if(projected.nodes_mut(),
+                [&](const tdg::Node& n) { return hidden.contains(tdg::node_id(n)); });
+  projected.rebuild_index();
+  std::erase_if(projected.start_bindings,
+                [&](const tdg::StartBinding& b) { return hidden.contains(b.task); });
+  std::erase_if(projected.end_tasks, [&](const std::string& id) { return hidden.contains(id); });
+  std::erase_if(projected.edges,
+                [&](const tdg::EdgeSpec& e) { return hidden.contains(e.source); });
+  projected.periodic_bindings.clear();
+  return projected;
+}
+
+}  // namespace ptpn::passes

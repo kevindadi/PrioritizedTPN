@@ -1,0 +1,700 @@
+#include "verify/metrics.h"
+
+#include <algorithm>
+#include <numeric>
+#include <set>
+#include <unordered_map>
+#include <utility>
+
+#include "passes/probes.h"
+
+namespace ptpn::verify {
+
+namespace {
+
+TimeValue time_max(const TimeValue& left, const TimeValue& right) {
+  if (left.infinite) {
+    return left;
+  }
+  if (right.infinite) {
+    return right;
+  }
+  return left.value >= right.value ? left : right;
+}
+
+bool is_time_equal(const TimeValue& left, const TimeValue& right) {
+  return !left.infinite && !right.infinite && left.value == right.value;
+}
+
+long long lcm_ll(long long a, long long b) {
+  if (a == 0 || b == 0) {
+    return 0;
+  }
+  const long long g = std::gcd(a, b);
+  return (a / g) * b;
+}
+
+}  // namespace
+
+std::string TimeValue::to_string() const {
+  return infinite ? std::string("inf") : std::to_string(value);
+}
+
+MetricsAnalyzer::MetricsAnalyzer(const engine::ZoneGraph& graph, const petri::Net& net,
+                                 engine::SCVertex initial, const lower::LoweringTrace* trace,
+                                 bool exact, bool wcrt_lb_valid)
+    : MetricsAnalyzer(graph, net, std::vector<engine::SCVertex>{initial}, trace, exact,
+                      wcrt_lb_valid) {}
+
+MetricsAnalyzer::MetricsAnalyzer(const engine::ZoneGraph& graph, const petri::Net& net,
+                                 std::span<const engine::SCVertex> initial_vertices,
+                                 const lower::LoweringTrace* trace, bool exact, bool wcrt_lb_valid)
+    : graph_(graph),
+      net_(net),
+      trace_(trace),
+      initial_vertices_(initial_vertices.begin(), initial_vertices.end()),
+      exact_(exact),
+      wcrt_lb_valid_(wcrt_lb_valid) {
+  if (trace_ != nullptr) {
+    probes_ = passes::build_job_probes(net_, *trace_);
+  }
+  flatten_graph();
+  build_topology();
+}
+
+void MetricsAnalyzer::set_horizon_info(HorizonInfo info) {
+  horizon_ = info;
+}
+
+void MetricsAnalyzer::set_completion_observation(bool enabled, bool saturate) {
+  observation_ = enabled;
+  saturate_observation_ = saturate;
+}
+
+void MetricsAnalyzer::set_graph_truncated(bool truncated) {
+  graph_truncated_ = truncated;
+}
+
+void MetricsAnalyzer::set_certified_deadlock_vertex(std::optional<engine::SCVertex> vertex) {
+  certified_deadlock_vertex_ = vertex;
+}
+
+void MetricsAnalyzer::set_periodic_certification(bool enabled) {
+  periodic_certification_ = enabled;
+}
+
+void MetricsAnalyzer::set_overflowed_places(std::span<const PlaceId> places) {
+  overflowed_places_.assign(places.begin(), places.end());
+}
+
+void MetricsAnalyzer::set_symmetry_task_groups(std::vector<std::vector<std::string>> groups) {
+  symmetry_task_groups_ = std::move(groups);
+}
+
+void MetricsAnalyzer::flatten_graph() {
+  num_vertices_ = graph_.num_vertices();
+  out_edges_.assign(num_vertices_, {});
+  discrete_of_.assign(num_vertices_, nullptr);
+
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    const std::size_t sid = graph_.compact_vertex(v).id;
+    discrete_of_[sid] = &graph_.discrete(v);
+  }
+
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    const std::size_t sid = graph_.compact_vertex(v).id;
+    const auto& edges = graph_.out_edges(v);
+    out_edges_[sid].reserve(edges.size());
+    for (const engine::OutEdgeRecord& rec : edges) {
+      const std::size_t tid = graph_.compact_vertex(rec.target).id;
+      Edge e;
+      e.target = tid;
+      e.transition_id = rec.weight.transition_id;
+      e.dwell_min = rec.weight.dwell_min;
+      e.dwell_max = rec.weight.dwell_max;
+      e.observed_response = rec.weight.observed_response;
+      out_edges_[sid].push_back(e);
+    }
+  }
+}
+
+void MetricsAnalyzer::build_topology() {
+  transition_task_.assign(net_.num_transitions(), -1);
+  transition_is_exec_.assign(net_.num_transitions(), false);
+  tasks_.clear();
+
+  if (trace_ == nullptr) {
+    return;
+  }
+
+  for (const lower::TaskTrace& src : trace_->tasks) {
+    TaskTopology topo;
+    topo.name = src.name;
+    topo.core = src.core;
+    topo.priority = src.priority;
+    topo.wcet = src.wcet;
+    topo.bcet = src.bcet;
+    topo.period = src.period;
+    topo.deadline = src.deadline;
+    topo.locks = src.locks;
+
+    const int task_index = static_cast<int>(tasks_.size());
+    for (PlaceId p : src.all_places) {
+      if (p.is_valid()) {
+        topo.all_places.push_back(p.index());
+      }
+    }
+    for (PlaceId p : src.in_flight_places) {
+      if (p.is_valid()) {
+        topo.in_flight_places.push_back(p.index());
+      }
+    }
+    if (topo.in_flight_places.empty()) {
+      for (std::size_t p : topo.all_places) {
+        if (!src.exit_place.is_valid() || p != src.exit_place.index()) {
+          topo.in_flight_places.push_back(p);
+        }
+      }
+    }
+    for (TransitionId tid : src.all_transitions) {
+      if (!tid.is_valid()) {
+        continue;
+      }
+      const std::size_t t = tid.index();
+      topo.all_transitions.push_back(t);
+      if (t < transition_task_.size()) {
+        transition_task_[t] = task_index;
+      }
+    }
+    for (TransitionId tid : src.exec_transitions) {
+      if (!tid.is_valid()) {
+        continue;
+      }
+      const std::size_t t = tid.index();
+      topo.exec_transitions.push_back(t);
+      if (t < transition_is_exec_.size()) {
+        transition_is_exec_[t] = true;
+      }
+    }
+
+    if (src.entry_place.is_valid()) {
+      topo.entry_place = src.entry_place.index();
+      topo.has_entry = true;
+    } else if (!topo.all_places.empty()) {
+      topo.entry_place = topo.all_places.front();
+      topo.has_entry = true;
+    }
+
+    if (src.exit_place.is_valid()) {
+      topo.end_place = src.exit_place.index();
+      topo.has_end = true;
+    } else if (!topo.all_places.empty()) {
+      topo.end_place = topo.all_places.back();
+      topo.has_end = true;
+    }
+
+    if (src.periodic_transition.has_value() && src.periodic_transition->is_valid()) {
+      topo.periodic_transition = src.periodic_transition->index();
+    }
+
+    tasks_.push_back(std::move(topo));
+  }
+}
+
+bool MetricsAnalyzer::task_in_flight(const TaskTopology& task, std::size_t v) const {
+  const std::vector<int>& m = discrete_of_[v]->marking;
+  for (std::size_t p : task.all_places) {
+    if (p < m.size() && m[p] > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MetricsAnalyzer::task_pending(const TaskTopology& task, std::size_t v) const {
+  const std::vector<int>& m = discrete_of_[v]->marking;
+  for (std::size_t p : task.in_flight_places) {
+    if (p < m.size() && m[p] > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MetricsAnalyzer::task_active(const TaskTopology& task, std::size_t v) const {
+  const engine::TransitionSet& active = discrete_of_[v]->priority_enabled;
+  for (std::size_t t : task.all_transitions) {
+    if (engine::contains(active, t)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MetricsAnalyzer::task_suspended(const TaskTopology& task, std::size_t v) const {
+  const engine::TransitionSet& susp = discrete_of_[v]->suspended;
+  for (std::size_t t : task.exec_transitions) {
+    if (engine::contains(susp, t)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MetricsAnalyzer::core_busy(int core, std::size_t v) const {
+  if (core < 0) {
+    return false;
+  }
+  for (std::size_t t : discrete_of_[v]->priority_enabled) {
+    if (t < transition_is_exec_.size() && transition_is_exec_[t] &&
+        net_.transition(TransitionId{t}).core == core) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MetricsAnalyzer::task_blocked_by_lower(const TaskTopology& task, std::size_t v) const {
+  if (task.core < 0) {
+    return false;
+  }
+  if (!task_in_flight(task, v) || task_active(task, v)) {
+    return false;
+  }
+  for (std::size_t t : discrete_of_[v]->priority_enabled) {
+    if (t >= transition_is_exec_.size() || !transition_is_exec_[t]) {
+      continue;
+    }
+    if (net_.transition(TransitionId{t}).core != task.core) {
+      continue;
+    }
+    if (net_.transition(TransitionId{t}).priority < task.priority) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void MetricsAnalyzer::compute_structural(MetricsReport& report) {
+  report.max_tokens_per_place.assign(net_.num_places(), 0);
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    const std::vector<int>& m = discrete_of_[v]->marking;
+    for (std::size_t p = 0; p < m.size() && p < report.max_tokens_per_place.size(); ++p) {
+      report.max_tokens_per_place[p] = std::max(report.max_tokens_per_place[p], m[p]);
+    }
+  }
+
+  report.bounded = true;
+  for (PlaceId pid : overflowed_places_) {
+    if (pid.is_valid() && pid.index() < net_.num_places()) {
+      report.bounded = false;
+      report.overflow_places.push_back(net_.place(pid).name);
+    }
+  }
+
+  if (!report.deadlock_analysis_certified) {
+    return;
+  }
+  if (graph_truncated_) {
+    if (certified_deadlock_vertex_.has_value() &&
+        *certified_deadlock_vertex_ < graph_.num_vertices()) {
+      const std::size_t sid = graph_.compact_vertex(*certified_deadlock_vertex_).id;
+      if (sid < num_vertices_ && out_edges_[sid].empty()) {
+        report.deadlock_states.push_back(sid);
+      }
+    }
+    return;
+  }
+
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    if (!out_edges_[v].empty()) {
+      continue;
+    }
+    bool work_remaining = false;
+    if (tasks_.empty()) {
+      // Pure petri::Net fallback: any sink vertex is an unmarked/non-terminating sink
+      // unless no places hold tokens. For pure nets without tasks, any deadlocked
+      // marking (no enabled transition) is recorded iff tokens remain.
+      for (int tokens : discrete_of_[v]->marking) {
+        if (tokens > 0) {
+          work_remaining = true;
+          break;
+        }
+      }
+    } else {
+      for (const TaskTopology& task : tasks_) {
+        if (task_in_flight(task, v)) {
+          work_remaining = true;
+          break;
+        }
+      }
+    }
+    if (work_remaining) {
+      report.deadlock_states.push_back(v);
+    }
+  }
+}
+
+void MetricsAnalyzer::compute_schedulability(MetricsReport& report) {
+  bool unschedulable = !report.deadlock_states.empty();
+  bool unknown = !report.deadlock_analysis_certified || report.periodic_certification;
+  for (const auto& task : report.tasks) {
+    if (task.local_deadlock) {
+      unschedulable = true;
+      continue;
+    }
+    if (!task.has_deadline) {
+      continue;
+    }
+    switch (task.verdict) {
+      case DeadlineVerdict::Misses:
+        unschedulable = true;
+        break;
+      case DeadlineVerdict::Unknown:
+        unknown = true;
+        break;
+      case DeadlineVerdict::Meets:
+        break;
+    }
+  }
+  report.schedulability = unschedulable ? Schedulability::Unschedulable
+                                        : (unknown ? Schedulability::Unknown
+                                                   : Schedulability::Schedulable);
+  report.schedulable = report.schedulability == Schedulability::Schedulable;
+}
+
+void MetricsAnalyzer::compute_locks(MetricsReport& report) {
+  if (trace_ == nullptr) {
+    return;
+  }
+  for (const auto& [lock_name, lock_place] : trace_->lock_places) {
+    if (!lock_place.is_valid()) {
+      continue;
+    }
+    LockMetrics lm;
+    lm.name = lock_name;
+    long long total_hold = 0;
+    long long total_wait = 0;
+    bool hold_inf = false;
+    bool wait_inf = false;
+
+    for (std::size_t v = 0; v < num_vertices_; ++v) {
+      if (lock_place.index() >= discrete_of_[v]->marking.size()) {
+        continue;
+      }
+      const bool held = discrete_of_[v]->marking[lock_place.index()] == 0;
+      if (!held) {
+        continue;
+      }
+
+      int state_dwell = 0;
+      for (const Edge& e : out_edges_[v]) {
+        if (is_inf(e.dwell_max)) {
+          state_dwell = kInfTime;
+          break;
+        }
+        state_dwell = std::max(state_dwell, e.dwell_max);
+      }
+      if (is_inf(state_dwell)) {
+        lm.worst_hold.infinite = true;
+        hold_inf = true;
+      } else {
+        lm.worst_hold.value = std::max(lm.worst_hold.value, static_cast<long long>(state_dwell));
+        total_hold += state_dwell;
+      }
+
+      bool contended = false;
+      for (const TaskTopology& task : tasks_) {
+        if (std::find(task.locks.begin(), task.locks.end(), lock_name) == task.locks.end()) {
+          continue;
+        }
+        if (task_in_flight(task, v) && !task_active(task, v)) {
+          contended = true;
+          break;
+        }
+      }
+      if (contended && !is_inf(state_dwell)) {
+        total_wait += state_dwell;
+      } else if (contended) {
+        wait_inf = true;
+      }
+    }
+
+    lm.total_hold.infinite = hold_inf;
+    lm.total_hold.value = total_hold;
+    lm.total_wait.infinite = wait_inf;
+    lm.total_wait.value = total_wait;
+    report.locks.push_back(std::move(lm));
+  }
+  std::sort(report.locks.begin(), report.locks.end(),
+            [](const LockMetrics& a, const LockMetrics& b) { return a.name < b.name; });
+}
+
+void MetricsAnalyzer::compute_utilisation(MetricsReport& report) {
+  long long hyper = 0;
+  for (const TaskTopology& task : tasks_) {
+    if (task.period > 0) {
+      hyper = (hyper == 0) ? task.period : lcm_ll(hyper, task.period);
+    }
+  }
+  report.hyperperiod = hyper;
+  for (auto& tm : report.tasks) {
+    if (tm.period > 0 && hyper > 0) {
+      tm.jobs_per_hyperperiod = static_cast<int>(hyper / tm.period);
+    }
+  }
+
+  std::set<int> cores;
+  for (const TaskTopology& task : tasks_) {
+    if (task.core >= 0) {
+      cores.insert(task.core);
+    }
+  }
+
+  if (!report.deadlock_analysis_certified) {
+    report.has_steady_cycle = false;
+    report.recurrent_scc_size = 0;
+    for (int core : cores) {
+      CoreMetrics cm;
+      cm.core = core;
+      double umin = 0.0;
+      double umax = 0.0;
+      for (const TaskTopology& task : tasks_) {
+        if (task.core != core || task.period <= 0) {
+          continue;
+        }
+        umin += static_cast<double>(task.bcet) / task.period;
+        umax += static_cast<double>(task.wcet) / task.period;
+      }
+      cm.util_min = umin;
+      cm.util_max = umax;
+      report.cores.push_back(std::move(cm));
+    }
+    std::sort(report.cores.begin(), report.cores.end(),
+              [](const CoreMetrics& a, const CoreMetrics& b) { return a.core < b.core; });
+    return;
+  }
+
+  std::vector<std::vector<std::size_t>> adjacency(num_vertices_);
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    adjacency[v].reserve(out_edges_[v].size());
+    for (const Edge& e : out_edges_[v]) {
+      adjacency[v].push_back(e.target);
+    }
+  }
+  const std::vector<char> all_vertices(num_vertices_, 1);
+  const std::vector<long long> scc_id = tarjan_components(adjacency, all_vertices);
+  long long scc_count = 0;
+  for (long long component : scc_id) {
+    scc_count = std::max(scc_count, component + 1);
+  }
+
+  std::vector<std::size_t> scc_size(static_cast<std::size_t>(scc_count), 0);
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    scc_size[static_cast<std::size_t>(scc_id[v])]++;
+  }
+  std::vector<char> has_self(static_cast<std::size_t>(scc_count), 0);
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    for (const Edge& e : out_edges_[v]) {
+      if (scc_id[e.target] == scc_id[v]) {
+        has_self[static_cast<std::size_t>(scc_id[v])] = 1;
+      }
+    }
+  }
+  long long best_scc = -1;
+  for (long long c = 0; c < scc_count; ++c) {
+    const std::size_t cid = static_cast<std::size_t>(c);
+    const bool recurrent = scc_size[cid] > 1 || has_self[cid] != 0;
+    if (!recurrent) {
+      continue;
+    }
+    if (best_scc < 0 || scc_size[cid] > scc_size[static_cast<std::size_t>(best_scc)]) {
+      best_scc = c;
+    }
+  }
+  report.has_steady_cycle = best_scc >= 0;
+  report.recurrent_scc_size = best_scc >= 0 ? scc_size[static_cast<std::size_t>(best_scc)] : 0;
+
+  std::vector<std::size_t> region;
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    if (best_scc < 0 || scc_id[v] == best_scc) {
+      region.push_back(v);
+    }
+  }
+
+  for (int core : cores) {
+    CoreMetrics cm;
+    cm.core = core;
+    double umin = 0.0;
+    double umax = 0.0;
+    for (const TaskTopology& task : tasks_) {
+      if (task.core != core || task.period <= 0) {
+        continue;
+      }
+      umin += static_cast<double>(task.bcet) / task.period;
+      umax += static_cast<double>(task.wcet) / task.period;
+    }
+    cm.util_min = umin;
+    cm.util_max = umax;
+
+    double busy = 0.0;
+    double total = 0.0;
+    for (std::size_t v : region) {
+      const bool busy_here = core_busy(core, v);
+      for (const Edge& e : out_edges_[v]) {
+        const double mid = is_inf(e.dwell_max) ? static_cast<double>(e.dwell_min)
+                                               : 0.5 * (e.dwell_min + e.dwell_max);
+        total += mid;
+        if (busy_here) {
+          busy += mid;
+        }
+      }
+    }
+    cm.graph_busy_fraction = total > 0.0 ? busy / total : 0.0;
+    report.cores.push_back(std::move(cm));
+  }
+  std::sort(report.cores.begin(), report.cores.end(),
+            [](const CoreMetrics& a, const CoreMetrics& b) { return a.core < b.core; });
+}
+
+void MetricsAnalyzer::apply_symmetry_groups(MetricsReport& report) {
+  if (symmetry_task_groups_.empty()) {
+    return;
+  }
+  std::unordered_map<std::string, std::size_t> task_index;
+  for (std::size_t i = 0; i < report.tasks.size(); ++i) {
+    task_index[report.tasks[i].name] = i;
+  }
+
+  for (const std::vector<std::string>& group : symmetry_task_groups_) {
+    std::vector<std::size_t> members;
+    for (const std::string& name : group) {
+      const auto it = task_index.find(name);
+      if (it != task_index.end()) {
+        members.push_back(it->second);
+      }
+    }
+    if (members.size() < 2) {
+      continue;
+    }
+
+    bool any_observed = false;
+    bool any_local_deadlock = false;
+    int max_activations = 0;
+    int max_in_flight = 0;
+    int max_preemptions = 0;
+    std::size_t max_scc = 0;
+    TimeValue pooled_wcrt;
+    TimeValue pooled_wcrt_lb;
+    TimeValue pooled_bcrt;
+    TimeValue pooled_interference;
+    TimeValue pooled_blocking;
+    for (std::size_t member : members) {
+      const TaskMetrics& task = report.tasks[member];
+      any_observed = any_observed || task.observed;
+      any_local_deadlock = any_local_deadlock || task.local_deadlock;
+      max_activations = std::max(max_activations, task.activations);
+      max_in_flight = std::max(max_in_flight, task.max_in_flight);
+      max_preemptions = (max_preemptions < 0 || task.max_preemptions < 0)
+                            ? -1
+                            : std::max(max_preemptions, task.max_preemptions);
+      max_scc = std::max(max_scc, task.local_deadlock_scc_size);
+      if (!task.observed) {
+        continue;
+      }
+      pooled_wcrt = time_max(pooled_wcrt, task.wcrt);
+      pooled_wcrt_lb = time_max(pooled_wcrt_lb, task.wcrt_lb);
+      pooled_bcrt = time_max(pooled_bcrt, task.bcrt);
+      pooled_interference = time_max(pooled_interference, task.worst_interference);
+      pooled_blocking = time_max(pooled_blocking, task.worst_blocking);
+    }
+
+    for (std::size_t member : members) {
+      TaskMetrics& task = report.tasks[member];
+      task.observed = any_observed;
+      task.activations = max_activations;
+      task.max_in_flight = max_in_flight;
+      task.max_preemptions = max_preemptions;
+      task.local_deadlock = any_local_deadlock;
+      task.local_deadlock_scc_size = max_scc;
+
+      if (!any_observed) {
+        continue;
+      }
+      task.wcrt = pooled_wcrt;
+      task.wcrt_lb = pooled_wcrt_lb;
+      task.bcrt = pooled_bcrt;
+      task.worst_interference = pooled_interference;
+      task.worst_blocking = pooled_blocking;
+      task.wcrt_interval_tight = is_time_equal(pooled_wcrt, pooled_wcrt_lb);
+      task.wcrt_exact = task.wcrt_interval_tight;
+      task.jitter.infinite = pooled_wcrt.infinite;
+      if (!pooled_wcrt.infinite && !pooled_bcrt.infinite) {
+        task.jitter.value = std::max<long long>(0, pooled_wcrt.value - pooled_bcrt.value);
+      }
+      if (task.has_deadline) {
+        task.verdict = deadline_verdict_from_bounds(task, graph_complete(), wcrt_lb_valid_);
+        task.deadline_missed = task.verdict == DeadlineVerdict::Misses;
+        task.slack.infinite = pooled_wcrt.infinite;
+        if (!pooled_wcrt.infinite) {
+          task.slack.value = static_cast<long long>(task.deadline) - pooled_wcrt.value;
+        }
+      }
+    }
+  }
+}
+
+MetricsReport MetricsAnalyzer::analyze() {
+  MetricsReport report;
+  report.periodic_certification = periodic_certification_;
+  report.exact = exact_;
+  report.wcrt_lb_valid = wcrt_lb_valid_;
+  report.horizon = horizon_;
+  report.truncated = graph_truncated_;
+  report.deadlock_analysis_certified = !(horizon_.enabled && horizon_.truncated);
+  report.exact = exact_ && report.deadlock_analysis_certified;
+  if (!report.deadlock_analysis_certified) {
+    report.wcrt_lb_valid = false;
+  }
+  report.states = num_vertices_;
+  std::size_t edge_count = 0;
+  for (const auto& edges : out_edges_) {
+    edge_count += edges.size();
+  }
+  report.transitions = edge_count;
+
+  compute_structural(report);
+  compute_task_timing(report);
+  if (report.deadlock_analysis_certified && !graph_truncated_) {
+    compute_local_deadlocks(report);
+  }
+  apply_symmetry_groups(report);
+  if (periodic_certification_) {
+    for (auto& task : report.tasks) {
+      if (!task.has_deadline || !task.observed) {
+        continue;
+      }
+      const bool finite_miss = report.wcrt_lb_valid && !task.wcrt_lb.infinite &&
+                               task.wcrt_lb.value > task.deadline;
+      if (task.periodic_certificate) {
+        task.verdict = DeadlineVerdict::Misses;
+      } else if (task.wcrt.infinite && !finite_miss) {
+        task.verdict = DeadlineVerdict::Unknown;
+      }
+      task.deadline_missed = task.verdict == DeadlineVerdict::Misses;
+    }
+  }
+  compute_schedulability(report);
+  report.wcrt_exact = true;
+  for (const auto& task : report.tasks) {
+    if (task.observed && !task.wcrt_exact) {
+      report.wcrt_exact = false;
+      break;
+    }
+  }
+  compute_locks(report);
+  compute_utilisation(report);
+  return report;
+}
+
+}  // namespace ptpn::verify
