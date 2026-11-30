@@ -7,16 +7,16 @@
 #include <utility>
 #include <vector>
 
-#include "analysis/allocation/allocation.h"
-#include "model/tdg.h"
-#include "parse/json.h"
+#include "io/json_writers.h"
+#include "io/tdg_json_reader.h"
+#include "model/tdg/graph.h"
+#include "tdg_test_helpers.h"
+#include "verify/allocation.h"
 
 namespace {
 
-tdg::TDG parse_tdg(const std::string& json) {
-  tdg::TDG graph;
-  parse::load_tdg_from_string(json, graph);
-  return graph;
+ptpn::tdg::Graph parse_tdg(const std::string& json) {
+  return ptpn_test::parse_tdg(json);
 }
 
 using Assignment = std::vector<std::pair<std::string, int>>;
@@ -136,13 +136,13 @@ std::string single_task_graph(const std::string& wcet_kind) {
 }  // namespace
 
 TEST(AllocationTest, DeadlinePropagationExcludesInfeasibleAssignments) {
-  const tdg::TDG graph = parse_tdg(kDeadlineGraph);
-  allocation::Options options;
-  options.objective = allocation::Objective::MAX_WCRT;
+  const ptpn::tdg::Graph graph = parse_tdg(kDeadlineGraph);
+  ptpn::verify::AllocationOptions options;
+  options.objective = ptpn::verify::AllocationObjective::MaxWcrt;
 
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
-  EXPECT_EQ(report.strategy, allocation::Strategy::EXHAUSTIVE);
+  EXPECT_EQ(report.strategy, ptpn::verify::AllocationStrategy::Exhaustive);
   EXPECT_TRUE(report.complete);
   EXPECT_EQ(report.evaluated, 2u);
   ASSERT_TRUE(report.best.has_value());
@@ -151,13 +151,13 @@ TEST(AllocationTest, DeadlinePropagationExcludesInfeasibleAssignments) {
 }
 
 TEST(AllocationTest, ExhaustiveEnumeratesAndMinimizesMaxWcrt) {
-  const tdg::TDG graph = parse_tdg(kExhaustiveGraph);
-  allocation::Options options;
-  options.objective = allocation::Objective::MAX_WCRT;
+  const ptpn::tdg::Graph graph = parse_tdg(kExhaustiveGraph);
+  ptpn::verify::AllocationOptions options;
+  options.objective = ptpn::verify::AllocationObjective::MaxWcrt;
 
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
-  EXPECT_EQ(report.strategy, allocation::Strategy::EXHAUSTIVE);
+  EXPECT_EQ(report.strategy, ptpn::verify::AllocationStrategy::Exhaustive);
   EXPECT_TRUE(report.complete);
   EXPECT_FALSE(report.truncated);
   EXPECT_EQ(report.domain_size, 2u);
@@ -177,12 +177,12 @@ TEST(AllocationTest, ExhaustiveEnumeratesAndMinimizesMaxWcrt) {
 }
 
 TEST(AllocationTest, FixedDomainsAreEvaluatedOnce) {
-  const tdg::TDG graph = parse_tdg(kFixedGraph);
-  allocation::Options options;
+  const ptpn::tdg::Graph graph = parse_tdg(kFixedGraph);
+  ptpn::verify::AllocationOptions options;
 
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
-  EXPECT_EQ(report.strategy, allocation::Strategy::EXHAUSTIVE);
+  EXPECT_EQ(report.strategy, ptpn::verify::AllocationStrategy::Exhaustive);
   EXPECT_TRUE(report.complete);
   EXPECT_EQ(report.domain_size, 1u);
   EXPECT_EQ(report.evaluated, 1u);
@@ -197,13 +197,13 @@ TEST(AllocationTest, FixedDomainsAreEvaluatedOnce) {
 }
 
 TEST(AllocationTest, HeuristicRespectsCandidateBudget) {
-  const tdg::TDG graph = parse_tdg(kHeuristicGraph);
-  allocation::Options options;
+  const ptpn::tdg::Graph graph = parse_tdg(kHeuristicGraph);
+  ptpn::verify::AllocationOptions options;
   options.max_candidates = 4;
 
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
-  EXPECT_EQ(report.strategy, allocation::Strategy::HEURISTIC);
+  EXPECT_EQ(report.strategy, ptpn::verify::AllocationStrategy::Heuristic);
   EXPECT_FALSE(report.complete);
   EXPECT_EQ(report.domain_size, 27u);
   EXPECT_GE(report.evaluated, 1u);
@@ -211,12 +211,12 @@ TEST(AllocationTest, HeuristicRespectsCandidateBudget) {
 }
 
 TEST(AllocationTest, DeadlineMissMakesAllCandidatesInfeasible) {
-  const tdg::TDG graph = parse_tdg(kInfeasibleGraph);
-  allocation::Options options;
+  const ptpn::tdg::Graph graph = parse_tdg(kInfeasibleGraph);
+  ptpn::verify::AllocationOptions options;
 
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
-  EXPECT_EQ(report.strategy, allocation::Strategy::EXHAUSTIVE);
+  EXPECT_EQ(report.strategy, ptpn::verify::AllocationStrategy::Exhaustive);
   EXPECT_EQ(report.domain_size, 1u);
   EXPECT_EQ(report.evaluated, 1u);
   EXPECT_EQ(report.feasible_count, 0u);
@@ -226,12 +226,12 @@ TEST(AllocationTest, DeadlineMissMakesAllCandidatesInfeasible) {
 }
 
 TEST(AllocationTest, CertificationGateRequiresCertifiedProvenance) {
-  allocation::Options options;
+  ptpn::verify::AllocationOptions options;
   options.require_certified_wcet = true;
 
-  const tdg::TDG measured = parse_tdg(single_task_graph("measured"));
-  const allocation::SearchReport measured_report =
-      allocation::search_allocations(measured, options);
+  const ptpn::tdg::Graph measured = parse_tdg(single_task_graph("measured"));
+  const ptpn::verify::AllocationReport measured_report =
+      ptpn::verify::search_allocations(measured, options);
 
   EXPECT_FALSE(measured_report.all_wcet_certified);
   EXPECT_EQ(measured_report.feasible_count, 1u);
@@ -240,9 +240,9 @@ TEST(AllocationTest, CertificationGateRequiresCertifiedProvenance) {
   ASSERT_EQ(measured_report.wcet_kinds.size(), 1u);
   EXPECT_EQ(measured_report.wcet_kinds.front().second, "measured");
 
-  const tdg::TDG certified = parse_tdg(single_task_graph("certified"));
-  const allocation::SearchReport certified_report =
-      allocation::search_allocations(certified, options);
+  const ptpn::tdg::Graph certified = parse_tdg(single_task_graph("certified"));
+  const ptpn::verify::AllocationReport certified_report =
+      ptpn::verify::search_allocations(certified, options);
 
   EXPECT_TRUE(certified_report.all_wcet_certified);
   ASSERT_TRUE(certified_report.best.has_value());
@@ -250,12 +250,12 @@ TEST(AllocationTest, CertificationGateRequiresCertifiedProvenance) {
 }
 
 TEST(AllocationTest, ReportJsonHasStableSchema) {
-  const tdg::TDG graph = parse_tdg(kExhaustiveGraph);
-  allocation::Options options;
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::tdg::Graph graph = parse_tdg(kExhaustiveGraph);
+  ptpn::verify::AllocationOptions options;
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
   const std::string path = ::testing::TempDir() + "ptpn_allocation_report.json";
-  ASSERT_TRUE(allocation::save_report_json(report, path));
+  ASSERT_TRUE(ptpn::io::write_allocation_json(report, path));
 
   std::ifstream in(path);
   ASSERT_TRUE(in.is_open());
@@ -303,12 +303,12 @@ TEST(AllocationTest, ReportJsonHasStableSchema) {
 }
 
 TEST(AllocationTest, ReportWriteFailsForMissingDirectory) {
-  const tdg::TDG graph = parse_tdg(kFixedGraph);
-  allocation::Options options;
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::tdg::Graph graph = parse_tdg(kFixedGraph);
+  ptpn::verify::AllocationOptions options;
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
   EXPECT_FALSE(
-      allocation::save_report_json(report, "/nonexistent-ptpn-allocation-dir/report.json"));
+      ptpn::io::write_allocation_json(report, "/nonexistent-ptpn-allocation-dir/report.json"));
 }
 
 TEST(AllocationTest, ReportWriteFailsOnFullDevice) {
@@ -317,11 +317,11 @@ TEST(AllocationTest, ReportWriteFailsOnFullDevice) {
     GTEST_SKIP() << "/dev/full is not available";
   }
 
-  const tdg::TDG graph = parse_tdg(kFixedGraph);
-  allocation::Options options;
-  const allocation::SearchReport report = allocation::search_allocations(graph, options);
+  const ptpn::tdg::Graph graph = parse_tdg(kFixedGraph);
+  ptpn::verify::AllocationOptions options;
+  const ptpn::verify::AllocationReport report = ptpn::verify::search_allocations(graph, options);
 
-  EXPECT_FALSE(allocation::save_report_json(report, "/dev/full"));
+  EXPECT_FALSE(ptpn::io::write_allocation_json(report, "/dev/full"));
 #else
   GTEST_SKIP() << "/dev/full is a Linux-only test";
 #endif

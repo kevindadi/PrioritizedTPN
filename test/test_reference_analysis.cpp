@@ -19,12 +19,11 @@
 #include <string>
 #include <vector>
 
-#include "analysis/metrics/metrics.h"
-#include "analysis/reachability/ptpn_analysis.h"
-#include "lower/tdg2pn/tdg2pn.h"
-#include "model/petri.h"
-#include "model/tdg.h"
-#include "parse/json.h"
+#include "lower/lower.h"
+#include "model/ptpn/net.h"
+#include "model/tdg/graph.h"
+#include "tdg_test_helpers.h"
+#include "verify/metrics.h"
 
 namespace {
 
@@ -70,28 +69,22 @@ std::string make_tdg_json(const std::vector<TaskSpec>& tasks) {
   return json;
 }
 
-state_class::MetricsReport analyze(const std::vector<TaskSpec>& tasks) {
-  tdg::TDG tdg;
-  parse::load_tdg_from_string(make_tdg_json(tasks), tdg);
-  petri::PTPN ptpn;
-  converter::TDG2PN::transform(tdg, ptpn);
-  state_class::StateClassReachabilityGraph graph(ptpn);
-  graph.set_completion_observation(true);
-  // The generated models stay small (a handful of tasks, hyperperiod <= 4000);
-  // the cap is a safety net so a regression cannot eat the machine.
+ptpn::verify::MetricsReport analyze(const std::vector<TaskSpec>& tasks) {
+  const auto sys = ptpn_test::lower_tdg_json(make_tdg_json(tasks));
+  ptpn::engine::ExplorationConfig cfg;
+  cfg.completion_observation = true;
+  auto graph = ptpn_test::make_explorer(sys, cfg);
   graph.build(50000);
-  EXPECT_FALSE(graph.get_statistics().truncated);
-  state_class::MetricsAnalyzer analyzer(graph.get_graph(), ptpn, graph.get_initial_vertices(),
-                                        /*exact=*/true);
-  analyzer.set_completion_observation(graph.observation_active());
+  EXPECT_FALSE(graph.statistics().truncated);
+  auto analyzer = ptpn_test::make_metrics_analyzer(graph, sys, /*exact=*/true);
   return analyzer.analyze();
 }
 
-const state_class::TaskMetrics* task_metrics(const state_class::MetricsReport& report,
-                                             const std::string& name) {
+const ptpn::verify::TaskMetrics* task_metrics(const ptpn::verify::MetricsReport& report,
+                                              const std::string& name) {
   const auto it =
       std::find_if(report.tasks.begin(), report.tasks.end(),
-                   [&](const state_class::TaskMetrics& task) { return task.name == name; });
+                   [&](const ptpn::verify::TaskMetrics& task) { return task.name == name; });
   return it == report.tasks.end() ? nullptr : &*it;
 }
 
@@ -232,22 +225,22 @@ const std::vector<TaskSpec>& fixed_task_set() {
 
 TEST(ReferenceAnalysisTest, FixedTaskSetMatchesClassicRtaAndSimulator) {
   const std::vector<TaskSpec>& tasks = fixed_task_set();
-  const state_class::MetricsReport report = analyze(tasks);
+  const ptpn::verify::MetricsReport report = analyze(tasks);
   ASSERT_EQ(report.tasks.size(), tasks.size());
   EXPECT_TRUE(report.wcrt_exact);
-  EXPECT_EQ(report.schedulability, state_class::Schedulability::Schedulable);
+  EXPECT_EQ(report.schedulability, ptpn::verify::Schedulability::Schedulable);
 
   const SimulationResult simulation = simulate(tasks, hyperperiod(tasks));
   for (std::size_t i = 0; i < tasks.size(); ++i) {
     const long long rta = classic_rta(tasks, i);
     ASSERT_GE(rta, 0) << tasks[i].name;
-    const state_class::TaskMetrics* metrics = task_metrics(report, tasks[i].name);
+    const ptpn::verify::TaskMetrics* metrics = task_metrics(report, tasks[i].name);
     ASSERT_NE(metrics, nullptr);
     EXPECT_TRUE(metrics->wcrt_exact) << tasks[i].name;
     EXPECT_EQ(metrics->wcrt.value, rta) << tasks[i].name;
     EXPECT_EQ(metrics->wcrt_lb.value, rta) << tasks[i].name;
     EXPECT_EQ(simulation.max_response[i], rta) << tasks[i].name;
-    EXPECT_EQ(metrics->verdict, state_class::DeadlineVerdict::Meets) << tasks[i].name;
+    EXPECT_EQ(metrics->verdict, ptpn::verify::DeadlineVerdict::Meets) << tasks[i].name;
   }
 }
 
@@ -263,13 +256,13 @@ TEST(ReferenceAnalysisTest, RandomSchedulableTaskSetsMatchClassicRta) {
       continue;  // keep the state-class exploration small
     }
     ++checked;
-    const state_class::MetricsReport report = analyze(tasks);
-    ASSERT_EQ(report.schedulability, state_class::Schedulability::Schedulable)
+    const ptpn::verify::MetricsReport report = analyze(tasks);
+    ASSERT_EQ(report.schedulability, ptpn::verify::Schedulability::Schedulable)
         << make_tdg_json(tasks);
     const SimulationResult simulation = simulate(tasks, hyperperiod(tasks));
     for (std::size_t i = 0; i < tasks.size(); ++i) {
       const long long rta = classic_rta(tasks, i);
-      const state_class::TaskMetrics* metrics = task_metrics(report, tasks[i].name);
+      const ptpn::verify::TaskMetrics* metrics = task_metrics(report, tasks[i].name);
       ASSERT_NE(metrics, nullptr);
       EXPECT_EQ(metrics->wcrt.value, rta) << tasks[i].name << " of " << make_tdg_json(tasks);
       EXPECT_EQ(metrics->wcrt_lb.value, rta) << tasks[i].name;

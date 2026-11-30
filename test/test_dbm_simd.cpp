@@ -3,11 +3,13 @@
 #include <random>
 #include <vector>
 
-#include "analysis/dbm/clock_state.h"
-#include "analysis/dbm/dbm.h"
-#include "analysis/dbm/dbm_simd.h"
+#include "engine/dbm/clock_state.h"
+#include "engine/dbm/dbm.h"
+#include "engine/dbm/dbm_simd.h"
 
 namespace {
+
+namespace state_class = ptpn::engine;
 
 TEST(DbmSimdTest, RelaxRowMatchesScalarAcrossExtremeBounds) {
   std::mt19937 rng(0x5EED1234u);

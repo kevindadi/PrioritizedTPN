@@ -12,6 +12,7 @@
 #endif
 
 #include "common/diagnostics.h"
+#include "io/json_writers.h"
 
 namespace {
 
@@ -183,7 +184,8 @@ TEST(DiagnosticsTest, EnvelopeShape) {
   diagnostics.add("E-VAL-014", "deadline 120 exceeds period 100", "task:fusion", location,
                   "set deadline <= period, or drop it to inherit the period");
 
-  const nlohmann::json envelope = diagnostics.to_json();
+  const nlohmann::json envelope =
+      nlohmann::json::parse(ptpn::io::format_diagnostics_json(diagnostics));
   ASSERT_TRUE(envelope.is_object());
   EXPECT_EQ("ptpn-diagnostics", envelope.at("protocol"));
   EXPECT_EQ(1, envelope.at("version"));
@@ -210,9 +212,10 @@ TEST(DiagnosticsTest, EnvelopeShape) {
 TEST(DiagnosticsTest, EnvelopeOmitsUnknownLocationAndIncludesResult) {
   ptpn::Diagnostics diagnostics;
   diagnostics.add("R-ANA-001", "reachable deadlock", "system:deadlock");
-  diagnostics.set_result(nlohmann::json{{"analysis", {{"deadlock", true}}}});
+  diagnostics.set_result_json(nlohmann::json{{"analysis", {{"deadlock", true}}}}.dump());
 
-  const nlohmann::json envelope = diagnostics.to_json();
+  const nlohmann::json envelope =
+      nlohmann::json::parse(ptpn::io::format_diagnostics_json(diagnostics));
   EXPECT_EQ(6, envelope.at("exit_code"));
   EXPECT_TRUE(envelope.contains("result"));
   EXPECT_TRUE(envelope.at("result").at("analysis").at("deadlock").get<bool>());
@@ -266,8 +269,10 @@ TEST(DiagnosticsTest, CapAndTruncationFlag) {
   }
   EXPECT_EQ(ptpn::Diagnostics::kMaxDiagnostics, diagnostics.size());
   EXPECT_TRUE(diagnostics.truncated());
-  EXPECT_EQ(10u, diagnostics.to_json().at("diagnostics").size());
-  EXPECT_TRUE(diagnostics.to_json().at("truncated_diagnostics").get<bool>());
+  const nlohmann::json capped =
+      nlohmann::json::parse(ptpn::io::format_diagnostics_json(diagnostics));
+  EXPECT_EQ(10u, capped.at("diagnostics").size());
+  EXPECT_TRUE(capped.at("truncated_diagnostics").get<bool>());
 }
 
 TEST(DiagnosticsTest, TaintedSubjectsAreSuppressed) {

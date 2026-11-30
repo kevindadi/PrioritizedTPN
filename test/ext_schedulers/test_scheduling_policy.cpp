@@ -6,93 +6,131 @@
 #include <unordered_map>
 #include <vector>
 
-#include "analysis/metrics/metrics.h"
-#include "analysis/reachability/ptpn_analysis.h"
-#include "analysis/reachability/scheduling.h"
-#include "analysis/reachability/scheduling_policy.h"
-#include "lower/tdg2pn/policy_priorities.h"
-#include "lower/tdg2pn/tdg2pn.h"
-#include "lower/tdg2pn/tdg2pn_common.h"
-#include "model/petri.h"
-#include "model/tdg.h"
-#include "parse/json.h"
+#include "common/ids.h"
+#include "engine/explorer.h"
+#include "engine/semantics.h"
+#include "engine/state_class.h"
+#include "lower/lower.h"
+#include "lower/policy_priorities.h"
+#include "lower/trace.h"
+#include "model/ptpn/interval.h"
+#include "model/ptpn/net.h"
+#include "model/tdg/graph.h"
+#include "model/tdg/policy.h"
+#include "passes/ext_schedulers/factory.h"
+#include "passes/ext_schedulers/pip_pcp_srp.h"
+#include "tdg_test_helpers.h"
+#include "verify/metrics.h"
 
 namespace {
 
-using state_class::FiringRule;
-using state_class::PolicyContext;
-using state_class::PreemptionMode;
-using state_class::Scheduling;
-using state_class::StateClassReachabilityGraph;
+using ptpn::engine::DefaultPtpnRule;
+using ptpn::engine::ExplorationConfig;
+using ptpn::engine::ISchedulerRule;
+using ptpn::engine::PolicyContext;
+using ptpn::engine::PreemptionMode;
+using ptpn::engine::StateClass;
+using ptpn::engine::TransitionSet;
+using ptpn::lower::LoweredSystem;
+using ptpn::lower::LoweringTrace;
+using ptpn::lower::TaskTrace;
+using ptpn::passes::ext::EdfRule;
+using ptpn::passes::ext::FifoRule;
+using ptpn::passes::ext::LlfRule;
+using ptpn::passes::ext::make_scheduler_rule;
+using ptpn::passes::ext::PcpRule;
+using ptpn::passes::ext::PipRule;
+using ptpn::passes::ext::SrpRule;
+using ptpn::petri::Net;
+using ptpn::petri::NetBuilder;
+using ptpn::petri::PlaceId;
+using ptpn::petri::TieMode;
+using ptpn::petri::TimeInterval;
+using ptpn::petri::TransitionId;
+using ptpn::tdg::SchedulePolicy;
+using ptpn::verify::MetricsReport;
+using ptpn::verify::TaskMetrics;
 
-tdg::TDG parse_tdg(const std::string& json) {
-  tdg::TDG tdg;
-  parse::load_tdg_from_string(json, tdg);
-  return tdg;
+namespace tdg = ptpn::tdg;
+namespace petri = ptpn::petri;
+namespace state_class = ptpn::engine;
+
+constexpr std::size_t kLockAcquireBase = 5;
+constexpr std::size_t kLockStride = 4;
+constexpr std::size_t kLockReleaseSuffix = 4;
+
+tdg::Graph parse_tdg(const std::string& json) {
+  return ptpn_test::parse_tdg(json);
 }
 
-petri::PTPN lower(const tdg::TDG& tdg) {
-  petri::PTPN ptpn;
-  converter::TDG2PN::transform(tdg, ptpn);
-  return ptpn;
+LoweredSystem lower(const tdg::Graph& graph, TieMode tie_mode = TieMode::Fifo) {
+  ptpn::lower::LowerOptions opts;
+  opts.tie_mode = tie_mode;
+  return ptpn::lower::lower_tdg(graph, opts);
 }
 
-size_t find_place(const petri::PTPN& net, const std::string& name) {
-  for (size_t p = 0; p < net.num_places(); ++p) {
-    if (net.get_place(petri::PlaceId{p}).name == name) {
+std::size_t find_place(const petri::Net& net, const std::string& name) {
+  for (std::size_t p = 0; p < net.num_places(); ++p) {
+    if (net.place(PlaceId{p}).name == name) {
       return p;
     }
   }
   return SIZE_MAX;
 }
 
-size_t find_transition(const petri::PTPN& net, const std::string& name) {
-  for (size_t t = 0; t < net.num_transitions(); ++t) {
-    if (net.get_transition(petri::TransitionId{t}).name == name) {
+std::size_t find_transition(const petri::Net& net, const std::string& name) {
+  for (std::size_t t = 0; t < net.num_transitions(); ++t) {
+    if (net.transition(TransitionId{t}).name == name) {
       return t;
     }
   }
   return SIZE_MAX;
 }
 
-// Position in the task's `node_pn_map` chain (0 = entry place).
-size_t chain_place(const petri::PTPN& net, const std::string& task, size_t position) {
-  const auto it = net.node_pn_map().find(task);
-  EXPECT_NE(it, net.node_pn_map().end()) << task;
-  if (it == net.node_pn_map().end() || position >= it->second.size()) {
-    return SIZE_MAX;
+std::size_t chain_size(const LoweredSystem& sys, const std::string& task) {
+  const TaskTrace* trace = sys.trace.find_task(task);
+  if (trace == nullptr) {
+    return 0;
   }
-  EXPECT_TRUE(it->second[position].is_place()) << task << "[" << position << "]";
-  return it->second[position].is_place() ? it->second[position].as_place().index() : SIZE_MAX;
+  return trace->all_places.size() + trace->all_transitions.size();
 }
 
-size_t chain_transition(const petri::PTPN& net, const std::string& task, size_t position) {
-  const auto it = net.node_pn_map().find(task);
-  EXPECT_NE(it, net.node_pn_map().end()) << task;
-  if (it == net.node_pn_map().end() || position >= it->second.size()) {
+// Position in the task's alternating chain (0 = entry place, odd = transition, even = place).
+std::size_t chain_place(const LoweredSystem& sys, const std::string& task, std::size_t position) {
+  const TaskTrace* trace = sys.trace.find_task(task);
+  EXPECT_NE(trace, nullptr) << task;
+  if (trace == nullptr || (position % 2) != 0 || (position / 2) >= trace->all_places.size()) {
     return SIZE_MAX;
   }
-  EXPECT_TRUE(it->second[position].is_transition()) << task << "[" << position << "]";
-  return it->second[position].is_transition() ? it->second[position].as_transition().index()
-                                              : SIZE_MAX;
+  return trace->all_places[position / 2].index();
 }
 
-state_class::MetricsReport analyze(const petri::PTPN& net) {
-  StateClassReachabilityGraph graph(net);
-  graph.build(5000);
-  EXPECT_FALSE(graph.get_statistics().truncated);
-  state_class::MetricsAnalyzer analyzer(graph.get_graph(), net, graph.get_initial_vertex(),
-                                        /*exact=*/true);
+std::size_t chain_transition(const LoweredSystem& sys, const std::string& task,
+                             std::size_t position) {
+  const TaskTrace* trace = sys.trace.find_task(task);
+  EXPECT_NE(trace, nullptr) << task;
+  if (trace == nullptr || (position % 2) == 0 ||
+      ((position - 1) / 2) >= trace->all_transitions.size()) {
+    return SIZE_MAX;
+  }
+  return trace->all_transitions[(position - 1) / 2].index();
+}
+
+MetricsReport analyze(const LoweredSystem& sys) {
+  ExplorationConfig config;
+  config.max_states = 5000;
+  auto explorer = ptpn_test::make_explorer(sys, config);
+  explorer.build();
+  EXPECT_FALSE(explorer.statistics().truncated);
+  auto analyzer = ptpn_test::make_metrics_analyzer(explorer, sys, /*exact=*/true);
   return analyzer.analyze();
 }
 
-const state_class::TaskMetrics& task_metrics(const state_class::MetricsReport& report,
-                                             const std::string& name) {
-  const auto it =
-      std::find_if(report.tasks.begin(), report.tasks.end(),
-                   [&](const state_class::TaskMetrics& task) { return task.name == name; });
+const TaskMetrics& task_metrics(const MetricsReport& report, const std::string& name) {
+  const auto it = std::find_if(report.tasks.begin(), report.tasks.end(),
+                               [&](const TaskMetrics& task) { return task.name == name; });
   EXPECT_NE(it, report.tasks.end()) << "missing task metrics for " << name;
-  static const state_class::TaskMetrics kEmpty;
+  static const TaskMetrics kEmpty;
   return it == report.tasks.end() ? kEmpty : *it;
 }
 
@@ -705,29 +743,29 @@ std::string srp_deadlock_json(const std::string& policy) {
 }
 
 // Test double: drops one transition and overrides one transition's priority.
-class TestFiringRule : public FiringRule {
+class TestFiringRule : public ISchedulerRule {
  public:
-  TestFiringRule(size_t filtered, size_t boosted, int boosted_priority)
+  TestFiringRule(std::size_t filtered, std::size_t boosted, int boosted_priority)
       : filtered_(filtered), boosted_(boosted), boosted_priority_(boosted_priority) {}
 
-  bool admissible(const PolicyContext& /*context*/, size_t transition) const override {
+  bool admissible(const PolicyContext& /*context*/, std::size_t transition) const override {
     return transition != filtered_;
   }
 
-  int effective_priority(const PolicyContext& context, size_t transition) const override {
+  int effective_priority(const PolicyContext& context, std::size_t transition) const override {
     if (transition == boosted_) {
       return boosted_priority_;
     }
-    return context.net.get_transition(petri::TransitionId{transition}).priority;
+    return context.net.transition(TransitionId{transition}).priority;
   }
 
   PreemptionMode preemption_mode() const override {
-    return PreemptionMode::RESUME;
+    return PreemptionMode::Resume;
   }
 
  private:
-  size_t filtered_;
-  size_t boosted_;
+  std::size_t filtered_;
+  std::size_t boosted_;
   int boosted_priority_;
 };
 
@@ -738,7 +776,7 @@ class TestFiringRule : public FiringRule {
 // ---------------------------------------------------------------------------
 
 TEST(SchedulingPolicyTest, RmPrioritiesFollowPeriods) {
-  const tdg::TDG tdg = parse_tdg(R"({
+  const tdg::Graph tdg = parse_tdg(R"({
     "graph": {"name": "RmGroups"},
     "configuration": {
       "num_cpus": 1,
@@ -761,7 +799,7 @@ TEST(SchedulingPolicyTest, RmPrioritiesFollowPeriods) {
     "edges": []
   })");
 
-  const auto priorities = converter::detail::compute_policy_priorities(tdg);
+  const auto priorities = ptpn::lower::compute_effective_priorities(tdg);
   ASSERT_EQ(priorities.size(), 5u);
 
   // Shorter period -> strictly higher priority; equal periods tie.
@@ -774,22 +812,10 @@ TEST(SchedulingPolicyTest, RmPrioritiesFollowPeriods) {
   EXPECT_EQ(priorities.at("E"), 0);
   EXPECT_NE(priorities.at("A"), 900);
 
-  // apply_policy_priorities writes every representation.
-  tdg::TDG applied = tdg;
-  converter::detail::apply_policy_priorities(applied);
-  EXPECT_EQ(applied.tasks_priority.at("A"), priorities.at("A"));
-  EXPECT_EQ(applied.tasks_priority.at("C"), priorities.at("C"));
-  EXPECT_EQ(applied.tasks_priority.at("E"), 0);
-
-  for (const auto& node : applied.all_task) {
-    if (const auto* task = as_task_node(node)) {
-      EXPECT_EQ(task->priority, priorities.at(task->name)) << task->name;
-    }
-  }
-  for (const auto& [name, node] : applied.nodes_type) {
-    if (const auto* task = as_task_node(node)) {
-      EXPECT_EQ(task->priority, priorities.at(name)) << name;
-    }
+  // resolve_policy_priorities updates every task in the returned copy.
+  const tdg::Graph applied = ptpn::lower::resolve_policy_priorities(tdg);
+  for (const auto& task : applied.tasks) {
+    EXPECT_EQ(task.priority, priorities.at(task.name)) << task.name;
   }
 }
 
@@ -798,7 +824,7 @@ TEST(SchedulingPolicyTest, RmPrioritiesFollowPeriods) {
 // ---------------------------------------------------------------------------
 
 TEST(SchedulingPolicyTest, DmPrioritiesFollowDeadlinesThenPeriods) {
-  const tdg::TDG tdg = parse_tdg(R"({
+  const tdg::Graph tdg = parse_tdg(R"({
     "graph": {"name": "DmGroups"},
     "configuration": {
       "num_cpus": 1,
@@ -827,7 +853,7 @@ TEST(SchedulingPolicyTest, DmPrioritiesFollowDeadlinesThenPeriods) {
     "edges": []
   })");
 
-  const auto priorities = converter::detail::compute_policy_priorities(tdg);
+  const auto priorities = ptpn::lower::compute_effective_priorities(tdg);
   ASSERT_EQ(priorities.size(), 6u);
 
   // Explicit deadlines (2 < 4 < 8) outrank periods.
@@ -852,22 +878,22 @@ TEST(SchedulingPolicyTest, DmPrioritiesFollowDeadlinesThenPeriods) {
 // ---------------------------------------------------------------------------
 
 TEST(SchedulingPolicyTest, RmMatchesFixedWithEquivalentPriorities) {
-  const tdg::TDG rm_tdg = parse_tdg(kRmEquivalenceJson);
-  const tdg::TDG fixed_tdg = parse_tdg(kRmEquivalentFixedJson);
-  const petri::PTPN rm_net = lower(rm_tdg);
-  const petri::PTPN fixed_net = lower(fixed_tdg);
+  const tdg::Graph rm_tdg = parse_tdg(kRmEquivalenceJson);
+  const tdg::Graph fixed_tdg = parse_tdg(kRmEquivalentFixedJson);
+  const LoweredSystem rm_sys = lower(rm_tdg);
+  const LoweredSystem fixed_sys = lower(fixed_tdg);
 
-  ASSERT_EQ(rm_net.num_places(), fixed_net.num_places());
-  ASSERT_EQ(rm_net.num_transitions(), fixed_net.num_transitions());
-  for (size_t t = 0; t < rm_net.num_transitions(); ++t) {
-    const auto& rm_t = rm_net.get_transition(petri::TransitionId{t});
-    const auto& fixed_t = fixed_net.get_transition(petri::TransitionId{t});
+  ASSERT_EQ(rm_sys.net.num_places(), fixed_sys.net.num_places());
+  ASSERT_EQ(rm_sys.net.num_transitions(), fixed_sys.net.num_transitions());
+  for (std::size_t t = 0; t < rm_sys.net.num_transitions(); ++t) {
+    const auto& rm_t = rm_sys.net.transition(TransitionId{t});
+    const auto& fixed_t = fixed_sys.net.transition(TransitionId{t});
     ASSERT_EQ(rm_t.name, fixed_t.name);
     EXPECT_EQ(rm_t.priority, fixed_t.priority) << rm_t.name;
   }
 
-  const auto rm_report = analyze(rm_net);
-  const auto fixed_report = analyze(fixed_net);
+  const auto rm_report = analyze(rm_sys);
+  const auto fixed_report = analyze(fixed_sys);
   EXPECT_EQ(rm_report.states, fixed_report.states);
   EXPECT_EQ(rm_report.transitions, fixed_report.transitions);
   EXPECT_GT(rm_report.states, 1u);
@@ -884,22 +910,22 @@ TEST(SchedulingPolicyTest, RmMatchesFixedWithEquivalentPriorities) {
 }
 
 TEST(SchedulingPolicyTest, DmMatchesFixedWithEquivalentPriorities) {
-  const tdg::TDG dm_tdg = parse_tdg(kDmEquivalenceJson);
-  const tdg::TDG fixed_tdg = parse_tdg(kDmEquivalentFixedJson);
-  const petri::PTPN dm_net = lower(dm_tdg);
-  const petri::PTPN fixed_net = lower(fixed_tdg);
+  const tdg::Graph dm_tdg = parse_tdg(kDmEquivalenceJson);
+  const tdg::Graph fixed_tdg = parse_tdg(kDmEquivalentFixedJson);
+  const LoweredSystem dm_sys = lower(dm_tdg);
+  const LoweredSystem fixed_sys = lower(fixed_tdg);
 
-  ASSERT_EQ(dm_net.num_places(), fixed_net.num_places());
-  ASSERT_EQ(dm_net.num_transitions(), fixed_net.num_transitions());
-  for (size_t t = 0; t < dm_net.num_transitions(); ++t) {
-    const auto& dm_t = dm_net.get_transition(petri::TransitionId{t});
-    const auto& fixed_t = fixed_net.get_transition(petri::TransitionId{t});
+  ASSERT_EQ(dm_sys.net.num_places(), fixed_sys.net.num_places());
+  ASSERT_EQ(dm_sys.net.num_transitions(), fixed_sys.net.num_transitions());
+  for (std::size_t t = 0; t < dm_sys.net.num_transitions(); ++t) {
+    const auto& dm_t = dm_sys.net.transition(TransitionId{t});
+    const auto& fixed_t = fixed_sys.net.transition(TransitionId{t});
     ASSERT_EQ(dm_t.name, fixed_t.name);
     EXPECT_EQ(dm_t.priority, fixed_t.priority) << dm_t.name;
   }
 
-  const auto dm_report = analyze(dm_net);
-  const auto fixed_report = analyze(fixed_net);
+  const auto dm_report = analyze(dm_sys);
+  const auto fixed_report = analyze(fixed_sys);
   EXPECT_EQ(dm_report.states, fixed_report.states);
   EXPECT_EQ(dm_report.transitions, fixed_report.transitions);
   EXPECT_GT(dm_report.states, 1u);
@@ -920,98 +946,95 @@ TEST(SchedulingPolicyTest, DmMatchesFixedWithEquivalentPriorities) {
 // ---------------------------------------------------------------------------
 
 TEST(SchedulingPolicyTest, FixedRuleIsStaticAndResumes) {
-  petri::PTPN net;
-  net.add_transition("low", petri::TimeInterval(0, 1), 1, 0, false);
-  net.add_transition("high", petri::TimeInterval(0, 1), 9, 0, false);
+  NetBuilder builder;
+  builder.add_transition("low", TimeInterval(0, 1), 1, 0, false);
+  builder.add_transition("high", TimeInterval(0, 1), 9, 0, false);
+  const Net net = builder.build();
 
-  auto rule = state_class::make_firing_rule(SchedulePolicy::FIXED);
+  auto rule = make_scheduler_rule(SchedulePolicy::Fixed, net);
   ASSERT_NE(rule, nullptr);
   const PolicyContext context{net, nullptr};
   EXPECT_EQ(rule->effective_priority(context, 0), 1);
   EXPECT_EQ(rule->effective_priority(context, 1), 9);
   EXPECT_TRUE(rule->admissible(context, 0));
-  EXPECT_EQ(rule->preemption_mode(), PreemptionMode::RESUME);
-
-  // The metadata default for a directly built/parsed net is FIXED.
-  petri::PTPN direct;
-  EXPECT_EQ(direct.schedule_policy(), SchedulePolicy::FIXED);
+  EXPECT_EQ(rule->preemption_mode(), PreemptionMode::Resume);
 }
 
 TEST(SchedulingPolicyTest, PolicyPreemptionModesMatchCurrentCoverage) {
-  petri::PTPN net;
+  NetBuilder builder;
+  const Net net = builder.build();
+  const LoweringTrace empty_trace;
   const PolicyContext context{net, nullptr};
-  EXPECT_EQ(
-      state_class::make_firing_rule(SchedulePolicy::FIXED_PRIOR_WITH_RESUME)->preemption_mode(),
-      PreemptionMode::RESUME);
-  EXPECT_EQ(state_class::make_firing_rule(SchedulePolicy::RM)->preemption_mode(),
-            PreemptionMode::RESUME);
-  EXPECT_EQ(state_class::make_firing_rule(SchedulePolicy::DM)->preemption_mode(),
-            PreemptionMode::RESUME);
-  EXPECT_EQ(
-      state_class::make_firing_rule(SchedulePolicy::FIXED_PRIOR_WITH_RESTART)->preemption_mode(),
-      PreemptionMode::RESTART);
+  EXPECT_EQ(make_scheduler_rule(SchedulePolicy::FixedResume, net)->preemption_mode(),
+            PreemptionMode::Resume);
+  EXPECT_EQ(make_scheduler_rule(SchedulePolicy::Rm, net)->preemption_mode(),
+            PreemptionMode::Resume);
+  EXPECT_EQ(make_scheduler_rule(SchedulePolicy::Dm, net)->preemption_mode(),
+            PreemptionMode::Resume);
+  EXPECT_EQ(make_scheduler_rule(SchedulePolicy::FixedRestart, net)->preemption_mode(),
+            PreemptionMode::Restart);
 
   // PIP is analyzed dynamically and uses resume-style preemption.
-  auto pip_rule = state_class::make_firing_rule(SchedulePolicy::PIP);
+  auto pip_rule = make_scheduler_rule(SchedulePolicy::Pip, net, &empty_trace);
   ASSERT_NE(pip_rule, nullptr);
-  EXPECT_NE(dynamic_cast<state_class::PipFiringRule*>(pip_rule.get()), nullptr);
-  EXPECT_EQ(pip_rule->preemption_mode(), PreemptionMode::RESUME);
+  EXPECT_NE(dynamic_cast<PipRule*>(pip_rule.get()), nullptr);
+  EXPECT_EQ(pip_rule->preemption_mode(), PreemptionMode::Resume);
   EXPECT_TRUE(pip_rule->admissible(context, 0));
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::PIP));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Pip));
 
   // PCP is analyzed dynamically (static lock ceilings + marking-based
   // inheritance) and also uses resume-style preemption.
-  auto pcp_rule = state_class::make_firing_rule(SchedulePolicy::PCP);
+  auto pcp_rule = make_scheduler_rule(SchedulePolicy::Pcp, net, &empty_trace);
   ASSERT_NE(pcp_rule, nullptr);
-  EXPECT_NE(dynamic_cast<state_class::PcpFiringRule*>(pcp_rule.get()), nullptr);
-  EXPECT_EQ(pcp_rule->preemption_mode(), PreemptionMode::RESUME);
+  EXPECT_NE(dynamic_cast<PcpRule*>(pcp_rule.get()), nullptr);
+  EXPECT_EQ(pcp_rule->preemption_mode(), PreemptionMode::Resume);
   EXPECT_TRUE(pcp_rule->admissible(context, 0));
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::PCP));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Pcp));
 
   // SRP is analyzed dynamically (ceiling-gated start) and also uses
   // resume-style preemption.
-  auto srp_rule = state_class::make_firing_rule(SchedulePolicy::SRP);
+  auto srp_rule = make_scheduler_rule(SchedulePolicy::Srp, net, &empty_trace);
   ASSERT_NE(srp_rule, nullptr);
-  EXPECT_NE(dynamic_cast<state_class::SrpFiringRule*>(srp_rule.get()), nullptr);
-  EXPECT_EQ(srp_rule->preemption_mode(), PreemptionMode::RESUME);
+  EXPECT_NE(dynamic_cast<SrpRule*>(srp_rule.get()), nullptr);
+  EXPECT_EQ(srp_rule->preemption_mode(), PreemptionMode::Resume);
   EXPECT_TRUE(srp_rule->admissible(context, 0));
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::SRP));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Srp));
 
   // EDF is analyzed dynamically through explicit release clocks and
   // deadline-order branches; it uses resume-style preemption but no scalar
   // static priority.
-  auto edf_rule = state_class::make_firing_rule(SchedulePolicy::EDF);
+  auto edf_rule = make_scheduler_rule(SchedulePolicy::Edf, net, &empty_trace);
   ASSERT_NE(edf_rule, nullptr);
-  EXPECT_NE(dynamic_cast<state_class::EdfFiringRule*>(edf_rule.get()), nullptr);
-  EXPECT_EQ(edf_rule->preemption_mode(), PreemptionMode::RESUME);
+  EXPECT_NE(dynamic_cast<EdfRule*>(edf_rule.get()), nullptr);
+  EXPECT_EQ(edf_rule->preemption_mode(), PreemptionMode::Resume);
   EXPECT_TRUE(edf_rule->admissible(context, 0));
   EXPECT_TRUE(edf_rule->uses_release_clocks());
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::EDF));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Edf));
 
   // FIFO is analyzed dynamically through explicit release clocks and
   // arrival-order branches. It is strictly non-preemptive, so it is not a
   // resume policy and has no scalar static priority.
-  auto fifo_rule = state_class::make_firing_rule(SchedulePolicy::FIFO);
+  auto fifo_rule = make_scheduler_rule(SchedulePolicy::Fifo, net, &empty_trace);
   ASSERT_NE(fifo_rule, nullptr);
-  EXPECT_NE(dynamic_cast<state_class::FifoFiringRule*>(fifo_rule.get()), nullptr);
-  EXPECT_EQ(fifo_rule->preemption_mode(), PreemptionMode::NON_PREEMPTIVE);
+  EXPECT_NE(dynamic_cast<FifoRule*>(fifo_rule.get()), nullptr);
+  EXPECT_EQ(fifo_rule->preemption_mode(), PreemptionMode::NonPreemptive);
   EXPECT_TRUE(fifo_rule->admissible(context, 0));
   EXPECT_TRUE(fifo_rule->uses_release_clocks());
   EXPECT_THROW(fifo_rule->effective_priority(context, 0), std::logic_error);
-  EXPECT_FALSE(converter::detail::is_resume_policy(SchedulePolicy::FIFO));
+  EXPECT_FALSE(tdg::is_resume_policy(SchedulePolicy::Fifo));
 
   // LLF is implemented as Event-driven LLF: explicit laxity clocks and
   // maximum-chi branches, with resume preemption. It has no scalar priority.
-  auto llf_rule = state_class::make_firing_rule(SchedulePolicy::LLF);
+  auto llf_rule = make_scheduler_rule(SchedulePolicy::Llf, net, &empty_trace);
   ASSERT_NE(llf_rule, nullptr);
-  EXPECT_NE(dynamic_cast<state_class::LlfFiringRule*>(llf_rule.get()), nullptr);
-  EXPECT_EQ(llf_rule->preemption_mode(), PreemptionMode::RESUME);
+  EXPECT_NE(dynamic_cast<LlfRule*>(llf_rule.get()), nullptr);
+  EXPECT_EQ(llf_rule->preemption_mode(), PreemptionMode::Resume);
   EXPECT_TRUE(llf_rule->admissible(context, 0));
   EXPECT_TRUE(llf_rule->uses_laxity_clocks());
   EXPECT_FALSE(llf_rule->uses_release_clocks());
   EXPECT_TRUE(llf_rule->uses_job_clocks());
   EXPECT_THROW(llf_rule->effective_priority(context, 0), std::logic_error);
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::LLF));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Llf));
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,30 +1042,32 @@ TEST(SchedulingPolicyTest, PolicyPreemptionModesMatchCurrentCoverage) {
 // ---------------------------------------------------------------------------
 
 TEST(SchedulingPolicyTest, PriorityBranchesUseRuleAdmissibilityAndPriorities) {
-  petri::PTPN net;
+  NetBuilder builder;
   // t0=5, t1=7, t2=7, t3=1 on one real core (capacity defaults to 1).
-  net.add_transition("t0", petri::TimeInterval(0, 1), 5, 0, false);
-  net.add_transition("t1", petri::TimeInterval(0, 1), 7, 0, false);
-  net.add_transition("t2", petri::TimeInterval(0, 1), 7, 0, false);
-  net.add_transition("t3", petri::TimeInterval(0, 1), 1, 0, false);
+  builder.add_transition("t0", TimeInterval(0, 1), 5, 0, false);
+  builder.add_transition("t1", TimeInterval(0, 1), 7, 0, false);
+  builder.add_transition("t2", TimeInterval(0, 1), 7, 0, false);
+  builder.add_transition("t3", TimeInterval(0, 1), 1, 0, false);
+  const Net net = builder.build();
 
   const PolicyContext context{net, nullptr};
-  const state_class::TransitionSet enabled = {0, 1, 2, 3};
+  const TransitionSet enabled = {0, 1, 2, 3};
 
   // Static rule: t1 and t2 tie at the top -> both tie resolutions enumerated.
-  auto static_rule = state_class::make_firing_rule(SchedulePolicy::FIXED);
-  const auto static_branches = Scheduling::priority_branches(enabled, net, *static_rule, context);
+  auto static_rule = make_scheduler_rule(SchedulePolicy::Fixed, net);
+  const auto static_branches =
+      ptpn::engine::priority_branches(enabled, net, *static_rule, context);
   ASSERT_EQ(static_branches.size(), 2u);
-  EXPECT_EQ(static_branches[0], (state_class::TransitionSet{1}));
-  EXPECT_EQ(static_branches[1], (state_class::TransitionSet{2}));
+  EXPECT_EQ(static_branches[0], (TransitionSet{1}));
+  EXPECT_EQ(static_branches[1], (TransitionSet{2}));
 
   // Custom rule: filter t1 out and boost t0 from 5 to 7. t0 and t2 now tie;
   // t1 must not appear even though its static priority was maximal.
   const TestFiringRule custom_rule(/*filtered=*/1, /*boosted=*/0, /*boosted_priority=*/7);
-  const auto custom_branches = Scheduling::priority_branches(enabled, net, custom_rule, context);
+  const auto custom_branches = ptpn::engine::priority_branches(enabled, net, custom_rule, context);
   ASSERT_EQ(custom_branches.size(), 2u);
-  EXPECT_EQ(custom_branches[0], (state_class::TransitionSet{0}));
-  EXPECT_EQ(custom_branches[1], (state_class::TransitionSet{2}));
+  EXPECT_EQ(custom_branches[0], (TransitionSet{0}));
+  EXPECT_EQ(custom_branches[1], (TransitionSet{2}));
 
   for (const auto& branch : custom_branches) {
     EXPECT_EQ(std::find(branch.begin(), branch.end(), 1u), branch.end());
@@ -1050,49 +1075,45 @@ TEST(SchedulingPolicyTest, PriorityBranchesUseRuleAdmissibilityAndPriorities) {
 }
 
 TEST(SchedulingPolicyTest, PriorityBranchesEnumerateControlCoreMaximalSet) {
-  petri::PTPN net;
-  net.add_transition("c0", petri::TimeInterval(0, 1), 5, -1, false);
-  net.add_transition("c1", petri::TimeInterval(0, 1), 5, -1, false);
-  net.add_transition("c2", petri::TimeInterval(0, 1), 1, -1, false);
+  NetBuilder builder;
+  builder.add_transition("c0", TimeInterval(0, 1), 5, -1, false);
+  builder.add_transition("c1", TimeInterval(0, 1), 5, -1, false);
+  builder.add_transition("c2", TimeInterval(0, 1), 1, -1, false);
+  const Net net = builder.build();
 
-  auto rule = state_class::make_firing_rule(SchedulePolicy::FIXED);
+  auto rule = make_scheduler_rule(SchedulePolicy::Fixed, net);
   const PolicyContext context{net, nullptr};
-  const auto branches = Scheduling::priority_branches({0, 1, 2}, net, *rule, context);
+  const auto branches = ptpn::engine::priority_branches({0, 1, 2}, net, *rule, context);
   ASSERT_EQ(branches.size(), 1u);
-  EXPECT_EQ(branches.front(), (state_class::TransitionSet{0, 1}));
+  EXPECT_EQ(branches.front(), (TransitionSet{0, 1}));
 }
 
 // ---------------------------------------------------------------------------
-// 6. RM/DM lowering: resume resources and computed TaskInfo priorities
+// 6. RM/DM lowering: resume resources and computed TaskTrace priorities
 // ---------------------------------------------------------------------------
 
 TEST(SchedulingPolicyTest, RmLoweringUsesResumeResourcesAndComputedPriorities) {
-  tdg::TDG tdg = parse_tdg(kRmEquivalenceJson);
-  const petri::PTPN net = lower(tdg);
+  tdg::Graph tdg = parse_tdg(kRmEquivalenceJson);
+  const LoweredSystem sys = lower(tdg);
 
-  EXPECT_EQ(net.schedule_policy(), SchedulePolicy::RM);
+  EXPECT_EQ(sys.trace.policy, SchedulePolicy::Rm);
 
   // Resume-style lowering: no structural core resource places, and execution
   // segments are suspendable.
-  EXPECT_EQ(find_place(net, "core0"), SIZE_MAX);
-  const size_t h_exec = find_transition(net, "Hexec");
+  EXPECT_EQ(find_place(sys.net, "core0"), SIZE_MAX);
+  const std::size_t h_exec = find_transition(sys.net, "Hexec");
   ASSERT_NE(h_exec, SIZE_MAX);
-  EXPECT_TRUE(net.get_transition(petri::TransitionId{h_exec}).suspendable);
+  EXPECT_TRUE(sys.net.transition(TransitionId{h_exec}).suspendable);
 
-  EXPECT_EQ(net.task_info().at("H").priority, 3);
-  EXPECT_EQ(net.task_info().at("M").priority, 2);
-  EXPECT_EQ(net.task_info().at("L").priority, 1);
+  ASSERT_NE(sys.trace.find_task("H"), nullptr);
+  ASSERT_NE(sys.trace.find_task("M"), nullptr);
+  ASSERT_NE(sys.trace.find_task("L"), nullptr);
+  EXPECT_EQ(sys.trace.find_task("H")->priority, 3);
+  EXPECT_EQ(sys.trace.find_task("M")->priority, 2);
+  EXPECT_EQ(sys.trace.find_task("L")->priority, 1);
 
   // Lowering must not mutate the caller's TDG (priorities stay as supplied).
-  const auto* h_task = [&]() -> const TaskNode* {
-    for (const auto& node : tdg.all_task) {
-      const auto* task = as_task_node(node);
-      if (task != nullptr && task->name == "H") {
-        return task;
-      }
-    }
-    return nullptr;
-  }();
+  const auto* h_task = tdg.find_task("H");
   ASSERT_NE(h_task, nullptr);
   EXPECT_EQ(h_task->priority, 0);
 }
@@ -1121,18 +1142,21 @@ TEST(SchedulingPolicyTest, DmLoweringUsesResumeResourcesAndComputedPriorities) {
     "edges": []
   })";
 
-  const tdg::TDG tdg = parse_tdg(dm_json);
-  const petri::PTPN net = lower(tdg);
+  const tdg::Graph tdg = parse_tdg(dm_json);
+  const LoweredSystem sys = lower(tdg);
 
-  EXPECT_EQ(net.schedule_policy(), SchedulePolicy::DM);
-  EXPECT_EQ(find_place(net, "core0"), SIZE_MAX);
-  const size_t l_exec = find_transition(net, "Lexec");
+  EXPECT_EQ(sys.trace.policy, SchedulePolicy::Dm);
+  EXPECT_EQ(find_place(sys.net, "core0"), SIZE_MAX);
+  const std::size_t l_exec = find_transition(sys.net, "Lexec");
   ASSERT_NE(l_exec, SIZE_MAX);
-  EXPECT_TRUE(net.get_transition(petri::TransitionId{l_exec}).suspendable);
+  EXPECT_TRUE(sys.net.transition(TransitionId{l_exec}).suspendable);
 
-  EXPECT_EQ(net.task_info().at("H").priority, 3);
-  EXPECT_EQ(net.task_info().at("M").priority, 2);
-  EXPECT_EQ(net.task_info().at("L").priority, 1);
+  ASSERT_NE(sys.trace.find_task("H"), nullptr);
+  ASSERT_NE(sys.trace.find_task("M"), nullptr);
+  ASSERT_NE(sys.trace.find_task("L"), nullptr);
+  EXPECT_EQ(sys.trace.find_task("H")->priority, 3);
+  EXPECT_EQ(sys.trace.find_task("M")->priority, 2);
+  EXPECT_EQ(sys.trace.find_task("L")->priority, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1140,16 +1164,16 @@ TEST(SchedulingPolicyTest, DmLoweringUsesResumeResourcesAndComputedPriorities) {
 // ---------------------------------------------------------------------------
 
 TEST(PipPolicyTest, PriorityInheritanceReducesHighPriorityWcrt) {
-  const tdg::TDG fixed_tdg = parse_tdg(pip_inversion_json("fixed"));
-  const tdg::TDG pip_tdg = parse_tdg(pip_inversion_json("pip"));
-  const petri::PTPN fixed_net = lower(fixed_tdg);
-  const petri::PTPN pip_net = lower(pip_tdg);
+  const tdg::Graph fixed_tdg = parse_tdg(pip_inversion_json("fixed"));
+  const tdg::Graph pip_tdg = parse_tdg(pip_inversion_json("pip"));
+  const LoweredSystem fixed_sys = lower(fixed_tdg);
+  const LoweredSystem pip_sys = lower(pip_tdg);
 
-  ASSERT_EQ(fixed_net.schedule_policy(), SchedulePolicy::FIXED);
-  ASSERT_EQ(pip_net.schedule_policy(), SchedulePolicy::PIP);
+  ASSERT_EQ(fixed_sys.trace.policy, SchedulePolicy::Fixed);
+  ASSERT_EQ(pip_sys.trace.policy, SchedulePolicy::Pip);
 
-  const auto fixed_report = analyze(fixed_net);
-  const auto pip_report = analyze(pip_net);
+  const auto fixed_report = analyze(fixed_sys);
+  const auto pip_report = analyze(pip_sys);
 
   const auto& fixed_h = task_metrics(fixed_report, "H");
   const auto& pip_h = task_metrics(pip_report, "H");
@@ -1170,27 +1194,27 @@ TEST(PipPolicyTest, PriorityInheritanceReducesHighPriorityWcrt) {
 }
 
 TEST(PipPolicyTest, EffectivePriorityFollowsMarkingAndReverts) {
-  const petri::PTPN net = lower(parse_tdg(kPipDirectJson));
-  const state_class::PipFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kPipDirectJson));
+  const PipRule rule(sys.net, sys.trace);
 
-  const size_t acquire = state_class::PipFiringRule::kLockAcquireBase;
-  const size_t l_hold = chain_place(net, "L", acquire + 1);
-  const size_t h_pre = chain_place(net, "H", acquire - 1);
-  const size_t l_crit = chain_transition(net, "L", acquire + 2);
-  const size_t h_acquire = chain_transition(net, "H", acquire);
-  const size_t l_consume = find_transition(net, "L_consume");
-  const size_t lock = net.lock_places().at("mutex1").index();
+  const std::size_t acquire = kLockAcquireBase;
+  const std::size_t l_hold = chain_place(sys, "L", acquire + 1);
+  const std::size_t h_pre = chain_place(sys, "H", acquire - 1);
+  const std::size_t l_crit = chain_transition(sys, "L", acquire + 2);
+  const std::size_t h_acquire = chain_transition(sys, "H", acquire);
+  const std::size_t l_consume = find_transition(sys.net, "L_consume");
+  const std::size_t lock = sys.trace.lock_places.at("mutex1").index();
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(h_pre, SIZE_MAX);
   ASSERT_NE(l_crit, SIZE_MAX);
   ASSERT_NE(h_acquire, SIZE_MAX);
   ASSERT_NE(l_consume, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold] = 1;  // L holds mutex1
   state.marking[h_pre] = 1;   // H waits on the (empty) lock place
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
   // H (base 3) waits for L's lock: L's inherited effective priority is 3.
   EXPECT_EQ(rule.effective_priority(context, l_crit), 3);
@@ -1212,17 +1236,17 @@ TEST(PipPolicyTest, EffectivePriorityFollowsMarkingAndReverts) {
 }
 
 TEST(PipPolicyTest, TransitiveInheritancePropagatesThroughHolderChain) {
-  const petri::PTPN net = lower(parse_tdg(kPipNestedJson));
-  const state_class::PipFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kPipNestedJson));
+  const PipRule rule(sys.net, sys.trace);
 
-  const size_t acquire = state_class::PipFiringRule::kLockAcquireBase;
-  const size_t stride = state_class::PipFiringRule::kLockStride;
-  const size_t l_hold1 = chain_place(net, "L", acquire + 1);
-  const size_t h_pre2 = chain_place(net, "H", acquire - 1);
-  const size_t m_hold2 = chain_place(net, "M", acquire + 1);
-  const size_t m_pre1 = chain_place(net, "M", acquire + stride - 1);
-  const size_t m_acquire1 = chain_transition(net, "M", acquire + stride);
-  const size_t l_crit = chain_transition(net, "L", acquire + 2);
+  const std::size_t acquire = kLockAcquireBase;
+  const std::size_t stride = kLockStride;
+  const std::size_t l_hold1 = chain_place(sys, "L", acquire + 1);
+  const std::size_t h_pre2 = chain_place(sys, "H", acquire - 1);
+  const std::size_t m_hold2 = chain_place(sys, "M", acquire + 1);
+  const std::size_t m_pre1 = chain_place(sys, "M", acquire + stride - 1);
+  const std::size_t m_acquire1 = chain_transition(sys, "M", acquire + stride);
+  const std::size_t l_crit = chain_transition(sys, "L", acquire + 2);
 
   ASSERT_NE(l_hold1, SIZE_MAX);
   ASSERT_NE(h_pre2, SIZE_MAX);
@@ -1231,17 +1255,12 @@ TEST(PipPolicyTest, TransitiveInheritancePropagatesThroughHolderChain) {
   ASSERT_NE(m_acquire1, SIZE_MAX);
   ASSERT_NE(l_crit, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
-  // Reachable snapshot with exactly one token per task chain:
-  //   L: token at its first hold place -> holds lock1.
-  //   M: token past its first hold place, at the second acquire's pre-place.
-  //      Position-range ownership still sees lock2 as held.
-  //   H: token at the acquire pre-place of lock2 -> waits for lock2.
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold1] = 1;
   state.marking[m_pre1] = 1;
   state.marking[h_pre2] = 1;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
   // M's first hold place is empty; ownership comes from the token range.
   EXPECT_EQ(state.marking[m_hold2], 0);
@@ -1266,22 +1285,22 @@ TEST(PipPolicyTest, TransitiveInheritancePropagatesThroughHolderChain) {
 }
 
 TEST(PipPolicyTest, MultiLockRangeOwnershipCoversWholeCriticalSection) {
-  const petri::PTPN net = lower(parse_tdg(kPipNestedJson));
-  const state_class::PipFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kPipNestedJson));
+  const PipRule rule(sys.net, sys.trace);
 
-  const size_t acquire = state_class::PipFiringRule::kLockAcquireBase;
-  const size_t stride = state_class::PipFiringRule::kLockStride;
-  const size_t m_chain_length = net.node_pn_map().at("M").size();
-  const size_t release0 = m_chain_length - state_class::PipFiringRule::kLockReleaseSuffix;
+  const std::size_t acquire = kLockAcquireBase;
+  const std::size_t stride = kLockStride;
+  const std::size_t m_chain_length = chain_size(sys, "M");
+  const std::size_t release0 = m_chain_length - kLockReleaseSuffix;
 
-  const size_t h_pre2 = chain_place(net, "H", acquire - 1);
-  const size_t l_hold1 = chain_place(net, "L", acquire + 1);
-  const size_t m_hold2 = chain_place(net, "M", acquire + 1);
-  const size_t m_waiting1 = chain_place(net, "M", acquire + stride - 1);
-  const size_t m_before_release = chain_place(net, "M", release0 - 1);
-  const size_t m_after_release = chain_place(net, "M", release0 + 1);
-  const size_t m_probe = chain_transition(net, "M", acquire + 2);
-  const size_t l_probe = chain_transition(net, "L", acquire + 2);
+  const std::size_t h_pre2 = chain_place(sys, "H", acquire - 1);
+  const std::size_t l_hold1 = chain_place(sys, "L", acquire + 1);
+  const std::size_t m_hold2 = chain_place(sys, "M", acquire + 1);
+  const std::size_t m_waiting1 = chain_place(sys, "M", acquire + stride - 1);
+  const std::size_t m_before_release = chain_place(sys, "M", release0 - 1);
+  const std::size_t m_after_release = chain_place(sys, "M", release0 + 1);
+  const std::size_t m_probe = chain_transition(sys, "M", acquire + 2);
+  const std::size_t l_probe = chain_transition(sys, "L", acquire + 2);
 
   ASSERT_NE(h_pre2, SIZE_MAX);
   ASSERT_NE(l_hold1, SIZE_MAX);
@@ -1292,29 +1311,22 @@ TEST(PipPolicyTest, MultiLockRangeOwnershipCoversWholeCriticalSection) {
   ASSERT_NE(m_probe, SIZE_MAX);
   ASSERT_NE(l_probe, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[h_pre2] = 1;   // H waits for lock2
   state.marking[l_hold1] = 1;  // L holds lock1
 
-  // M has already left its first hold place (position 6) and is at the
-  // second acquire pre-place (position 8), inside lock2's ownership range.
   state.marking[m_waiting1] = 1;
   EXPECT_EQ(state.marking[m_hold2], 0);
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
   EXPECT_EQ(rule.effective_priority(context, m_probe), 3);
   EXPECT_EQ(rule.effective_priority(context, l_probe), 3);
 
-  // Position release-1 is the release transition's pre-place: still owned.
   state.marking[m_waiting1] = 0;
   state.marking[m_before_release] = 1;
   EXPECT_EQ(rule.effective_priority(context, m_probe), 3);
-  // M no longer waits for lock1, so L keeps its base priority.
   EXPECT_EQ(rule.effective_priority(context, l_probe), 1);
 
-  // Position release+1 is after the release transition: no longer owned.
-  // The lock place deliberately stays empty so H keeps waiting; this direct
-  // marking is inconsistent at the boundary and only exercises the range.
   state.marking[m_before_release] = 0;
   state.marking[m_after_release] = 1;
   EXPECT_EQ(rule.effective_priority(context, m_probe), 2);
@@ -1322,7 +1334,7 @@ TEST(PipPolicyTest, MultiLockRangeOwnershipCoversWholeCriticalSection) {
 }
 
 TEST(PipPolicyTest, LoweringRejectsPipWithTaskPlaceCapacityAboveOne) {
-  const tdg::TDG tdg = parse_tdg(kPipCapacityTwoJson);
+  const tdg::Graph tdg = parse_tdg(kPipCapacityTwoJson);
   try {
     lower(tdg);
     FAIL() << "expected lowering to reject task_place_capacity > 1 for pip";
@@ -1359,101 +1371,89 @@ TEST(PipPolicyTest, LoweringRejectsMultipleInitialJobs) {
 }
 
 TEST(PipPolicyTest, EqualInheritedPrioritiesEnumerateBothBranches) {
-  const petri::PTPN net = lower(parse_tdg(kPipTieJson));
-  const state_class::PipFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kPipTieJson));
+  const PipRule rule(sys.net, sys.trace);
 
-  const size_t acquire = state_class::PipFiringRule::kLockAcquireBase;
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  const std::size_t acquire = kLockAcquireBase;
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   // A1/A2 each hold one lock; B1/B2 wait for the respective lock.
-  state.marking[chain_place(net, "A1", acquire + 1)] = 1;
-  state.marking[chain_place(net, "A2", acquire + 1)] = 1;
-  state.marking[chain_place(net, "B1", acquire - 1)] = 1;
-  state.marking[chain_place(net, "B2", acquire - 1)] = 1;
-  const PolicyContext context{net, &state};
+  state.marking[chain_place(sys, "A1", acquire + 1)] = 1;
+  state.marking[chain_place(sys, "A2", acquire + 1)] = 1;
+  state.marking[chain_place(sys, "B1", acquire - 1)] = 1;
+  state.marking[chain_place(sys, "B2", acquire - 1)] = 1;
+  const PolicyContext context{sys.net, &state};
 
-  const size_t a1_crit = chain_transition(net, "A1", acquire + 2);
-  const size_t a2_crit = chain_transition(net, "A2", acquire + 2);
+  const std::size_t a1_crit = chain_transition(sys, "A1", acquire + 2);
+  const std::size_t a2_crit = chain_transition(sys, "A2", acquire + 2);
   ASSERT_NE(a1_crit, SIZE_MAX);
   ASSERT_NE(a2_crit, SIZE_MAX);
   EXPECT_EQ(rule.effective_priority(context, a1_crit), 5);
   EXPECT_EQ(rule.effective_priority(context, a2_crit), 5);
 
-  // One core, capacity 1: both inherited-priority candidates are maximal and
-  // both tie resolutions must be present.
-  const auto branches = Scheduling::priority_branches({a1_crit, a2_crit}, net, rule, context);
+  const auto branches =
+      ptpn::engine::priority_branches({a1_crit, a2_crit}, sys.net, rule, context);
   ASSERT_EQ(branches.size(), 2u);
-  // Branch order follows transition indices, which need not match task order.
-  EXPECT_EQ(branches[0], (state_class::TransitionSet{std::min(a1_crit, a2_crit)}));
-  EXPECT_EQ(branches[1], (state_class::TransitionSet{std::max(a1_crit, a2_crit)}));
+  EXPECT_EQ(branches[0], (TransitionSet{std::min(a1_crit, a2_crit)}));
+  EXPECT_EQ(branches[1], (TransitionSet{std::max(a1_crit, a2_crit)}));
 }
 
 TEST(PipPolicyTest, AmbiguousChainsAndMultipleHoldersFallBackToBase) {
-  // (a) Two job tokens in H's chain (a queued release): the chain position is
-  // ambiguous, so the state is unsupported for H and no inheritance is
-  // inferred; L stays at its base priority.
-  const petri::PTPN direct = lower(parse_tdg(kPipDirectJson));
-  const state_class::PipFiringRule direct_rule(direct);
-  const size_t acquire = state_class::PipFiringRule::kLockAcquireBase;
-  const size_t h_entry = chain_place(direct, "H", 0);
-  state_class::StateClass state;
-  state.marking.assign(direct.num_places(), 0);
+  const LoweredSystem direct = lower(parse_tdg(kPipDirectJson));
+  const PipRule direct_rule(direct.net, direct.trace);
+  const std::size_t acquire = kLockAcquireBase;
+  const std::size_t h_entry = chain_place(direct, "H", 0);
+  StateClass state;
+  state.marking.assign(direct.net.num_places(), 0);
   state.marking[chain_place(direct, "L", acquire + 1)] = 1;
   state.marking[chain_place(direct, "H", acquire - 1)] = 1;
   state.marking[h_entry] = 1;  // second in-flight job token
-  const PolicyContext direct_context{direct, &state};
-  EXPECT_EQ(
-      direct_rule.effective_priority(direct_context, chain_transition(direct, "L", acquire + 2)),
-      1);
+  const PolicyContext direct_context{direct.net, &state};
+  EXPECT_EQ(direct_rule.effective_priority(direct_context, chain_transition(direct, "L", acquire + 2)),
+            1);
   EXPECT_EQ(direct_rule.effective_priority(direct_context, chain_transition(direct, "H", acquire)),
             3);
 
-  // (b) Two holders for the same lock: propagation through that lock is
-  // disabled, so both holders keep their base priorities.
-  const petri::PTPN two = lower(parse_tdg(kPipTwoHoldersJson));
-  const state_class::PipFiringRule two_rule(two);
-  state_class::StateClass two_state;
-  two_state.marking.assign(two.num_places(), 0);
+  const LoweredSystem two = lower(parse_tdg(kPipTwoHoldersJson));
+  const PipRule two_rule(two.net, two.trace);
+  StateClass two_state;
+  two_state.marking.assign(two.net.num_places(), 0);
   two_state.marking[chain_place(two, "A", acquire + 1)] = 1;
   two_state.marking[chain_place(two, "B", acquire + 1)] = 1;
   two_state.marking[chain_place(two, "H", acquire - 1)] = 1;
-  const PolicyContext two_context{two, &two_state};
+  const PolicyContext two_context{two.net, &two_state};
   EXPECT_EQ(two_rule.effective_priority(two_context, chain_transition(two, "A", acquire + 2)), 1);
   EXPECT_EQ(two_rule.effective_priority(two_context, chain_transition(two, "B", acquire + 2)), 2);
   EXPECT_EQ(two_rule.effective_priority(two_context, chain_transition(two, "H", acquire)), 3);
 }
 
 TEST(PipPolicyTest, PipUsesResumeLoweringAndNetAwareRule) {
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::PIP));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Pip));
 
-  const petri::PTPN net = lower(parse_tdg(kPipDirectJson));
-  ASSERT_EQ(net.schedule_policy(), SchedulePolicy::PIP);
+  const LoweredSystem sys = lower(parse_tdg(kPipDirectJson));
+  ASSERT_EQ(sys.trace.policy, SchedulePolicy::Pip);
 
   // Resume-style lowering: no structural core place, suspendable execution
   // segments.
-  EXPECT_EQ(find_place(net, "core0"), SIZE_MAX);
-  const size_t h_exec = find_transition(net, "H_exec_2");
+  EXPECT_EQ(find_place(sys.net, "core0"), SIZE_MAX);
+  const std::size_t h_exec = find_transition(sys.net, "H_exec_2");
   ASSERT_NE(h_exec, SIZE_MAX);
-  EXPECT_TRUE(net.get_transition(petri::TransitionId{h_exec}).suspendable);
+  EXPECT_TRUE(sys.net.transition(TransitionId{h_exec}).suspendable);
 
-  // The net-aware factory precomputes PIP's index. The policy-only factory
-  // builds it lazily from PolicyContext::net and behaves identically.
-  auto net_rule = state_class::make_firing_rule(SchedulePolicy::PIP, net);
-  auto lazy_rule = state_class::make_firing_rule(SchedulePolicy::PIP);
-  ASSERT_NE(dynamic_cast<state_class::PipFiringRule*>(net_rule.get()), nullptr);
-  ASSERT_NE(dynamic_cast<state_class::PipFiringRule*>(lazy_rule.get()), nullptr);
-  EXPECT_EQ(net_rule->preemption_mode(), PreemptionMode::RESUME);
-  EXPECT_EQ(lazy_rule->preemption_mode(), PreemptionMode::RESUME);
+  auto net_rule = make_scheduler_rule(SchedulePolicy::Pip, sys.net, &sys.trace);
+  const PipRule direct_rule(sys.net, sys.trace);
+  ASSERT_NE(dynamic_cast<PipRule*>(net_rule.get()), nullptr);
+  EXPECT_EQ(net_rule->preemption_mode(), PreemptionMode::Resume);
 
-  const size_t acquire = state_class::PipFiringRule::kLockAcquireBase;
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
-  state.marking[chain_place(net, "L", acquire + 1)] = 1;
-  state.marking[chain_place(net, "H", acquire - 1)] = 1;
-  const PolicyContext context{net, &state};
-  const size_t l_crit = chain_transition(net, "L", acquire + 2);
+  const std::size_t acquire = kLockAcquireBase;
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
+  state.marking[chain_place(sys, "L", acquire + 1)] = 1;
+  state.marking[chain_place(sys, "H", acquire - 1)] = 1;
+  const PolicyContext context{sys.net, &state};
+  const std::size_t l_crit = chain_transition(sys, "L", acquire + 2);
   EXPECT_EQ(net_rule->effective_priority(context, l_crit), 3);
-  EXPECT_EQ(lazy_rule->effective_priority(context, l_crit), 3);
+  EXPECT_EQ(direct_rule.effective_priority(context, l_crit), 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -1461,20 +1461,20 @@ TEST(PipPolicyTest, PipUsesResumeLoweringAndNetAwareRule) {
 // ---------------------------------------------------------------------------
 
 namespace {
-constexpr size_t kPcpAcquire = state_class::detail::TaskLockTopology::kLockAcquireBase;
+constexpr std::size_t kPcpAcquire = kLockAcquireBase;
 }  // namespace
 
 TEST(PcpPolicyTest, CeilingBlockingPreventsMediumPriorityPreemption) {
-  const petri::PTPN fixed_net = lower(parse_tdg(pcp_ceiling_json("fixed")));
-  const petri::PTPN pip_net = lower(parse_tdg(pcp_ceiling_json("pip")));
-  const petri::PTPN pcp_net = lower(parse_tdg(pcp_ceiling_json("pcp")));
-  ASSERT_EQ(fixed_net.schedule_policy(), SchedulePolicy::FIXED);
-  ASSERT_EQ(pip_net.schedule_policy(), SchedulePolicy::PIP);
-  ASSERT_EQ(pcp_net.schedule_policy(), SchedulePolicy::PCP);
+  const LoweredSystem fixed_sys = lower(parse_tdg(pcp_ceiling_json("fixed")));
+  const LoweredSystem pip_sys = lower(parse_tdg(pcp_ceiling_json("pip")));
+  const LoweredSystem pcp_sys = lower(parse_tdg(pcp_ceiling_json("pcp")));
+  ASSERT_EQ(fixed_sys.trace.policy, SchedulePolicy::Fixed);
+  ASSERT_EQ(pip_sys.trace.policy, SchedulePolicy::Pip);
+  ASSERT_EQ(pcp_sys.trace.policy, SchedulePolicy::Pcp);
 
-  const auto fixed_report = analyze(fixed_net);
-  const auto pip_report = analyze(pip_net);
-  const auto pcp_report = analyze(pcp_net);
+  const auto fixed_report = analyze(fixed_sys);
+  const auto pip_report = analyze(pip_sys);
+  const auto pcp_report = analyze(pcp_sys);
 
   const auto& fixed_h = task_metrics(fixed_report, "H");
   const auto& pip_h = task_metrics(pip_report, "H");
@@ -1512,43 +1512,35 @@ TEST(PcpPolicyTest, DirectBlockingInheritsAndReverts) {
   EXPECT_EQ(pcp_h.wcrt.value, 8);
 
   // Direct rule: H waits on mutex1 held by L.
-  const petri::PTPN net = lower(parse_tdg(kPcpDirectJson));
-  const state_class::PcpFiringRule rule(net);
-  const size_t l_hold = chain_place(net, "L", kPcpAcquire + 1);
-  const size_t h_pre = chain_place(net, "H", kPcpAcquire - 1);
-  const size_t h_acquire = chain_transition(net, "H", kPcpAcquire);
-  const size_t l_crit = chain_transition(net, "L", kPcpAcquire + 2);
-  const size_t l_consume = find_transition(net, "L_consume");
-  const size_t lock = net.lock_places().at("mutex1").index();
+  const LoweredSystem sys = lower(parse_tdg(kPcpDirectJson));
+  const PcpRule rule(sys.net, sys.trace);
+  const std::size_t l_hold = chain_place(sys, "L", kPcpAcquire + 1);
+  const std::size_t h_pre = chain_place(sys, "H", kPcpAcquire - 1);
+  const std::size_t h_acquire = chain_transition(sys, "H", kPcpAcquire);
+  const std::size_t l_crit = chain_transition(sys, "L", kPcpAcquire + 2);
+  const std::size_t l_consume = find_transition(sys.net, "L_consume");
+  const std::size_t lock = sys.trace.lock_places.at("mutex1").index();
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(h_pre, SIZE_MAX);
   ASSERT_NE(h_acquire, SIZE_MAX);
   ASSERT_NE(l_crit, SIZE_MAX);
   ASSERT_NE(l_consume, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold] = 1;
   state.marking[h_pre] = 1;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
-  // L inherits H's base priority; H keeps its base priority (which is also its
-  // effective priority).
   EXPECT_EQ(rule.effective_priority(context, l_crit), 3);
   EXPECT_EQ(rule.effective_priority(context, h_acquire), 3);
-  // The held lock is a structural direct block, not an admission decision:
-  // admissible() stays true and the enabled-transition filter handles it.
   EXPECT_TRUE(rule.admissible(context, h_acquire));
-  // Control transitions keep their static priority.
   EXPECT_EQ(rule.effective_priority(context, l_consume), 0);
 
-  // Reversion: once the lock is free, H is no longer blocked and L returns to
-  // its base priority.
   state.marking[lock] = 1;
   EXPECT_EQ(rule.effective_priority(context, l_crit), 1);
   EXPECT_EQ(rule.effective_priority(context, h_acquire), 3);
 
-  // No in-flight jobs at all.
   state.marking[lock] = 0;
   state.marking[l_hold] = 0;
   state.marking[h_pre] = 0;
@@ -1556,16 +1548,16 @@ TEST(PcpPolicyTest, DirectBlockingInheritsAndReverts) {
 }
 
 TEST(PcpPolicyTest, AdmissionThresholdUsesStrictBasePriorityComparison) {
-  const petri::PTPN net = lower(parse_tdg(kPcpAdmissionJson));
-  const state_class::PcpFiringRule rule(net);
-  const auto& locks = net.lock_places();
+  const LoweredSystem sys = lower(parse_tdg(kPcpAdmissionJson));
+  const PcpRule rule(sys.net, sys.trace);
+  const auto& locks = sys.trace.lock_places;
 
-  const size_t h_hold = chain_place(net, "H", kPcpAcquire + 1);
-  const size_t h_consume = find_transition(net, "H_consume");
-  const size_t m_acquire = chain_transition(net, "M", kPcpAcquire);
-  const size_t e_acquire = chain_transition(net, "E", kPcpAcquire);
-  const size_t k_acquire = chain_transition(net, "K", kPcpAcquire);
-  const size_t z_acquire = chain_transition(net, "Z", kPcpAcquire);
+  const std::size_t h_hold = chain_place(sys, "H", kPcpAcquire + 1);
+  const std::size_t h_consume = find_transition(sys.net, "H_consume");
+  const std::size_t m_acquire = chain_transition(sys, "M", kPcpAcquire);
+  const std::size_t e_acquire = chain_transition(sys, "E", kPcpAcquire);
+  const std::size_t k_acquire = chain_transition(sys, "K", kPcpAcquire);
+  const std::size_t z_acquire = chain_transition(sys, "Z", kPcpAcquire);
   ASSERT_NE(h_hold, SIZE_MAX);
   ASSERT_NE(h_consume, SIZE_MAX);
   ASSERT_NE(m_acquire, SIZE_MAX);
@@ -1573,28 +1565,21 @@ TEST(PcpPolicyTest, AdmissionThresholdUsesStrictBasePriorityComparison) {
   ASSERT_NE(k_acquire, SIZE_MAX);
   ASSERT_NE(z_acquire, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   for (const auto& [name, place] : locks) {
     state.marking[place.index()] = 1;
   }
-  // H (base 3) holds mutexA; ceiling(mutexA) = 3 (H and L use it).
   state.marking[h_hold] = 1;
   state.marking[locks.at("mutexA").index()] = 0;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
-  // base 2 <= system ceiling 3 and base 3 <= 3: both rejected (strict >).
   EXPECT_FALSE(rule.admissible(context, m_acquire));
   EXPECT_FALSE(rule.admissible(context, e_acquire));
-  // base 4 > 3: admitted.
   EXPECT_TRUE(rule.admissible(context, k_acquire));
-  // base 0 <= 3: rejected.
   EXPECT_FALSE(rule.admissible(context, z_acquire));
-  // Non-acquire transitions are never filtered by the ceiling rule.
   EXPECT_TRUE(rule.admissible(context, h_consume));
 
-  // Releasing the only held lock removes the system ceiling; a priority-0
-  // task is then admissible (no 0 sentinel).
   state.marking[h_hold] = 0;
   state.marking[locks.at("mutexA").index()] = 1;
   EXPECT_TRUE(rule.admissible(context, z_acquire));
@@ -1602,10 +1587,9 @@ TEST(PcpPolicyTest, AdmissionThresholdUsesStrictBasePriorityComparison) {
 }
 
 TEST(PcpPolicyTest, LockCeilingsUseMaximumUserBasePriority) {
-  const petri::PTPN net = lower(parse_tdg(kPcpCeilingsJson));
-  const state_class::PcpFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kPcpCeilingsJson));
+  const PcpRule rule(sys.net, sys.trace);
 
-  // Users A(1), B(2), D(4); the higher-priority non-user H(5) does not count.
   const auto mutex_a = rule.lock_ceiling("mutexA");
   ASSERT_TRUE(mutex_a.has_value());
   EXPECT_EQ(*mutex_a, 4);
@@ -1614,26 +1598,23 @@ TEST(PcpPolicyTest, LockCeilingsUseMaximumUserBasePriority) {
   ASSERT_TRUE(mutex_h.has_value());
   EXPECT_EQ(*mutex_h, 5);
 
-  // A lock no task uses has no holder and no ceiling.
   EXPECT_FALSE(rule.lock_ceiling("mutexUnused").has_value());
   EXPECT_FALSE(rule.lock_ceiling("missingLock").has_value());
 }
 
 TEST(PcpPolicyTest, NestedLocksAdmitOnlyAboveOtherTasksCeiling) {
-  const petri::PTPN net = lower(parse_tdg(kPcpNestedJson));
-  const state_class::PcpFiringRule rule(net);
-  const auto& locks = net.lock_places();
+  const LoweredSystem sys = lower(parse_tdg(kPcpNestedJson));
+  const PcpRule rule(sys.net, sys.trace);
+  const auto& locks = sys.trace.lock_places;
 
-  // J: two locks, five segments. Its token at seg_2_done (position 8) is
-  // inside mutexR1's ownership range and at mutexR2's acquire pre-place.
-  const size_t j_holds_r1 = chain_place(net, "J", kPcpAcquire + 3);
-  const size_t j_acquire_r2 = chain_transition(net, "J", kPcpAcquire + 4);
-  const size_t k_holds_r3 = chain_place(net, "K", kPcpAcquire + 1);
-  const size_t k_crit = chain_transition(net, "K", kPcpAcquire + 2);
-  const size_t k_after_release = chain_place(net, "K", kPcpAcquire + 3);
-  const size_t k2_holds_r4 = chain_place(net, "K2", kPcpAcquire + 1);
-  const size_t k2_crit = chain_transition(net, "K2", kPcpAcquire + 2);
-  const size_t k_exit = chain_place(net, "K", 10);
+  const std::size_t j_holds_r1 = chain_place(sys, "J", kPcpAcquire + 3);
+  const std::size_t j_acquire_r2 = chain_transition(sys, "J", kPcpAcquire + 4);
+  const std::size_t k_holds_r3 = chain_place(sys, "K", kPcpAcquire + 1);
+  const std::size_t k_crit = chain_transition(sys, "K", kPcpAcquire + 2);
+  const std::size_t k_after_release = chain_place(sys, "K", kPcpAcquire + 3);
+  const std::size_t k2_holds_r4 = chain_place(sys, "K2", kPcpAcquire + 1);
+  const std::size_t k2_crit = chain_transition(sys, "K2", kPcpAcquire + 2);
+  const std::size_t k_exit = chain_place(sys, "K", 10);
   ASSERT_NE(j_holds_r1, SIZE_MAX);
   ASSERT_NE(j_acquire_r2, SIZE_MAX);
   ASSERT_NE(k_holds_r3, SIZE_MAX);
@@ -1642,10 +1623,10 @@ TEST(PcpPolicyTest, NestedLocksAdmitOnlyAboveOtherTasksCeiling) {
   ASSERT_NE(k2_holds_r4, SIZE_MAX);
   ASSERT_NE(k2_crit, SIZE_MAX);
   ASSERT_NE(k_exit, SIZE_MAX);
-  ASSERT_EQ(j_holds_r1, chain_place(net, "J", 8));
+  ASSERT_EQ(j_holds_r1, chain_place(sys, "J", 8));
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   for (const auto& [name, place] : locks) {
     state.marking[place.index()] = 1;
   }
@@ -1653,29 +1634,20 @@ TEST(PcpPolicyTest, NestedLocksAdmitOnlyAboveOtherTasksCeiling) {
   state.marking[locks.at("mutexR1").index()] = 0;  // J holds R1
   state.marking[k_holds_r3] = 1;
   state.marking[locks.at("mutexR3").index()] = 0;  // K holds R3
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
-  // ceiling(mutexR3) = 5 (H and K use it) > J's base 2, and J's own R1 is
-  // excluded from its system ceiling: acquiring the free R2 is inadmissible
-  // even though nested acquisition itself is allowed structurally.
   const auto r3_ceiling = rule.lock_ceiling("mutexR3");
   ASSERT_TRUE(r3_ceiling.has_value());
   EXPECT_EQ(*r3_ceiling, 5);
   EXPECT_FALSE(rule.admissible(context, j_acquire_r2));
-  // The ceiling wait edge J -> K gives K J's effective priority.
   EXPECT_EQ(rule.effective_priority(context, k_crit), 2);
 
-  // Reversion: K has released R3 (its token is past the release transition and
-  // the lock place is full); only J's own lock remains held, so there is no
-  // system ceiling and J's acquisition of R2 is admitted. K reverts to base.
   state.marking[k_holds_r3] = 0;
   state.marking[k_after_release] = 1;
   state.marking[locks.at("mutexR3").index()] = 1;
   EXPECT_TRUE(rule.admissible(context, j_acquire_r2));
   EXPECT_EQ(rule.effective_priority(context, k_crit), 1);
 
-  // A different task holds R4, whose ceiling is 1, below J's base priority 2:
-  // J is admitted and the holder keeps its base priority.
   state.marking[k_after_release] = 0;
   state.marking[k_exit] = 1;
   state.marking[k2_holds_r4] = 1;
@@ -1685,23 +1657,23 @@ TEST(PcpPolicyTest, NestedLocksAdmitOnlyAboveOtherTasksCeiling) {
 }
 
 TEST(PcpPolicyTest, CeilingTieBreaksOnLexicographicallySmallestLock) {
-  const petri::PTPN net = lower(parse_tdg(kPcpCeilingTieJson));
-  const state_class::PcpFiringRule rule(net);
-  const auto& locks = net.lock_places();
+  const LoweredSystem sys = lower(parse_tdg(kPcpCeilingTieJson));
+  const PcpRule rule(sys.net, sys.trace);
+  const auto& locks = sys.trace.lock_places;
 
-  const size_t a1_holds_a = chain_place(net, "A1", kPcpAcquire + 1);
-  const size_t a2_holds_b = chain_place(net, "A2", kPcpAcquire + 1);
-  const size_t j_pre = chain_place(net, "J", kPcpAcquire - 1);
-  const size_t a1_crit = chain_transition(net, "A1", kPcpAcquire + 2);
-  const size_t a2_crit = chain_transition(net, "A2", kPcpAcquire + 2);
+  const std::size_t a1_holds_a = chain_place(sys, "A1", kPcpAcquire + 1);
+  const std::size_t a2_holds_b = chain_place(sys, "A2", kPcpAcquire + 1);
+  const std::size_t j_pre = chain_place(sys, "J", kPcpAcquire - 1);
+  const std::size_t a1_crit = chain_transition(sys, "A1", kPcpAcquire + 2);
+  const std::size_t a2_crit = chain_transition(sys, "A2", kPcpAcquire + 2);
   ASSERT_NE(a1_holds_a, SIZE_MAX);
   ASSERT_NE(a2_holds_b, SIZE_MAX);
   ASSERT_NE(j_pre, SIZE_MAX);
   ASSERT_NE(a1_crit, SIZE_MAX);
   ASSERT_NE(a2_crit, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   for (const auto& [name, place] : locks) {
     state.marking[place.index()] = 1;
   }
@@ -1710,140 +1682,117 @@ TEST(PcpPolicyTest, CeilingTieBreaksOnLexicographicallySmallestLock) {
   state.marking[a2_holds_b] = 1;
   state.marking[locks.at("mutexB").index()] = 0;  // held by A2, base 3
   state.marking[j_pre] = 1;                       // J requests free mutexJ
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
-  // Both held locks attain the system ceiling 5. The analyzed PCP instance
-  // deterministically picks the lexicographically smallest lock name
-  // ("mutexA" < "mutexB"), so A1 inherits J's base priority 4 and A2 does not.
   const auto ceiling_a = rule.lock_ceiling("mutexA");
   const auto ceiling_b = rule.lock_ceiling("mutexB");
   ASSERT_TRUE(ceiling_a.has_value());
   ASSERT_TRUE(ceiling_b.has_value());
   EXPECT_EQ(*ceiling_a, 5);
   EXPECT_EQ(*ceiling_b, 5);
-  EXPECT_FALSE(rule.admissible(context, chain_transition(net, "J", kPcpAcquire)));
+  EXPECT_FALSE(rule.admissible(context, chain_transition(sys, "J", kPcpAcquire)));
   EXPECT_EQ(rule.effective_priority(context, a1_crit), 4);
   EXPECT_EQ(rule.effective_priority(context, a2_crit), 3);
 }
 
 TEST(PcpPolicyTest, OwnLocksDoNotBlockAdmission) {
-  const petri::PTPN net = lower(parse_tdg(kPcpNestedJson));
-  const state_class::PcpFiringRule rule(net);
-  const auto& locks = net.lock_places();
+  const LoweredSystem sys = lower(parse_tdg(kPcpNestedJson));
+  const PcpRule rule(sys.net, sys.trace);
+  const auto& locks = sys.trace.lock_places;
 
-  const size_t j_holds_r1 = chain_place(net, "J", 8);
-  const size_t j_acquire_r2 = chain_transition(net, "J", kPcpAcquire + 4);
+  const std::size_t j_holds_r1 = chain_place(sys, "J", 8);
+  const std::size_t j_acquire_r2 = chain_transition(sys, "J", kPcpAcquire + 4);
   ASSERT_NE(j_holds_r1, SIZE_MAX);
   ASSERT_NE(j_acquire_r2, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   for (const auto& [name, place] : locks) {
     state.marking[place.index()] = 1;
   }
-  // J holds only its own mutexR1 (ceiling 2). Excluding J's locks leaves an
-  // empty system ceiling, so base 2 is admitted despite 2 <= ceiling(R1).
   state.marking[j_holds_r1] = 1;
   state.marking[locks.at("mutexR1").index()] = 0;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
   EXPECT_TRUE(rule.admissible(context, j_acquire_r2));
 
-  // With no locks held by anyone, K2's request is also admitted (base 1).
   state.marking[j_holds_r1] = 0;
   state.marking[locks.at("mutexR1").index()] = 1;
-  EXPECT_TRUE(rule.admissible(context, chain_transition(net, "K2", kPcpAcquire)));
+  EXPECT_TRUE(rule.admissible(context, chain_transition(sys, "K2", kPcpAcquire)));
 
-  // Priority-0 requesters are admitted too when the system ceiling is empty.
-  // kPcpAdmissionJson's Z has base priority 0 and a lock no one else holds.
-  const petri::PTPN admission_net = lower(parse_tdg(kPcpAdmissionJson));
-  const state_class::PcpFiringRule admission_rule(admission_net);
-  state_class::StateClass empty;
-  empty.marking.assign(admission_net.num_places(), 0);
-  for (const auto& [name, place] : admission_net.lock_places()) {
+  const LoweredSystem admission_sys = lower(parse_tdg(kPcpAdmissionJson));
+  const PcpRule admission_rule(admission_sys.net, admission_sys.trace);
+  StateClass empty;
+  empty.marking.assign(admission_sys.net.num_places(), 0);
+  for (const auto& [name, place] : admission_sys.trace.lock_places) {
     empty.marking[place.index()] = 1;
   }
-  const PolicyContext empty_context{admission_net, &empty};
-  EXPECT_TRUE(
-      admission_rule.admissible(empty_context, chain_transition(admission_net, "Z", kPcpAcquire)));
+  const PolicyContext empty_context{admission_sys.net, &empty};
+  EXPECT_TRUE(admission_rule.admissible(empty_context,
+                                        chain_transition(admission_sys, "Z", kPcpAcquire)));
 }
 
 TEST(PcpPolicyTest, EqualInheritedPrioritiesEnumerateBothBranches) {
-  const petri::PTPN net = lower(parse_tdg(kPcpTieJson));
-  const state_class::PcpFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kPcpTieJson));
+  const PcpRule rule(sys.net, sys.trace);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
-  // A1/A2 hold m1/m2; B1/B2 are blocked acquiring them (direct blocking).
-  state.marking[chain_place(net, "A1", kPcpAcquire + 1)] = 1;
-  state.marking[chain_place(net, "A2", kPcpAcquire + 1)] = 1;
-  state.marking[chain_place(net, "B1", kPcpAcquire - 1)] = 1;
-  state.marking[chain_place(net, "B2", kPcpAcquire - 1)] = 1;
-  const PolicyContext context{net, &state};
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
+  state.marking[chain_place(sys, "A1", kPcpAcquire + 1)] = 1;
+  state.marking[chain_place(sys, "A2", kPcpAcquire + 1)] = 1;
+  state.marking[chain_place(sys, "B1", kPcpAcquire - 1)] = 1;
+  state.marking[chain_place(sys, "B2", kPcpAcquire - 1)] = 1;
+  const PolicyContext context{sys.net, &state};
 
-  const size_t a1_crit = chain_transition(net, "A1", kPcpAcquire + 2);
-  const size_t a2_crit = chain_transition(net, "A2", kPcpAcquire + 2);
+  const std::size_t a1_crit = chain_transition(sys, "A1", kPcpAcquire + 2);
+  const std::size_t a2_crit = chain_transition(sys, "A2", kPcpAcquire + 2);
   ASSERT_NE(a1_crit, SIZE_MAX);
   ASSERT_NE(a2_crit, SIZE_MAX);
   EXPECT_EQ(rule.effective_priority(context, a1_crit), 5);
   EXPECT_EQ(rule.effective_priority(context, a2_crit), 5);
 
-  // One core, capacity 1: both inherited-priority candidates are maximal, so
-  // both tie resolutions must be enumerated.
-  const auto branches = Scheduling::priority_branches({a1_crit, a2_crit}, net, rule, context);
+  const auto branches =
+      ptpn::engine::priority_branches({a1_crit, a2_crit}, sys.net, rule, context);
   ASSERT_EQ(branches.size(), 2u);
-  EXPECT_EQ(branches[0], (state_class::TransitionSet{std::min(a1_crit, a2_crit)}));
-  EXPECT_EQ(branches[1], (state_class::TransitionSet{std::max(a1_crit, a2_crit)}));
+  EXPECT_EQ(branches[0], (TransitionSet{std::min(a1_crit, a2_crit)}));
+  EXPECT_EQ(branches[1], (TransitionSet{std::max(a1_crit, a2_crit)}));
 }
 
 TEST(PcpPolicyTest, CeilingsPreventHoldAndWaitDeadlock) {
   const auto fixed_report = analyze(lower(parse_tdg(pcp_deadlock_json("fixed"))));
   const auto pcp_report = analyze(lower(parse_tdg(pcp_deadlock_json("pcp"))));
 
-  // Without ceilings, the opposite acquisition orders form a hold-and-wait
-  // cycle: both tasks can hold one lock and wait for the other.
   EXPECT_FALSE(fixed_report.deadlock_states.empty());
   EXPECT_FALSE(fixed_report.schedulable);
 
-  // PCP admits a task's first acquire only when its base priority exceeds the
-  // system ceiling. Both priorities and both ceilings are 1, so the second
-  // task cannot acquire while the first holds a lock: the cycle is
-  // unreachable.
   EXPECT_TRUE(pcp_report.deadlock_states.empty());
   EXPECT_TRUE(pcp_report.schedulable);
 }
 
 TEST(PcpPolicyTest, LoweringUsesResumeResourcesAndRejectsAmbiguousJobs) {
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::PCP));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Pcp));
 
-  const petri::PTPN net = lower(parse_tdg(kPcpDirectJson));
-  ASSERT_EQ(net.schedule_policy(), SchedulePolicy::PCP);
+  const LoweredSystem sys = lower(parse_tdg(kPcpDirectJson));
+  ASSERT_EQ(sys.trace.policy, SchedulePolicy::Pcp);
 
-  // Resume-style lowering: no structural core place, suspendable execution
-  // segments.
-  EXPECT_EQ(find_place(net, "core0"), SIZE_MAX);
-  const size_t h_exec = find_transition(net, "H_exec_2");
+  EXPECT_EQ(find_place(sys.net, "core0"), SIZE_MAX);
+  const std::size_t h_exec = find_transition(sys.net, "H_exec_2");
   ASSERT_NE(h_exec, SIZE_MAX);
-  EXPECT_TRUE(net.get_transition(petri::TransitionId{h_exec}).suspendable);
+  EXPECT_TRUE(sys.net.transition(TransitionId{h_exec}).suspendable);
 
-  // Both factories return the dynamic PCP rule and behave identically; the
-  // policy-only overload indexes lazily from PolicyContext::net.
-  auto net_rule = state_class::make_firing_rule(SchedulePolicy::PCP, net);
-  auto lazy_rule = state_class::make_firing_rule(SchedulePolicy::PCP);
-  ASSERT_NE(dynamic_cast<state_class::PcpFiringRule*>(net_rule.get()), nullptr);
-  ASSERT_NE(dynamic_cast<state_class::PcpFiringRule*>(lazy_rule.get()), nullptr);
-  EXPECT_EQ(net_rule->preemption_mode(), PreemptionMode::RESUME);
-  EXPECT_EQ(lazy_rule->preemption_mode(), PreemptionMode::RESUME);
+  auto net_rule = make_scheduler_rule(SchedulePolicy::Pcp, sys.net, &sys.trace);
+  const PcpRule direct_rule(sys.net, sys.trace);
+  ASSERT_NE(dynamic_cast<PcpRule*>(net_rule.get()), nullptr);
+  EXPECT_EQ(net_rule->preemption_mode(), PreemptionMode::Resume);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
-  state.marking[chain_place(net, "L", kPcpAcquire + 1)] = 1;
-  state.marking[chain_place(net, "H", kPcpAcquire - 1)] = 1;
-  const PolicyContext context{net, &state};
-  const size_t l_crit = chain_transition(net, "L", kPcpAcquire + 2);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
+  state.marking[chain_place(sys, "L", kPcpAcquire + 1)] = 1;
+  state.marking[chain_place(sys, "H", kPcpAcquire - 1)] = 1;
+  const PolicyContext context{sys.net, &state};
+  const std::size_t l_crit = chain_transition(sys, "L", kPcpAcquire + 2);
   EXPECT_EQ(net_rule->effective_priority(context, l_crit), 3);
-  EXPECT_EQ(lazy_rule->effective_priority(context, l_crit), 3);
+  EXPECT_EQ(direct_rule.effective_priority(context, l_crit), 3);
 
-  // Capacity > 1 is rejected for PCP like PIP.
   const std::string capacity_json = R"({
     "graph": {"name": "PcpCapacityTwo"},
     "configuration": {
@@ -1868,7 +1817,6 @@ TEST(PcpPolicyTest, LoweringUsesResumeResourcesAndRejectsAmbiguousJobs) {
     EXPECT_NE(std::string(error.what()).find("task_place_capacity"), std::string::npos);
   }
 
-  // More than one initial job per task is rejected for PCP like PIP.
   const std::string start_json = R"({
     "graph": {"name": "PcpStartTokens"},
     "configuration": {
@@ -1891,7 +1839,6 @@ TEST(PcpPolicyTest, LoweringUsesResumeResourcesAndRejectsAmbiguousJobs) {
     EXPECT_NE(std::string(error.what()).find("one initial job"), std::string::npos);
   }
 
-  // The default single-job capacity remains accepted.
   EXPECT_NO_THROW(lower(parse_tdg(kPcpDirectJson)));
 }
 
@@ -1900,14 +1847,14 @@ TEST(PcpPolicyTest, AmbiguousChainsFallBackToBasePriority) {
   // affected task contributes no inheritance; L stays at its base priority and
   // H keeps its base priority. This is the documented defensive fallback, not
   // a proven upper bound.
-  const petri::PTPN net = lower(parse_tdg(kPcpDirectJson));
-  const state_class::PcpFiringRule rule(net);
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  const LoweredSystem net = lower(parse_tdg(kPcpDirectJson));
+  const PcpRule rule(net.net, net.trace);
+  StateClass state;
+  state.marking.assign(net.net.num_places(), 0);
   state.marking[chain_place(net, "L", kPcpAcquire + 1)] = 1;
   state.marking[chain_place(net, "H", kPcpAcquire - 1)] = 1;
   state.marking[chain_place(net, "H", 0)] = 1;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{net.net, &state};
   EXPECT_EQ(rule.effective_priority(context, chain_transition(net, "L", kPcpAcquire + 2)), 1);
   EXPECT_EQ(rule.effective_priority(context, chain_transition(net, "H", kPcpAcquire)), 3);
 }
@@ -1917,23 +1864,23 @@ TEST(PcpPolicyTest, AmbiguousChainsFallBackToBasePriority) {
 // ---------------------------------------------------------------------------
 
 namespace {
-constexpr size_t kSrpAcquire = state_class::detail::TaskLockTopology::kLockAcquireBase;
+constexpr std::size_t kSrpAcquire = kLockAcquireBase;
 }  // namespace
 
 TEST(SrpPolicyTest, StartGateRejectsTasksAtOrBelowSystemCeiling) {
-  const petri::PTPN net = lower(parse_tdg(kSrpStartGateJson));
-  ASSERT_EQ(net.schedule_policy(), SchedulePolicy::SRP);
-  const state_class::SrpFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kSrpStartGateJson));
+  ASSERT_EQ(sys.trace.policy, SchedulePolicy::Srp);
+  const SrpRule rule(sys.net, sys.trace);
 
-  const size_t l_hold = chain_place(net, "L", kSrpAcquire + 1);
-  const size_t h_entry = chain_place(net, "H", 0);
-  const size_t m_entry = chain_place(net, "M", 0);
-  const size_t k_entry = chain_place(net, "K", 0);
-  const size_t z_entry = chain_place(net, "Z", 0);
-  const size_t h_get = chain_transition(net, "H", 1);
-  const size_t m_get = chain_transition(net, "M", 1);
-  const size_t k_get = chain_transition(net, "K", 1);
-  const size_t z_get = chain_transition(net, "Z", 1);
+  const std::size_t l_hold = chain_place(sys, "L", kSrpAcquire + 1);
+  const std::size_t h_entry = chain_place(sys, "H", 0);
+  const std::size_t m_entry = chain_place(sys, "M", 0);
+  const std::size_t k_entry = chain_place(sys, "K", 0);
+  const std::size_t z_entry = chain_place(sys, "Z", 0);
+  const std::size_t h_get = chain_transition(sys, "H", 1);
+  const std::size_t m_get = chain_transition(sys, "M", 1);
+  const std::size_t k_get = chain_transition(sys, "K", 1);
+  const std::size_t z_get = chain_transition(sys, "Z", 1);
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(h_entry, SIZE_MAX);
   ASSERT_NE(m_entry, SIZE_MAX);
@@ -1944,14 +1891,14 @@ TEST(SrpPolicyTest, StartGateRejectsTasksAtOrBelowSystemCeiling) {
   ASSERT_NE(k_get, SIZE_MAX);
   ASSERT_NE(z_get, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold] = 1;  // L holds mutexA; the lock place stays empty
   state.marking[h_entry] = 1;
   state.marking[m_entry] = 1;
   state.marking[k_entry] = 1;
   state.marking[z_entry] = 1;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
   // ceiling(mutexA) = 3 (H and L use it).
   const auto mutex_a = rule.lock_ceiling("mutexA");
@@ -1966,27 +1913,27 @@ TEST(SrpPolicyTest, StartGateRejectsTasksAtOrBelowSystemCeiling) {
   EXPECT_FALSE(rule.admissible(context, z_get));
 
   // Every non-get_core transition stays admissible.
-  EXPECT_TRUE(rule.admissible(context, chain_transition(net, "M", 3)));
-  EXPECT_TRUE(rule.admissible(context, chain_transition(net, "L", kSrpAcquire + 2)));
+  EXPECT_TRUE(rule.admissible(context, chain_transition(sys, "M", 3)));
+  EXPECT_TRUE(rule.admissible(context, chain_transition(sys, "L", kSrpAcquire + 2)));
 
   // Empty system ceiling: no lock held -> even priority 0 is admitted.
   state.marking[l_hold] = 0;
-  state.marking[chain_place(net, "L", 0)] = 1;
+  state.marking[chain_place(sys, "L", 0)] = 1;
   EXPECT_TRUE(rule.admissible(context, z_get));
   EXPECT_TRUE(rule.admissible(context, h_get));
   EXPECT_TRUE(rule.admissible(context, m_get));
 }
 
 TEST(SrpPolicyTest, StartedTasksAreNeverBlockedByLaterCeilingRise) {
-  const petri::PTPN net = lower(parse_tdg(kSrpStartGateJson));
-  const state_class::SrpFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kSrpStartGateJson));
+  const SrpRule rule(sys.net, sys.trace);
 
-  const size_t l_hold = chain_place(net, "L", kSrpAcquire + 1);
-  const size_t m_ready = chain_place(net, "M", 2);
-  const size_t m_seg1 = chain_place(net, "M", 4);
-  const size_t m_get = chain_transition(net, "M", 1);
-  const size_t m_exec1 = chain_transition(net, "M", 3);
-  const size_t m_exec2 = chain_transition(net, "M", 5);
+  const std::size_t l_hold = chain_place(sys, "L", kSrpAcquire + 1);
+  const std::size_t m_ready = chain_place(sys, "M", 2);
+  const std::size_t m_seg1 = chain_place(sys, "M", 4);
+  const std::size_t m_get = chain_transition(sys, "M", 1);
+  const std::size_t m_exec1 = chain_transition(sys, "M", 3);
+  const std::size_t m_exec2 = chain_transition(sys, "M", 5);
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(m_ready, SIZE_MAX);
   ASSERT_NE(m_seg1, SIZE_MAX);
@@ -1994,11 +1941,11 @@ TEST(SrpPolicyTest, StartedTasksAreNeverBlockedByLaterCeilingRise) {
   ASSERT_NE(m_exec1, SIZE_MAX);
   ASSERT_NE(m_exec2, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold] = 1;   // system ceiling 3
   state.marking[m_ready] = 1;  // M (2) already started and is at ready
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
   // M's token is past position 0: SRP never blocks it again, even though
   // 2 <= 3 and a fresh M job would be gated at entry.
@@ -2012,54 +1959,50 @@ TEST(SrpPolicyTest, StartedTasksAreNeverBlockedByLaterCeilingRise) {
 }
 
 TEST(SrpPolicyTest, NoPriorityInheritanceFromWaiters) {
-  const petri::PTPN net = lower(parse_tdg(kSrpDirectJson));
-  const state_class::SrpFiringRule srp(net);
-  const state_class::PipFiringRule pip(net);
-  const state_class::PcpFiringRule pcp(net);
+  const LoweredSystem sys = lower(parse_tdg(kSrpDirectJson));
+  const SrpRule srp(sys.net, sys.trace);
+  const PipRule pip(sys.net, sys.trace);
+  const PcpRule pcp(sys.net, sys.trace);
 
-  const size_t l_hold = chain_place(net, "L", kSrpAcquire + 1);
-  const size_t h_pre = chain_place(net, "H", kSrpAcquire - 1);
-  const size_t l_crit = chain_transition(net, "L", kSrpAcquire + 2);
-  const size_t h_acquire = chain_transition(net, "H", kSrpAcquire);
-  const size_t l_consume = find_transition(net, "L_consume");
+  const std::size_t l_hold = chain_place(sys, "L", kSrpAcquire + 1);
+  const std::size_t h_pre = chain_place(sys, "H", kSrpAcquire - 1);
+  const std::size_t l_crit = chain_transition(sys, "L", kSrpAcquire + 2);
+  const std::size_t h_acquire = chain_transition(sys, "H", kSrpAcquire);
+  const std::size_t l_consume = find_transition(sys.net, "L_consume");
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(h_pre, SIZE_MAX);
   ASSERT_NE(l_crit, SIZE_MAX);
   ASSERT_NE(h_acquire, SIZE_MAX);
   ASSERT_NE(l_consume, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold] = 1;  // L holds mutex1
   state.marking[h_pre] = 1;   // H waits for it
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
   // SRP: the holder keeps its base priority; H keeps its own.
   EXPECT_EQ(srp.effective_priority(context, l_crit), 1);
   EXPECT_EQ(srp.effective_priority(context, h_acquire), 3);
-  // Control transitions keep their static priority.
   EXPECT_EQ(srp.effective_priority(context, l_consume), 0);
 
   // Contrast: PIP/PCP boost the holder to the waiter's priority.
   EXPECT_EQ(pip.effective_priority(context, l_crit), 3);
   EXPECT_EQ(pcp.effective_priority(context, l_crit), 3);
 
-  // Scheduling consequence. The enabled set here is synthetic (H's acquire
-  // is structurally disabled by the held lock); it isolates the priority
-  // comparison. SRP ranks H (3) strictly above L (1); PIP/PCP tie them at 3
-  // and enumerate both resolutions.
-  const auto srp_branches = Scheduling::priority_branches({l_crit, h_acquire}, net, srp, context);
+  const auto srp_branches =
+      ptpn::engine::priority_branches({l_crit, h_acquire}, sys.net, srp, context);
   ASSERT_EQ(srp_branches.size(), 1u);
-  EXPECT_EQ(srp_branches[0], (state_class::TransitionSet{h_acquire}));
-  const auto pip_branches = Scheduling::priority_branches({l_crit, h_acquire}, net, pip, context);
+  EXPECT_EQ(srp_branches[0], (TransitionSet{h_acquire}));
+  const auto pip_branches =
+      ptpn::engine::priority_branches({l_crit, h_acquire}, sys.net, pip, context);
   EXPECT_EQ(pip_branches.size(), 2u);
 }
 
 TEST(SrpPolicyTest, LockCeilingsUseMaximumUserBasePriority) {
-  const petri::PTPN net = lower(parse_tdg(kSrpCeilingsJson));
-  const state_class::SrpFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kSrpCeilingsJson));
+  const SrpRule rule(sys.net, sys.trace);
 
-  // Users A(1), B(2), D(4); the higher-priority non-user H(5) does not count.
   const auto mutex_a = rule.lock_ceiling("mutexA");
   ASSERT_TRUE(mutex_a.has_value());
   EXPECT_EQ(*mutex_a, 4);
@@ -2068,46 +2011,40 @@ TEST(SrpPolicyTest, LockCeilingsUseMaximumUserBasePriority) {
   ASSERT_TRUE(mutex_h.has_value());
   EXPECT_EQ(*mutex_h, 5);
 
-  // A lock no task uses has no holder and no ceiling.
   EXPECT_FALSE(rule.lock_ceiling("mutexUnused").has_value());
   EXPECT_FALSE(rule.lock_ceiling("missingLock").has_value());
 }
 
 TEST(SrpPolicyTest, SystemCeilingIsMaximumOverAllHeldLocks) {
-  const petri::PTPN net = lower(parse_tdg(kSrpNestedJson));
-  const state_class::SrpFiringRule rule(net);
-  const auto& locks = net.lock_places();
+  const LoweredSystem sys = lower(parse_tdg(kSrpNestedJson));
+  const SrpRule rule(sys.net, sys.trace);
+  const auto& locks = sys.trace.lock_places;
 
-  const size_t h_entry = chain_place(net, "H", 0);
-  const size_t h_get = chain_transition(net, "H", 1);
-  const size_t j_holds_r1 = chain_place(net, "J", 8);
-  const size_t k_holds_r3 = chain_place(net, "K", kSrpAcquire + 1);
-  const size_t k_after_release = chain_place(net, "K", kSrpAcquire + 3);
+  const std::size_t h_entry = chain_place(sys, "H", 0);
+  const std::size_t h_get = chain_transition(sys, "H", 1);
+  const std::size_t j_holds_r1 = chain_place(sys, "J", 8);
+  const std::size_t k_holds_r3 = chain_place(sys, "K", kSrpAcquire + 1);
+  const std::size_t k_after_release = chain_place(sys, "K", kSrpAcquire + 3);
   ASSERT_NE(h_entry, SIZE_MAX);
   ASSERT_NE(h_get, SIZE_MAX);
   ASSERT_NE(j_holds_r1, SIZE_MAX);
   ASSERT_NE(k_holds_r3, SIZE_MAX);
   ASSERT_NE(k_after_release, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   for (const auto& [name, place] : locks) {
     state.marking[place.index()] = 1;
   }
   state.marking[h_entry] = 1;
-  // J holds mutexR1 (ceiling 2); K holds mutexR3 (ceiling 5).
   state.marking[j_holds_r1] = 1;
   state.marking[locks.at("mutexR1").index()] = 0;
   state.marking[k_holds_r3] = 1;
   state.marking[locks.at("mutexR3").index()] = 0;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
-  // The system ceiling is max(2, 5) = 5. H (priority 5) is rejected because
-  // the gate comparison is strict.
   EXPECT_FALSE(rule.admissible(context, h_get));
 
-  // Releasing mutexR3 (K moves past its release transition) leaves only R1:
-  // system ceiling 2, so H (5 > 2) is admitted.
   state.marking[k_holds_r3] = 0;
   state.marking[k_after_release] = 1;
   state.marking[locks.at("mutexR3").index()] = 1;
@@ -2133,83 +2070,60 @@ TEST(SrpPolicyTest, StartGateBlocksMediumPreemptionEndToEnd) {
   ASSERT_FALSE(pcp_h.wcrt.infinite);
   ASSERT_FALSE(srp_h.wcrt.infinite);
 
-  // L holds mutex1 (ceiling 3) across M's release, and M (2) is at entry.
-  // Under fixed, M preempts L and delays H. Under PIP/PCP the medium task may
-  // start, but inheritance/ceiling blocking keeps L running; under SRP the
-  // start gate rejects M outright until L releases. SRP therefore matches the
-  // no-inheritance ideal here.
   EXPECT_GT(fixed_h.wcrt.value, srp_h.wcrt.value);
   EXPECT_EQ(fixed_h.wcrt.value, 10);
   EXPECT_EQ(pip_h.wcrt.value, 8);
   EXPECT_EQ(pcp_h.wcrt.value, 8);
   EXPECT_EQ(srp_h.wcrt.value, 8);
-
-  // M still executes under SRP, just later.
   EXPECT_TRUE(task_metrics(srp_report, "M").observed);
 
-  // Direct contrast on the same marking: L holds mutex1, M is at entry. PIP
-  // and PCP leave the start transition admissible; SRP's gate rejects it.
-  const petri::PTPN net = lower(parse_tdg(pip_inversion_json("srp")));
-  const state_class::SrpFiringRule srp(net);
-  const state_class::PipFiringRule pip(net);
-  const state_class::PcpFiringRule pcp(net);
-  const size_t l_hold = chain_place(net, "L", kSrpAcquire + 1);
-  const size_t m_entry = chain_place(net, "M", 0);
-  const size_t m_get = chain_transition(net, "M", 1);
+  const LoweredSystem sys = lower(parse_tdg(pip_inversion_json("srp")));
+  const SrpRule srp(sys.net, sys.trace);
+  const PipRule pip(sys.net, sys.trace);
+  const PcpRule pcp(sys.net, sys.trace);
+  const std::size_t l_hold = chain_place(sys, "L", kSrpAcquire + 1);
+  const std::size_t m_entry = chain_place(sys, "M", 0);
+  const std::size_t m_get = chain_transition(sys, "M", 1);
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(m_entry, SIZE_MAX);
   ASSERT_NE(m_get, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold] = 1;
   state.marking[m_entry] = 1;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
   EXPECT_FALSE(srp.admissible(context, m_get));
   EXPECT_TRUE(pip.admissible(context, m_get));
   EXPECT_TRUE(pcp.admissible(context, m_get));
 }
 
 TEST(SrpPolicyTest, StartGatePreventsHoldAndWaitDeadlock) {
-  // Worst case over equal-priority tie-breaks (`--tie arbitrary`, the pre-FIFO
-  // behavior): B can take the core while A holds mutex1, so opposite
-  // acquisition orders form a hold-and-wait cycle without ceilings.
-  petri::PTPN fixed_net = lower(parse_tdg(srp_deadlock_json("fixed")));
-  fixed_net.set_tie_mode(TieMode::ARBITRARY);
-  const auto fixed_report = analyze(fixed_net);
+  const LoweredSystem fixed_sys = lower(parse_tdg(srp_deadlock_json("fixed")), TieMode::Arbitrary);
+  const auto fixed_report = analyze(fixed_sys);
   EXPECT_FALSE(fixed_report.deadlock_states.empty());
   EXPECT_FALSE(fixed_report.schedulable);
 
-  // With the default FIFO ties, A is already in service when B is released, so
-  // B waits for A instead of preempting it; the cycle is unreachable even
-  // without ceilings.
   const auto fifo_report = analyze(lower(parse_tdg(srp_deadlock_json("fixed"))));
   EXPECT_TRUE(fifo_report.deadlock_states.empty());
   EXPECT_TRUE(fifo_report.schedulable);
 
-  // Under SRP, A holds mutex1 (ceiling 1) when B is released, so B's get_core
-  // is inadmissible (1 <= 1) until A releases. A acquires the still-free
-  // mutex2 and completes; the cycle is unreachable.
   const auto srp_report = analyze(lower(parse_tdg(srp_deadlock_json("srp"))));
   EXPECT_TRUE(srp_report.deadlock_states.empty());
   EXPECT_TRUE(srp_report.schedulable);
 }
 
 TEST(SrpPolicyTest, UsesResumeLoweringAndRejectsAmbiguousJobs) {
-  EXPECT_TRUE(converter::detail::is_resume_policy(SchedulePolicy::SRP));
+  EXPECT_TRUE(tdg::is_resume_policy(SchedulePolicy::Srp));
 
-  const petri::PTPN net = lower(parse_tdg(kSrpDirectJson));
-  ASSERT_EQ(net.schedule_policy(), SchedulePolicy::SRP);
+  const LoweredSystem sys = lower(parse_tdg(kSrpDirectJson));
+  ASSERT_EQ(sys.trace.policy, SchedulePolicy::Srp);
 
-  // Resume-style lowering: no structural core place, suspendable execution
-  // segments.
-  EXPECT_EQ(find_place(net, "core0"), SIZE_MAX);
-  const size_t h_exec = find_transition(net, "H_exec_2");
+  EXPECT_EQ(find_place(sys.net, "core0"), SIZE_MAX);
+  const std::size_t h_exec = find_transition(sys.net, "H_exec_2");
   ASSERT_NE(h_exec, SIZE_MAX);
-  EXPECT_TRUE(net.get_transition(petri::TransitionId{h_exec}).suspendable);
+  EXPECT_TRUE(sys.net.transition(TransitionId{h_exec}).suspendable);
 
-  // Capacity > 1 is rejected for SRP like PIP/PCP, with the policy name in
-  // the message.
   const std::string capacity_json = R"({
     "graph": {"name": "SrpCapacityTwo"},
     "configuration": {
@@ -2232,11 +2146,10 @@ TEST(SrpPolicyTest, UsesResumeLoweringAndRejectsAmbiguousJobs) {
     FAIL() << "expected lowering to reject task_place_capacity > 1 for srp";
   } catch (const std::invalid_argument& error) {
     const std::string message = error.what();
-    EXPECT_NE(message.find(schedule_policy_to_string(SchedulePolicy::SRP)), std::string::npos);
+    EXPECT_NE(message.find(tdg::to_string(SchedulePolicy::Srp)), std::string::npos);
     EXPECT_NE(message.find("task_place_capacity"), std::string::npos);
   }
 
-  // More than one initial job per task is rejected for SRP as well.
   const std::string start_json = R"({
     "graph": {"name": "SrpStartTokens"},
     "configuration": {
@@ -2257,63 +2170,56 @@ TEST(SrpPolicyTest, UsesResumeLoweringAndRejectsAmbiguousJobs) {
     FAIL() << "expected lowering to reject multiple initial SRP jobs";
   } catch (const std::invalid_argument& error) {
     const std::string message = error.what();
-    EXPECT_NE(message.find(schedule_policy_to_string(SchedulePolicy::SRP)), std::string::npos);
+    EXPECT_NE(message.find(tdg::to_string(SchedulePolicy::Srp)), std::string::npos);
     EXPECT_NE(message.find("one initial job"), std::string::npos);
   }
 
-  // The default single-job capacity remains accepted.
   EXPECT_NO_THROW(lower(parse_tdg(kSrpDirectJson)));
 }
 
 TEST(SrpPolicyTest, FactoryReturnsDynamicRuleWithSharedBehavior) {
-  const petri::PTPN net = lower(parse_tdg(kSrpStartGateJson));
+  const LoweredSystem sys = lower(parse_tdg(kSrpStartGateJson));
 
-  auto net_rule = state_class::make_firing_rule(SchedulePolicy::SRP, net);
-  auto lazy_rule = state_class::make_firing_rule(SchedulePolicy::SRP);
-  ASSERT_NE(dynamic_cast<state_class::SrpFiringRule*>(net_rule.get()), nullptr);
-  ASSERT_NE(dynamic_cast<state_class::SrpFiringRule*>(lazy_rule.get()), nullptr);
-  EXPECT_EQ(net_rule->preemption_mode(), PreemptionMode::RESUME);
-  EXPECT_EQ(lazy_rule->preemption_mode(), PreemptionMode::RESUME);
+  auto net_rule = make_scheduler_rule(SchedulePolicy::Srp, sys.net, &sys.trace);
+  const SrpRule direct_rule(sys.net, sys.trace);
+  ASSERT_NE(dynamic_cast<SrpRule*>(net_rule.get()), nullptr);
+  EXPECT_EQ(net_rule->preemption_mode(), PreemptionMode::Resume);
 
-  const size_t l_hold = chain_place(net, "L", kSrpAcquire + 1);
-  const size_t m_entry = chain_place(net, "M", 0);
-  const size_t k_entry = chain_place(net, "K", 0);
-  const size_t m_get = chain_transition(net, "M", 1);
-  const size_t k_get = chain_transition(net, "K", 1);
+  const std::size_t l_hold = chain_place(sys, "L", kSrpAcquire + 1);
+  const std::size_t m_entry = chain_place(sys, "M", 0);
+  const std::size_t k_entry = chain_place(sys, "K", 0);
+  const std::size_t m_get = chain_transition(sys, "M", 1);
+  const std::size_t k_get = chain_transition(sys, "K", 1);
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(m_entry, SIZE_MAX);
   ASSERT_NE(k_entry, SIZE_MAX);
   ASSERT_NE(m_get, SIZE_MAX);
   ASSERT_NE(k_get, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[l_hold] = 1;
   state.marking[m_entry] = 1;
   state.marking[k_entry] = 1;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
   EXPECT_FALSE(net_rule->admissible(context, m_get));
-  EXPECT_FALSE(lazy_rule->admissible(context, m_get));
+  EXPECT_FALSE(direct_rule.admissible(context, m_get));
   EXPECT_TRUE(net_rule->admissible(context, k_get));
-  EXPECT_TRUE(lazy_rule->admissible(context, k_get));
+  EXPECT_TRUE(direct_rule.admissible(context, k_get));
   EXPECT_EQ(net_rule->effective_priority(context, m_get),
-            lazy_rule->effective_priority(context, m_get));
+            direct_rule.effective_priority(context, m_get));
 }
 
-// FIFO equal-priority tie handling (the default since the tie-mode change):
-// an in-service job is preferred over one waiting for dispatch, and a running
-// transition is not preempted by an equal-priority peer.
 TEST(SchedulingPolicyTest, FifoTiePrefersAdmittedJobsAndKeepsRunningOnes) {
-  const petri::PTPN net = lower(parse_tdg(kSrpTieJson));
-  // Chain layout of a two-segment task: 0 entry place, 1 get_core, 2 ready
-  // place, 3 exec_1, 4 seg_1_done place, 5 exec_2, 6 exit place.
-  const size_t a_ready = chain_place(net, "A", 2);
-  const size_t a_exec = chain_transition(net, "A", 3);
-  const size_t b_entry = chain_place(net, "B", 0);
-  const size_t b_ready = chain_place(net, "B", 2);
-  const size_t b_get = chain_transition(net, "B", 1);
-  const size_t b_exec = chain_transition(net, "B", 3);
+  const LoweredSystem sys = lower(parse_tdg(kSrpTieJson));
+  const auto probes = ptpn::passes::build_job_probes(sys.net, sys.trace);
+  const std::size_t a_ready = chain_place(sys, "A", 2);
+  const std::size_t a_exec = chain_transition(sys, "A", 3);
+  const std::size_t b_entry = chain_place(sys, "B", 0);
+  const std::size_t b_ready = chain_place(sys, "B", 2);
+  const std::size_t b_get = chain_transition(sys, "B", 1);
+  const std::size_t b_exec = chain_transition(sys, "B", 3);
   ASSERT_NE(a_ready, SIZE_MAX);
   ASSERT_NE(a_exec, SIZE_MAX);
   ASSERT_NE(b_entry, SIZE_MAX);
@@ -2324,101 +2230,101 @@ TEST(SchedulingPolicyTest, FifoTiePrefersAdmittedJobsAndKeepsRunningOnes) {
   // Case 1: A is in service (its token left the entry place), B waits at its
   // entry. FIFO prefers A; arbitrary keeps both tie resolutions.
   {
-    state_class::StateClass state;
-    state.marking.assign(net.num_places(), 0);
+    StateClass state;
+    state.marking.assign(sys.net.num_places(), 0);
     state.marking[a_ready] = 1;
     state.marking[b_entry] = 1;
 
-    state_class::StaticPriorityRule fifo(PreemptionMode::RESUME);
-    const PolicyContext context{net, &state};
-    const auto branches = Scheduling::priority_branches({a_exec, b_get}, net, fifo, context);
+    DefaultPtpnRule fifo(PreemptionMode::Resume);
+    const PolicyContext context{sys.net, &state, nullptr, probes};
+    const auto branches =
+        ptpn::engine::priority_branches({a_exec, b_get}, sys.net, fifo, context);
     ASSERT_EQ(branches.size(), 1u);
-    EXPECT_EQ(branches[0], (state_class::TransitionSet{a_exec}));
+    EXPECT_EQ(branches[0], (TransitionSet{a_exec}));
 
-    state_class::StaticPriorityRule arbitrary(PreemptionMode::RESUME);
-    arbitrary.set_tie_mode(TieMode::ARBITRARY);
-    const auto both = Scheduling::priority_branches({a_exec, b_get}, net, arbitrary, context);
+    DefaultPtpnRule arbitrary(PreemptionMode::Resume);
+    arbitrary.set_tie_mode(TieMode::Arbitrary);
+    const auto both =
+        ptpn::engine::priority_branches({a_exec, b_get}, sys.net, arbitrary, context);
     ASSERT_EQ(both.size(), 2u);
   }
 
   // Case 2: both jobs are in service; the running transition keeps its slot.
   {
-    state_class::StateClass state;
-    state.marking.assign(net.num_places(), 0);
+    StateClass state;
+    state.marking.assign(sys.net.num_places(), 0);
     state.marking[a_ready] = 1;
     state.marking[b_ready] = 1;
-    const state_class::TransitionSet running{a_exec};
+    const TransitionSet running{a_exec};
 
-    state_class::StaticPriorityRule fifo(PreemptionMode::RESUME);
-    const PolicyContext context{net, &state, &running};
-    const auto branches = Scheduling::priority_branches({a_exec, b_exec}, net, fifo, context);
+    DefaultPtpnRule fifo(PreemptionMode::Resume);
+    const PolicyContext context{sys.net, &state, &running, probes};
+    const auto branches =
+        ptpn::engine::priority_branches({a_exec, b_exec}, sys.net, fifo, context);
     ASSERT_EQ(branches.size(), 1u);
-    EXPECT_EQ(branches[0], (state_class::TransitionSet{a_exec}));
+    EXPECT_EQ(branches[0], (TransitionSet{a_exec}));
 
-    state_class::StaticPriorityRule arbitrary(PreemptionMode::RESUME);
-    arbitrary.set_tie_mode(TieMode::ARBITRARY);
-    const auto both = Scheduling::priority_branches({a_exec, b_exec}, net, arbitrary, context);
+    DefaultPtpnRule arbitrary(PreemptionMode::Resume);
+    arbitrary.set_tie_mode(TieMode::Arbitrary);
+    const auto both =
+        ptpn::engine::priority_branches({a_exec, b_exec}, sys.net, arbitrary, context);
     ASSERT_EQ(both.size(), 2u);
   }
 }
 
 TEST(SrpPolicyTest, EqualPriorityTransitionsEnumerateBothBranches) {
-  const petri::PTPN net = lower(parse_tdg(kSrpTieJson));
-  const state_class::SrpFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kSrpTieJson));
+  const SrpRule rule(sys.net, sys.trace);
 
-  const size_t a_entry = chain_place(net, "A", 0);
-  const size_t b_entry = chain_place(net, "B", 0);
-  const size_t a_get = chain_transition(net, "A", 1);
-  const size_t b_get = chain_transition(net, "B", 1);
+  const std::size_t a_entry = chain_place(sys, "A", 0);
+  const std::size_t b_entry = chain_place(sys, "B", 0);
+  const std::size_t a_get = chain_transition(sys, "A", 1);
+  const std::size_t b_get = chain_transition(sys, "B", 1);
   ASSERT_NE(a_entry, SIZE_MAX);
   ASSERT_NE(b_entry, SIZE_MAX);
   ASSERT_NE(a_get, SIZE_MAX);
   ASSERT_NE(b_get, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
   state.marking[a_entry] = 1;
   state.marking[b_entry] = 1;
-  const PolicyContext context{net, &state};
+  const PolicyContext context{sys.net, &state};
 
-  // Both tasks start with the same static priority; no inheritance exists to
-  // break the tie.
   EXPECT_EQ(rule.effective_priority(context, a_get), 5);
   EXPECT_EQ(rule.effective_priority(context, b_get), 5);
   EXPECT_TRUE(rule.admissible(context, a_get));
   EXPECT_TRUE(rule.admissible(context, b_get));
 
-  const auto branches = Scheduling::priority_branches({a_get, b_get}, net, rule, context);
+  const auto branches =
+      ptpn::engine::priority_branches({a_get, b_get}, sys.net, rule, context);
   ASSERT_EQ(branches.size(), 2u);
-  EXPECT_EQ(branches[0], (state_class::TransitionSet{std::min(a_get, b_get)}));
-  EXPECT_EQ(branches[1], (state_class::TransitionSet{std::max(a_get, b_get)}));
+  EXPECT_EQ(branches[0], (TransitionSet{std::min(a_get, b_get)}));
+  EXPECT_EQ(branches[1], (TransitionSet{std::max(a_get, b_get)}));
 }
 
 TEST(SrpPolicyTest, UnsupportedMarkingsSkipTheGateDefensively) {
-  const petri::PTPN net = lower(parse_tdg(kSrpStartGateJson));
-  const state_class::SrpFiringRule rule(net);
+  const LoweredSystem sys = lower(parse_tdg(kSrpStartGateJson));
+  const SrpRule rule(sys.net, sys.trace);
 
-  const size_t l_hold = chain_place(net, "L", kSrpAcquire + 1);
-  const size_t m_entry = chain_place(net, "M", 0);
-  const size_t m_ready = chain_place(net, "M", 2);
-  const size_t m_get = chain_transition(net, "M", 1);
+  const std::size_t l_hold = chain_place(sys, "L", kSrpAcquire + 1);
+  const std::size_t m_entry = chain_place(sys, "M", 0);
+  const std::size_t m_ready = chain_place(sys, "M", 2);
+  const std::size_t m_get = chain_transition(sys, "M", 1);
   ASSERT_NE(l_hold, SIZE_MAX);
   ASSERT_NE(m_entry, SIZE_MAX);
   ASSERT_NE(m_ready, SIZE_MAX);
   ASSERT_NE(m_get, SIZE_MAX);
 
-  state_class::StateClass state;
-  state.marking.assign(net.num_places(), 0);
-  state.marking[l_hold] = 1;  // the ceiling is high (3)
+  StateClass state;
+  state.marking.assign(sys.net.num_places(), 0);
+  state.marking[l_hold] = 1;
   state.marking[m_entry] = 1;
-  state.marking[m_ready] = 1;  // two tokens: M's chain position is ambiguous
-  const PolicyContext context{net, &state};
+  state.marking[m_ready] = 1;
+  const PolicyContext context{sys.net, &state};
 
-  // Defensive fallback: the admission check is skipped for unsupported
-  // states, so this is not certified SRP-exact.
   EXPECT_TRUE(rule.admissible(context, m_get));
 
-  // A marking of the wrong size is also not reasoned about.
   state.marking.pop_back();
   EXPECT_TRUE(rule.admissible(context, m_get));
 }

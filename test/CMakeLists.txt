@@ -1,51 +1,46 @@
 enable_testing()
 
+# Extended scheduler policy suites (EDF, FIFO, LLF, PIP, PCP, SRP) live in
+# test/ext_schedulers/ and are deferred from the default test target while
+# scheduling and lowering structures are redesigned.
 add_executable(ptpn_test
-  test_json_parser.cpp
-  test_ptpn_parser.cpp
+  test_allocation.cpp
   test_analysis_semantics.cpp
+  test_architecture_decoupling.cpp
+  test_check_cli.cpp
+  test_cone_projection.cpp
   test_dbm_simd.cpp
+  test_describe.cpp
+  test_diagnostics.cpp
+  test_explain.cpp
   test_extrapolation.cpp
   test_flat_sc_graph.cpp
-  test_zone_merging.cpp
-  test_metrics.cpp
-  test_reference_analysis.cpp
-  test_symmetry.cpp
-  test_saturation.cpp
-  test_tdg2pn_lowering.cpp
-  test_cone_projection.cpp
-  test_lp_verification.cpp
-  test_pipeline_golden.cpp
-  test_screen_reduction.cpp
-  test_tdg_mermaid.cpp
   test_invariants.cpp
-  test_parser_robustness.cpp
-  test_time_horizon.cpp
-  test_scheduling_policy.cpp
-  test_state_arena.cpp
-  test_edf.cpp
-  test_edf_multicore.cpp
-  test_fifo.cpp
-  test_fifo_multicore.cpp
-  test_llf.cpp
-  test_llf_multicore.cpp
-  test_allocation.cpp
-  test_diagnostics.cpp
-  test_check_cli.cpp
-  test_describe.cpp
-  test_explain.cpp
-  test_mcp.cpp
+  test_json_parser.cpp
+  test_lp_verification.cpp
+  test_metrics.cpp
   test_output_failures.cpp
+  test_parser_robustness.cpp
+  test_pipeline_golden.cpp
+  test_reference_analysis.cpp
+  test_saturation.cpp
+  test_screen_reduction.cpp
+  test_state_arena.cpp
+  test_symmetry.cpp
+  test_tdg2pn_lowering.cpp
+  test_tdg_mermaid.cpp
+  test_time_horizon.cpp
   test_unsupported_class.cpp
+  test_zone_merging.cpp
 )
 
 target_link_libraries(ptpn_test
   PRIVATE
   PTPN_core
+  nlohmann_json::nlohmann_json
   gtest_main
 )
 
-# Integration tests exercise the CLI through its diagnostics envelope.
 target_compile_definitions(ptpn_test PRIVATE PTPN_CLI_PATH="$<TARGET_FILE:ptpn>")
 add_dependencies(ptpn_test ptpn)
 

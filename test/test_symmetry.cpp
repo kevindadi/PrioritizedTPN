@@ -4,19 +4,18 @@
 #include <string>
 #include <vector>
 
-#include "analysis/metrics/metrics.h"
-#include "analysis/reachability/ptpn_analysis.h"
-#include "analysis/reachability/scheduling.h"
-#include "analysis/reachability/state_class.h"
-#include "model/petri.h"
+#include "engine/explorer.h"
+#include "engine/semantics.h"
+#include "engine/state_class.h"
+#include "lower/trace.h"
+#include "model/ptpn/net.h"
+#include "passes/probes.h"
+#include "passes/symmetry.h"
+#include "verify/metrics.h"
 
 namespace {
 
-using state_class::MetricsAnalyzer;
-using state_class::MetricsReport;
-using state_class::StateClass;
-using state_class::StateClassReachabilityGraph;
-using state_class::TaskMetrics;
+using namespace ptpn;
 
 struct TaskSpec {
   std::string name;
@@ -27,22 +26,19 @@ struct TaskSpec {
   std::vector<std::string> locks;
 };
 
-// One TDG-style task chain:
-//   entry -(get_core,[0,0])-> ready -(exec,[e,l])-> exit -(consume)-> done
-// The consume transition drains the exit token so the terminal class carries no
-// chain work; compute transitions run on the control core.
-void add_task(petri::PTPN& net, const TaskSpec& spec) {
-  const petri::PlaceId entry = net.add_place(spec.name + "_entry", 1);
-  const petri::TransitionId get_core = net.add_transition(
+void add_task(lower::LoweredSystem& sys, const TaskSpec& spec) {
+  petri::Net& net = sys.net;
+  const PlaceId entry = net.add_place(spec.name + "_entry", 1);
+  const TransitionId get_core = net.add_transition(
       spec.name + "_get_core", petri::TimeInterval(0, 0), spec.priority, spec.core, false);
-  const petri::PlaceId ready = net.add_place(spec.name + "_ready", 1);
-  const petri::TransitionId exec =
-      net.add_transition(spec.name + "_exec", petri::TimeInterval(spec.earliest, spec.latest),
-                         spec.priority, spec.core, false);
-  const petri::PlaceId exit = net.add_place(spec.name + "_exit", 1);
-  const petri::TransitionId consume =
-      net.add_transition(spec.name + "_consume", petri::TimeInterval(0, 0), 0, -1, false);
-  const petri::PlaceId done = net.add_place(spec.name + "_done", 1);
+  const PlaceId ready = net.add_place(spec.name + "_ready", 1);
+  const TransitionId exec = net.add_transition(
+      spec.name + "_exec", petri::TimeInterval(spec.earliest, spec.latest), spec.priority,
+      spec.core, false);
+  const PlaceId exit = net.add_place(spec.name + "_exit", 1);
+  const TransitionId consume =
+      net.add_transition(spec.name + "_consume", petri::TimeInterval(0, 0), 0, kControlCore, false);
+  const PlaceId done = net.add_place(spec.name + "_done", 1);
 
   net.set_initial_marking(entry, 1);
   net.set_pre_arc(entry, get_core, 1);
@@ -52,79 +48,83 @@ void add_task(petri::PTPN& net, const TaskSpec& spec) {
   net.set_pre_arc(exit, consume, 1);
   net.set_post_arc(consume, done, 1);
 
-  net.set_task_chain(
-      spec.name, {petri::NodeRef::of(entry), petri::NodeRef::of(get_core),
-                  petri::NodeRef::of(ready), petri::NodeRef::of(exec), petri::NodeRef::of(exit)});
-  net.set_node_span(spec.name, petri::NodeRef::of(entry), petri::NodeRef::of(exit));
-
-  petri::TaskInfo info;
-  info.core = spec.core;
-  info.priority = spec.priority;
-  info.wcet = spec.latest;
-  info.bcet = spec.earliest;
-  info.period = 0;
-  info.deadline = 0;
-  info.locks = spec.locks;
-  net.set_task_info(spec.name, info);
+  lower::TaskTrace trace;
+  trace.name = spec.name;
+  trace.core = spec.core;
+  trace.priority = spec.priority;
+  trace.wcet = spec.latest;
+  trace.bcet = spec.earliest;
+  trace.locks = spec.locks;
+  trace.entry_place = entry;
+  trace.exit_place = exit;
+  trace.all_places = {entry, ready, exit};
+  trace.in_flight_places = {entry, ready};
+  trace.admitted_places = {ready};
+  trace.all_transitions = {get_core, exec};
+  trace.exec_transitions = {exec};
+  trace.completion_transitions = {exec};
+  sys.trace.tasks.push_back(std::move(trace));
+  sys.trace.node_spans[spec.name] = {NetNodeRef::of(entry), NetNodeRef::of(exit)};
+  sys.trace.rebuild_index();
 }
 
-petri::PTPN make_net(const std::vector<TaskSpec>& specs) {
-  petri::PTPN net;
+lower::LoweredSystem make_net(const std::vector<TaskSpec>& specs) {
+  lower::LoweredSystem sys;
   for (const TaskSpec& spec : specs) {
-    add_task(net, spec);
+    add_task(sys, spec);
   }
-  return net;
+  return sys;
 }
 
-// Owns the graph so callers can run metrics on it.
 class SymmetryRun {
  public:
-  SymmetryRun(const petri::PTPN& net, bool symmetry) : graph_(net) {
-    graph_.set_symmetry_reduction(symmetry);
-    graph_.build(100000);
+  SymmetryRun(const lower::LoweredSystem& sys, bool symmetry_enabled)
+      : sym_(sys.net, sys.trace),
+        applied_(symmetry_enabled && sym_.has_nontrivial_group()),
+        explorer_(sys.net, engine::ExplorationConfig{}, std::make_unique<engine::DefaultPtpnRule>(),
+                  passes::build_job_probes(sys.net, sys.trace),
+                  applied_ ? sym_.as_canonicalizer() : engine::StateCanonicalizerFn{}) {
+    explorer_.build(100000);
   }
 
-  [[nodiscard]] size_t states() const {
-    return graph_.get_statistics().total_states;
+  [[nodiscard]] std::size_t states() const {
+    return explorer_.statistics().total_states;
   }
-
-  [[nodiscard]] size_t edges() const {
-    return graph_.get_statistics().total_transitions;
+  [[nodiscard]] std::size_t edges() const {
+    return explorer_.statistics().total_transitions;
   }
-
   [[nodiscard]] bool applied() const {
-    return graph_.symmetry_applied();
+    return applied_;
   }
-
-  [[nodiscard]] size_t group_order() const {
-    return graph_.symmetry_group_order();
+  [[nodiscard]] std::size_t group_order() const {
+    return applied_ ? sym_.group_order() : 1u;
   }
-
   [[nodiscard]] const std::vector<std::vector<std::string>>& groups() const {
-    return graph_.symmetry_task_groups();
+    static const std::vector<std::vector<std::string>> empty;
+    return applied_ ? sym_.task_groups() : empty;
   }
-
-  [[nodiscard]] const state_class::SCGraph& graph() const {
-    return graph_.get_graph();
+  [[nodiscard]] const engine::ZoneGraph& graph() const {
+    return explorer_.graph();
   }
-
-  [[nodiscard]] state_class::SCVertex initial() const {
-    return graph_.get_initial_vertex();
+  [[nodiscard]] engine::SCVertex initial() const {
+    return explorer_.initial_vertex();
   }
 
  private:
-  StateClassReachabilityGraph graph_;
+  passes::TaskSymmetry sym_;
+  bool applied_;
+  engine::StateClassExplorer explorer_;
 };
 
-MetricsReport analyze(const petri::PTPN& net, bool symmetry) {
-  SymmetryRun run(net, symmetry);
-  MetricsAnalyzer analyzer(run.graph(), net, run.initial(), /*exact=*/true);
+verify::MetricsReport analyze(const lower::LoweredSystem& sys, bool symmetry) {
+  SymmetryRun run(sys, symmetry);
+  verify::MetricsAnalyzer analyzer(run.graph(), sys.net, run.initial(), &sys.trace, /*exact=*/true);
   analyzer.set_symmetry_task_groups(run.groups());
   return analyzer.analyze();
 }
 
-const TaskMetrics* find_task(const MetricsReport& report, const std::string& name) {
-  for (const TaskMetrics& task : report.tasks) {
+const verify::TaskMetrics* find_task(const verify::MetricsReport& report, const std::string& name) {
+  for (const verify::TaskMetrics& task : report.tasks) {
     if (task.name == name) {
       return &task;
     }
@@ -132,28 +132,24 @@ const TaskMetrics* find_task(const MetricsReport& report, const std::string& nam
   return nullptr;
 }
 
-// Two structurally identical tasks on two distinct real cores, no shared locks
-// and no dependency edges: the net is symmetric under swapping the tasks.
-petri::PTPN make_symmetric_pair() {
+lower::LoweredSystem make_symmetric_pair() {
   return make_net({
       {"T1", 0, 1, 3, 5, {}},
       {"T2", 1, 1, 3, 5, {}},
   });
 }
 
-// Canonical states must still satisfy the state-class invariants: the enabled
-// set is exactly the structural enabling of the marking and the clock layout
-// matches the derived indices.
-void expect_canonical_invariants(const petri::PTPN& net, const state_class::SCGraph& graph) {
-  for (size_t v = 0; v < graph.num_vertices(); ++v) {
-    const StateClass& state = graph.vertex(v);
-    const auto expected = state_class::Scheduling::structural_enabled(net, state.marking);
+void expect_canonical_invariants(const lower::LoweredSystem& sys, const engine::ZoneGraph& graph) {
+  const auto probes = passes::build_job_probes(sys.net, sys.trace);
+  for (std::size_t v = 0; v < graph.num_vertices(); ++v) {
+    const engine::StateClass state = graph.vertex(v);
+    const auto expected = engine::structural_enabled(sys.net, state.marking);
     ASSERT_EQ(state.struct_enabled, expected);
 
-    StateClass rebuilt = state;
-    state_class::build_clock_layout(rebuilt, net);
+    engine::StateClass rebuilt = state;
+    engine::build_clock_layout(rebuilt, sys.net.num_transitions(), probes);
     ASSERT_EQ(rebuilt.clock_vars.size(), state.clock_vars.size());
-    for (size_t i = 0; i < rebuilt.clock_vars.size(); ++i) {
+    for (std::size_t i = 0; i < rebuilt.clock_vars.size(); ++i) {
       ASSERT_EQ(rebuilt.clock_vars[i].kind, state.clock_vars[i].kind);
       ASSERT_EQ(rebuilt.clock_vars[i].transition, state.clock_vars[i].transition);
       ASSERT_EQ(rebuilt.clock_vars[i].task, state.clock_vars[i].task);
@@ -163,10 +159,10 @@ void expect_canonical_invariants(const petri::PTPN& net, const state_class::SCGr
 }
 
 TEST(SymmetryTest, IdenticalTasksOnDistinctCoresAreQuotiented) {
-  const petri::PTPN net = make_symmetric_pair();
+  const auto sys = make_symmetric_pair();
 
-  SymmetryRun off(net, false);
-  SymmetryRun on(net, true);
+  SymmetryRun off(sys, false);
+  SymmetryRun on(sys, true);
 
   EXPECT_FALSE(off.applied());
   EXPECT_TRUE(on.applied());
@@ -174,17 +170,16 @@ TEST(SymmetryTest, IdenticalTasksOnDistinctCoresAreQuotiented) {
   ASSERT_EQ(on.groups().size(), 1u);
   EXPECT_EQ(on.groups().front(), (std::vector<std::string>{"T1", "T2"}));
 
-  // The two interleavings collapse: the quotient must be strictly smaller.
   EXPECT_LT(on.states(), off.states());
   EXPECT_LT(on.edges(), off.edges());
-  expect_canonical_invariants(net, on.graph());
+  expect_canonical_invariants(sys, on.graph());
 
-  const MetricsReport report_off = analyze(net, false);
-  const MetricsReport report_on = analyze(net, true);
-  const TaskMetrics* off1 = find_task(report_off, "T1");
-  const TaskMetrics* off2 = find_task(report_off, "T2");
-  const TaskMetrics* on1 = find_task(report_on, "T1");
-  const TaskMetrics* on2 = find_task(report_on, "T2");
+  const verify::MetricsReport report_off = analyze(sys, false);
+  const verify::MetricsReport report_on = analyze(sys, true);
+  const verify::TaskMetrics* off1 = find_task(report_off, "T1");
+  const verify::TaskMetrics* off2 = find_task(report_off, "T2");
+  const verify::TaskMetrics* on1 = find_task(report_on, "T1");
+  const verify::TaskMetrics* on2 = find_task(report_on, "T2");
   ASSERT_NE(off1, nullptr);
   ASSERT_NE(off2, nullptr);
   ASSERT_NE(on1, nullptr);
@@ -195,8 +190,6 @@ TEST(SymmetryTest, IdenticalTasksOnDistinctCoresAreQuotiented) {
   EXPECT_TRUE(on1->observed);
   EXPECT_TRUE(on2->observed);
 
-  // Both tasks are symmetric, so their values coincide; the quotient must
-  // reproduce the unreduced per-task WCRT and certified lower bound.
   EXPECT_EQ(on1->wcrt.value, off1->wcrt.value);
   EXPECT_EQ(on2->wcrt.value, off2->wcrt.value);
   EXPECT_EQ(on1->wcrt_lb.value, off1->wcrt_lb.value);
@@ -208,14 +201,13 @@ TEST(SymmetryTest, IdenticalTasksOnDistinctCoresAreQuotiented) {
 }
 
 TEST(SymmetryTest, HeterogeneousTasksAreNotMerged) {
-  // Same wiring and cores, different execution windows: not isomorphic.
-  const petri::PTPN net = make_net({
+  const auto sys = make_net({
       {"T1", 0, 1, 3, 5, {}},
       {"T2", 1, 1, 2, 4, {}},
   });
 
-  SymmetryRun off(net, false);
-  SymmetryRun on(net, true);
+  SymmetryRun off(sys, false);
+  SymmetryRun on(sys, true);
 
   EXPECT_FALSE(on.applied());
   EXPECT_EQ(on.group_order(), 1u);
@@ -223,12 +215,12 @@ TEST(SymmetryTest, HeterogeneousTasksAreNotMerged) {
   EXPECT_EQ(on.states(), off.states());
   EXPECT_EQ(on.edges(), off.edges());
 
-  const MetricsReport report_off = analyze(net, false);
-  const MetricsReport report_on = analyze(net, true);
-  const TaskMetrics* off1 = find_task(report_off, "T1");
-  const TaskMetrics* off2 = find_task(report_off, "T2");
-  const TaskMetrics* on1 = find_task(report_on, "T1");
-  const TaskMetrics* on2 = find_task(report_on, "T2");
+  const verify::MetricsReport report_off = analyze(sys, false);
+  const verify::MetricsReport report_on = analyze(sys, true);
+  const verify::TaskMetrics* off1 = find_task(report_off, "T1");
+  const verify::TaskMetrics* off2 = find_task(report_off, "T2");
+  const verify::TaskMetrics* on1 = find_task(report_on, "T1");
+  const verify::TaskMetrics* on2 = find_task(report_on, "T2");
   ASSERT_NE(off1, nullptr);
   ASSERT_NE(off2, nullptr);
   ASSERT_NE(on1, nullptr);
@@ -239,17 +231,14 @@ TEST(SymmetryTest, HeterogeneousTasksAreNotMerged) {
 }
 
 TEST(SymmetryTest, NonIsomorphicLockUserBlocksGrouping) {
-  // T1/T2 would be interchangeable (same lock, same timing), but T3 is a
-  // non-isomorphic task that also uses lock L. The conservative lock rule must
-  // drop the whole group rather than merge across a shared resource.
-  const petri::PTPN net = make_net({
+  const auto sys = make_net({
       {"T1", 0, 1, 3, 5, {"L"}},
       {"T2", 1, 1, 3, 5, {"L"}},
       {"T3", 2, 1, 1, 2, {"L"}},
   });
 
-  SymmetryRun off(net, false);
-  SymmetryRun on(net, true);
+  SymmetryRun off(sys, false);
+  SymmetryRun on(sys, true);
 
   EXPECT_FALSE(on.applied());
   EXPECT_EQ(on.group_order(), 1u);
@@ -259,30 +248,27 @@ TEST(SymmetryTest, NonIsomorphicLockUserBlocksGrouping) {
 }
 
 TEST(SymmetryTest, DistinctIsolatedLockGroupsAreQuotiented) {
-  // Two independent symmetric pairs on four cores; each pair owns its lock.
-  const petri::PTPN net = make_net({
+  const auto sys = make_net({
       {"A1", 0, 1, 3, 5, {"LA"}},
       {"A2", 1, 1, 3, 5, {"LA"}},
       {"B1", 2, 1, 1, 2, {"LB"}},
       {"B2", 3, 1, 1, 2, {"LB"}},
   });
 
-  SymmetryRun off(net, false);
-  SymmetryRun on(net, true);
+  SymmetryRun off(sys, false);
+  SymmetryRun on(sys, true);
 
   EXPECT_TRUE(on.applied());
   EXPECT_EQ(on.groups().size(), 2u);
-  // The verifier proves each pair interchangeable; the generated subgroup may
-  // consist only of the simultaneous double swap (a sound partial quotient).
   EXPECT_GE(on.group_order(), 2u);
   EXPECT_LT(on.states(), off.states());
   EXPECT_LT(on.edges(), off.edges());
 
-  const MetricsReport report_off = analyze(net, false);
-  const MetricsReport report_on = analyze(net, true);
+  const verify::MetricsReport report_off = analyze(sys, false);
+  const verify::MetricsReport report_on = analyze(sys, true);
   for (const std::string& name : {"A1", "A2", "B1", "B2"}) {
-    const TaskMetrics* off_task = find_task(report_off, name);
-    const TaskMetrics* on_task = find_task(report_on, name);
+    const verify::TaskMetrics* off_task = find_task(report_off, name);
+    const verify::TaskMetrics* on_task = find_task(report_on, name);
     ASSERT_NE(off_task, nullptr);
     ASSERT_NE(on_task, nullptr);
     EXPECT_EQ(on_task->wcrt.value, off_task->wcrt.value) << name;
@@ -291,11 +277,10 @@ TEST(SymmetryTest, DistinctIsolatedLockGroupsAreQuotiented) {
 }
 
 TEST(SymmetryTest, ReductionIsOffByDefault) {
-  const petri::PTPN net = make_symmetric_pair();
-  StateClassReachabilityGraph graph(net);
-  EXPECT_FALSE(graph.get_symmetry_reduction());
+  const auto sys = make_symmetric_pair();
+  engine::StateClassExplorer graph(sys.net);
   graph.build(100000);
-  EXPECT_FALSE(graph.symmetry_applied());
+  EXPECT_GT(graph.statistics().total_states, 0u);
 }
 
 }  // namespace

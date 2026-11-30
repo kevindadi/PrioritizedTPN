@@ -1,66 +1,65 @@
 #include <gtest/gtest.h>
 #include <string>
+#include <vector>
 
-#include "lower/tdg2pn/tdg2pn.h"
-#include "model/petri.h"
-#include "model/tdg.h"
-#include "parse/json.h"
+#include "common/ids.h"
+#include "io/tdg_json_reader.h"
+#include "model/ptpn/interval.h"
+#include "model/ptpn/net.h"
+#include "tdg_test_helpers.h"
 
 namespace {
 
-// producer: (src) -> [t] -> (dst). dst capacity 1.
-petri::PTPN make_producer_net(bool saturating_dst) {
-  petri::PTPN ptpn;
-  const petri::PlaceId src = ptpn.add_place("src", 2);
-  const petri::PlaceId dst = ptpn.add_place("dst", 1, saturating_dst);
-  const petri::TransitionId t = ptpn.add_transition("t", petri::TimeInterval(0, 0));
-  ptpn.set_pre_arc(src, t, 1);
-  ptpn.set_post_arc(t, dst, 1);
-  ptpn.set_initial_marking(src, 2);
-  ptpn.set_initial_marking(dst, 1);  // dst already full
-  return ptpn;
+using namespace ptpn;
+
+petri::Net make_producer_net(bool saturating_dst) {
+  petri::Net net;
+  const PlaceId src = net.add_place("src", 2);
+  const PlaceId dst = net.add_place("dst", 1, saturating_dst);
+  const TransitionId t = net.add_transition("t", petri::TimeInterval(0, 0));
+  net.set_pre_arc(src, t, 1);
+  net.set_post_arc(t, dst, 1);
+  net.set_initial_marking(src, 2);
+  net.set_initial_marking(dst, 1);
+  return net;
 }
 
 TEST(SaturationTest, NonSaturatingFullPlaceKeepsProducerEnabledAndClampsTokens) {
-  // Enabling is input-driven: a full successor place never disables the
-  // producer. Firing proceeds and the overflow is clamped to capacity.
-  const petri::PTPN ptpn = make_producer_net(/*saturating_dst=*/false);
-  ASSERT_TRUE(petri::PTPN::is_enabled(ptpn.get_marking(), ptpn, petri::TransitionId{0}));
+  const petri::Net net = make_producer_net(/*saturating_dst=*/false);
+  ASSERT_TRUE(net.is_enabled(net.initial_marking(), TransitionId{0}));
 
-  petri::reset_overflow_recording();
-  const petri::Marking after = petri::PTPN::fire(ptpn.get_marking(), ptpn, petri::TransitionId{0});
-  EXPECT_EQ(after[0], 1);  // src consumed one token
-  EXPECT_EQ(after[1], 1);  // dst clamped at capacity
-  // The clamp on a non-saturating place is an invalid behavior and is recorded.
-  EXPECT_EQ(petri::overflowed_places(), (std::vector<size_t>{1}));
+  std::vector<PlaceId> overflows;
+  const petri::Marking after = net.fire(net.initial_marking(), TransitionId{0}, &overflows);
+  EXPECT_EQ(after[0], 1);
+  EXPECT_EQ(after[1], 1);
+  EXPECT_EQ(overflows, (std::vector<PlaceId>{PlaceId{1}}));
 }
 
 TEST(SaturationTest, SaturatingFullPlaceKeepsProducerEnabledAndClampsTokens) {
-  const petri::PTPN ptpn = make_producer_net(/*saturating_dst=*/true);
-  ASSERT_TRUE(petri::PTPN::is_enabled(ptpn.get_marking(), ptpn, petri::TransitionId{0}));
+  const petri::Net net = make_producer_net(/*saturating_dst=*/true);
+  ASSERT_TRUE(net.is_enabled(net.initial_marking(), TransitionId{0}));
 
-  petri::reset_overflow_recording();
-  const petri::Marking after = petri::PTPN::fire(ptpn.get_marking(), ptpn, petri::TransitionId{0});
-  EXPECT_EQ(after[0], 1);  // src consumed one token
-  EXPECT_EQ(after[1], 1);  // dst clamped at capacity, overflow absorbed
-  // Saturating places clamp silently; no invalid-behavior record.
-  EXPECT_TRUE(petri::overflowed_places().empty());
+  std::vector<PlaceId> overflows;
+  const petri::Marking after = net.fire(net.initial_marking(), TransitionId{0}, &overflows);
+  EXPECT_EQ(after[0], 1);
+  EXPECT_EQ(after[1], 1);
+  EXPECT_TRUE(overflows.empty());
 }
 
 TEST(SaturationTest, SaturatingPlaceBelowCapacityAccumulatesNormally) {
-  petri::PTPN ptpn;
-  const petri::PlaceId src = ptpn.add_place("src", 2);
-  const petri::PlaceId dst = ptpn.add_place("dst", 2, /*saturate=*/true);
-  const petri::TransitionId t = ptpn.add_transition("t", petri::TimeInterval(0, 0));
-  ptpn.set_pre_arc(src, t, 1);
-  ptpn.set_post_arc(t, dst, 1);
-  ptpn.set_initial_marking(src, 2);
-  ptpn.set_initial_marking(dst, 1);
+  petri::Net net;
+  const PlaceId src = net.add_place("src", 2);
+  const PlaceId dst = net.add_place("dst", 2, /*saturate=*/true);
+  const TransitionId t = net.add_transition("t", petri::TimeInterval(0, 0));
+  net.set_pre_arc(src, t, 1);
+  net.set_post_arc(t, dst, 1);
+  net.set_initial_marking(src, 2);
+  net.set_initial_marking(dst, 1);
 
-  petri::Marking m = petri::PTPN::fire(ptpn.get_marking(), ptpn, petri::TransitionId{0});
-  EXPECT_EQ(m[dst.index()], 2);  // below capacity: normal accumulation
-  m = petri::PTPN::fire(m, ptpn, petri::TransitionId{0});
-  EXPECT_EQ(m[dst.index()], 2);  // at capacity: saturated
+  petri::Marking m = net.fire(net.initial_marking(), TransitionId{0});
+  EXPECT_EQ(m[dst.index()], 2);
+  m = net.fire(m, TransitionId{0});
+  EXPECT_EQ(m[dst.index()], 2);
   EXPECT_EQ(m[src.index()], 0);
 }
 
@@ -74,19 +73,18 @@ TEST(JsonTaskPlaceCapacityTest, ParsesConfiguredValueAndDefault) {
     "edges": []
   })";
 
-  parse::Parser parser;
-  ASSERT_TRUE(parser.parse_string(with_value).success);
-  EXPECT_EQ(parser.get_task_place_capacity(), 2);
-  EXPECT_TRUE(parser.validate().success);
+  auto res = io::read_tdg_json_string(with_value);
+  ASSERT_TRUE(res.ok()) << res.error();
+  EXPECT_EQ(res.value().platform.task_place_capacity, 2);
 
   const std::string without_value = R"({
     "graph": {"name": "CapDefault"},
     "configuration": {"num_cpus": 1},
     "nodes": [], "edges": []
   })";
-  parse::Parser default_parser;
-  ASSERT_TRUE(default_parser.parse_string(without_value).success);
-  EXPECT_EQ(default_parser.get_task_place_capacity(), 1);
+  auto def_res = io::read_tdg_json_string(without_value);
+  ASSERT_TRUE(def_res.ok()) << def_res.error();
+  EXPECT_EQ(def_res.value().platform.task_place_capacity, 1);
 }
 
 TEST(JsonTaskPlaceCapacityTest, RejectsNonPositiveCapacity) {
@@ -96,17 +94,11 @@ TEST(JsonTaskPlaceCapacityTest, RejectsNonPositiveCapacity) {
     "nodes": [], "edges": []
   })";
 
-  parse::Parser parser;
-  ASSERT_TRUE(parser.parse_string(json).success);
-  const auto validation = parser.validate();
-  EXPECT_FALSE(validation.success);
+  auto res = io::read_tdg_json_string(json);
+  EXPECT_FALSE(res.ok());
 }
 
-// Periodic task whose period (5) is far shorter than its execution time (20):
-// under the blocking semantics the release transition would be disabled while
-// the entry place still holds a token; under saturating semantics it stays
-// enabled and the entry marking is clamped at task_place_capacity.
-petri::PTPN lower_periodic_net(int task_place_capacity) {
+lower::LoweredSystem lower_periodic_net(int task_place_capacity) {
   const std::string json = R"({
     "graph": {"name": "PeriodicSaturation"},
     "configuration": {
@@ -125,71 +117,44 @@ petri::PTPN lower_periodic_net(int task_place_capacity) {
     "edges": []
   })";
 
-  tdg::TDG tdg;
-  parse::load_tdg_from_string(json, tdg);
-  petri::PTPN ptpn;
-  converter::TDG2PN::transform(tdg, ptpn);
-  return ptpn;
+  return ptpn_test::lower_tdg_json(json);
 }
 
 TEST(PeriodicSaturationTest, ReleaseStaysEnabledWhenEntryIsFull) {
-  const petri::PTPN ptpn = lower_periodic_net(/*task_place_capacity=*/1);
+  const lower::LoweredSystem sys = lower_periodic_net(/*task_place_capacity=*/1);
+  const auto* task = sys.trace.find_task("A");
+  ASSERT_NE(task, nullptr);
+  ASSERT_TRUE(task->periodic_transition.has_value());
+  const PlaceId entry = task->entry_place;
+  const TransitionId fire = *task->periodic_transition;
 
-  size_t entry = SIZE_MAX;
-  size_t fire = SIZE_MAX;
-  for (size_t p = 0; p < ptpn.num_places(); ++p) {
-    if (ptpn.get_place(petri::PlaceId{p}).name == "Aentry") {
-      entry = p;
-    }
-  }
-  for (size_t t = 0; t < ptpn.num_transitions(); ++t) {
-    if (ptpn.get_transition(petri::TransitionId{t}).name == "A_fire") {
-      fire = t;
-    }
-  }
-  ASSERT_NE(entry, SIZE_MAX);
-  ASSERT_NE(fire, SIZE_MAX);
-
-  const auto& entry_place = ptpn.get_place(petri::PlaceId{entry});
+  const auto& entry_place = sys.net.place(entry);
   EXPECT_TRUE(entry_place.saturate);
   EXPECT_EQ(entry_place.capacity, 1);
 
-  // Entry starts with a token (start binding); the release must not be blocked.
-  ASSERT_EQ(ptpn.get_marking()[entry], 1);
-  ASSERT_TRUE(petri::PTPN::is_enabled(ptpn.get_marking(), ptpn, petri::TransitionId{fire}));
+  ASSERT_EQ(sys.net.initial_marking()[entry.index()], 1);
+  ASSERT_TRUE(sys.net.is_enabled(sys.net.initial_marking(), fire));
 
-  const petri::Marking after =
-      petri::PTPN::fire(ptpn.get_marking(), ptpn, petri::TransitionId{fire});
-  EXPECT_EQ(after[entry], 1);  // release merged, marking stays at capacity
-  // The release transition remains enabled for the next period.
-  EXPECT_TRUE(petri::PTPN::is_enabled(after, ptpn, petri::TransitionId{fire}));
+  const petri::Marking after = sys.net.fire(sys.net.initial_marking(), fire);
+  EXPECT_EQ(after[entry.index()], 1);
+  EXPECT_TRUE(sys.net.is_enabled(after, fire));
 }
 
 TEST(PeriodicSaturationTest, CapacityTwoAllowsOnePendingRelease) {
-  const petri::PTPN ptpn = lower_periodic_net(/*task_place_capacity=*/2);
+  const lower::LoweredSystem sys = lower_periodic_net(/*task_place_capacity=*/2);
+  const auto* task = sys.trace.find_task("A");
+  ASSERT_NE(task, nullptr);
+  ASSERT_TRUE(task->periodic_transition.has_value());
+  const PlaceId entry = task->entry_place;
+  const TransitionId fire = *task->periodic_transition;
+  EXPECT_EQ(sys.net.place(entry).capacity, 2);
 
-  size_t entry = SIZE_MAX;
-  size_t fire = SIZE_MAX;
-  for (size_t p = 0; p < ptpn.num_places(); ++p) {
-    if (ptpn.get_place(petri::PlaceId{p}).name == "Aentry") {
-      entry = p;
-    }
-  }
-  for (size_t t = 0; t < ptpn.num_transitions(); ++t) {
-    if (ptpn.get_transition(petri::TransitionId{t}).name == "A_fire") {
-      fire = t;
-    }
-  }
-  ASSERT_NE(entry, SIZE_MAX);
-  ASSERT_NE(fire, SIZE_MAX);
-  EXPECT_EQ(ptpn.get_place(petri::PlaceId{entry}).capacity, 2);
-
-  petri::Marking m = ptpn.get_marking();
-  ASSERT_EQ(m[entry], 1);
-  m = petri::PTPN::fire(m, ptpn, petri::TransitionId{fire});
-  EXPECT_EQ(m[entry], 2);  // one pending release queued
-  m = petri::PTPN::fire(m, ptpn, petri::TransitionId{fire});
-  EXPECT_EQ(m[entry], 2);  // further releases merged at the bound
+  petri::Marking m = sys.net.initial_marking();
+  ASSERT_EQ(m[entry.index()], 1);
+  m = sys.net.fire(m, fire);
+  EXPECT_EQ(m[entry.index()], 2);
+  m = sys.net.fire(m, fire);
+  EXPECT_EQ(m[entry.index()], 2);
 }
 
 }  // namespace

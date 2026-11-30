@@ -3,19 +3,17 @@
 #include <gtest/gtest.h>
 #include <string>
 
-#include "analysis/dbm/dbm.h"
-#include "analysis/reachability/ptpn_analysis.h"
-#include "analysis/reachability/state_class.h"
-#include "export/scg_dot.h"
-#include "lower/tdg2pn/tdg2pn.h"
-#include "model/petri.h"
+#include "engine/dbm/dbm.h"
+#include "engine/explorer.h"
+#include "engine/state_class.h"
+#include "io/dot_writers.h"
+#include "lower/lower.h"
+#include "model/ptpn/net.h"
 #include "tdg_test_helpers.h"
 
 namespace {
 
-using state_class::StateClass;
-using state_class::StateClassReachabilityGraph;
-using state_class::TransitionSet;
+using namespace ptpn;
 
 const char* kExamples[] = {
     "test/fixtures/motivating-examples/hw.json", "test/fixtures/s-bench/a.json",
@@ -23,20 +21,14 @@ const char* kExamples[] = {
     "test/fixtures/p-bench/no-period.json",
 };
 
-petri::PTPN lower_example(const std::string& path) {
-  tdg::TDG tdg = ptpn_test::load_tdg(path);
-  petri::PTPN ptpn;
-  converter::TDG2PN::transform(tdg, ptpn);
-  return ptpn;
-}
-
-bool is_sorted_subset(const TransitionSet& subset, const TransitionSet& superset) {
+bool is_sorted_subset(const engine::TransitionSet& subset,
+                      const engine::TransitionSet& superset) {
   return std::includes(superset.begin(), superset.end(), subset.begin(), subset.end());
 }
 
-bool are_disjoint(const TransitionSet& left, const TransitionSet& right) {
-  for (size_t value : left) {
-    if (state_class::contains(right, value)) {
+bool are_disjoint(const engine::TransitionSet& left, const engine::TransitionSet& right) {
+  for (std::size_t value : left) {
+    if (engine::contains(right, value)) {
       return false;
     }
   }
@@ -46,42 +38,34 @@ bool are_disjoint(const TransitionSet& left, const TransitionSet& right) {
 TEST(InvariantsTest, NetStructureIsConsistent) {
   for (const char* path : kExamples) {
     SCOPED_TRACE(path);
-    const petri::PTPN net = lower_example(path);
+    const auto sys = ptpn_test::lower_tdg_file(path);
+    const petri::Net& net = sys.net;
 
     ASSERT_TRUE(net.verify_structure());
-    EXPECT_EQ(net.get_pre_matrix().size(), net.num_places());
-    for (const auto& row : net.get_pre_matrix()) {
-      EXPECT_EQ(row.size(), net.num_transitions());
-    }
-    EXPECT_EQ(net.get_post_matrix().size(), net.num_transitions());
-    for (const auto& row : net.get_post_matrix()) {
-      EXPECT_EQ(row.size(), net.num_places());
-    }
-    EXPECT_EQ(net.get_marking().size(), net.num_places());
+    EXPECT_EQ(net.initial_marking().size(), net.num_places());
 
-    // Sparse arcs must agree with the dense matrices, entry by entry.
-    for (size_t t = 0; t < net.num_transitions(); ++t) {
-      size_t pre_sparse = 0;
-      for (const auto& [place, weight] : net.pre_arcs()[t]) {
-        EXPECT_EQ(net.get_pre_matrix()[place][t], weight);
+    for (std::size_t t = 0; t < net.num_transitions(); ++t) {
+      std::size_t pre_sparse = 0;
+      for (const auto& arc : net.pre_arcs(TransitionId{t})) {
+        EXPECT_EQ(net.pre_weight(arc.place, TransitionId{t}), arc.weight);
         ++pre_sparse;
       }
-      size_t pre_dense = 0;
-      for (size_t p = 0; p < net.num_places(); ++p) {
-        pre_dense += net.get_pre_matrix()[p][t] > 0 ? 1 : 0;
+      std::size_t pre_weight_nonzero = 0;
+      for (std::size_t p = 0; p < net.num_places(); ++p) {
+        pre_weight_nonzero += net.pre_weight(PlaceId{p}, TransitionId{t}) > 0 ? 1 : 0;
       }
-      EXPECT_EQ(pre_sparse, pre_dense);
+      EXPECT_EQ(pre_sparse, pre_weight_nonzero);
 
-      size_t post_sparse = 0;
-      for (const auto& [place, weight] : net.post_arcs()[t]) {
-        EXPECT_EQ(net.get_post_matrix()[t][place], weight);
+      std::size_t post_sparse = 0;
+      for (const auto& arc : net.post_arcs(TransitionId{t})) {
+        EXPECT_EQ(net.post_weight(TransitionId{t}, arc.place), arc.weight);
         ++post_sparse;
       }
-      size_t post_dense = 0;
-      for (size_t p = 0; p < net.num_places(); ++p) {
-        post_dense += net.get_post_matrix()[t][p] > 0 ? 1 : 0;
+      std::size_t post_weight_nonzero = 0;
+      for (std::size_t p = 0; p < net.num_places(); ++p) {
+        post_weight_nonzero += net.post_weight(TransitionId{t}, PlaceId{p}) > 0 ? 1 : 0;
       }
-      EXPECT_EQ(post_sparse, post_dense);
+      EXPECT_EQ(post_sparse, post_weight_nonzero);
     }
   }
 }
@@ -89,79 +73,74 @@ TEST(InvariantsTest, NetStructureIsConsistent) {
 TEST(InvariantsTest, StateClassSetsLayoutAndZoneAreConsistent) {
   for (const char* path : kExamples) {
     SCOPED_TRACE(path);
-    const petri::PTPN net = lower_example(path);
-    StateClassReachabilityGraph graph(net);
+    const auto sys = ptpn_test::lower_tdg_file(path);
+    auto graph = ptpn_test::make_explorer(sys);
     graph.build(5000);
-    const auto& scg = graph.get_graph();
+    const auto& scg = graph.graph();
 
-    size_t vertex_count = scg.num_vertices();
-    for (state_class::SCVertex vi = 0; vi < vertex_count; ++vi) {
-      const StateClass& state = scg.vertex(vi);
+    const std::size_t vertex_count = scg.num_vertices();
+    for (engine::SCVertex vi = 0; vi < vertex_count; ++vi) {
+      const engine::StateClass state = scg.vertex(vi);
 
-      // E_struct(M) is exactly the set of transitions enabled by the marking.
-      size_t enabled_count = 0;
-      for (size_t t = 0; t < net.num_transitions(); ++t) {
-        if (petri::PTPN::is_enabled(state.marking, net, petri::TransitionId{t})) {
+      std::size_t enabled_count = 0;
+      for (std::size_t t = 0; t < sys.net.num_transitions(); ++t) {
+        if (sys.net.is_enabled(state.marking, TransitionId{t})) {
           ++enabled_count;
-          EXPECT_TRUE(state_class::contains(state.struct_enabled, t));
+          EXPECT_TRUE(engine::contains(state.struct_enabled, t));
         }
       }
       EXPECT_EQ(enabled_count, state.struct_enabled.size());
 
-      // Priority/suspension sets refine the structural set and are disjoint.
       EXPECT_TRUE(is_sorted_subset(state.priority_enabled, state.struct_enabled));
       EXPECT_TRUE(is_sorted_subset(state.suspended, state.struct_enabled));
       EXPECT_TRUE(are_disjoint(state.priority_enabled, state.suspended));
 
-      // Clock layout mirrors the net and the zone dimension.
-      EXPECT_EQ(state.exec_clock_of_transition.size(), net.num_transitions());
-      EXPECT_EQ(state.susp_clock_of_transition.size(), net.num_transitions());
+      EXPECT_EQ(state.exec_clock_of_transition.size(), sys.net.num_transitions());
+      EXPECT_EQ(state.susp_clock_of_transition.size(), sys.net.num_transitions());
       EXPECT_EQ(state.clock_vars.size(), state.zone.size());
       ASSERT_FALSE(state.clock_vars.empty());
-      EXPECT_EQ(state.clock_vars[0].kind, state_class::ClockKind::Zero);
+      EXPECT_EQ(state.clock_vars[0].kind, engine::ClockKind::Zero);
 
-      // Zones are non-empty, consistent, and already canonical.
       EXPECT_FALSE(state.zone.is_empty());
       EXPECT_TRUE(state.zone.is_consistent());
-      state_class::DBM copy = state.zone;
+      engine::DBM copy = state.zone;
       ASSERT_TRUE(copy.minimize_and_check());
       EXPECT_EQ(copy.raw_matrix(), state.zone.raw_matrix());
     }
 
-    size_t edge_count = 0;
-    for (state_class::SCVertex source = 0; source < scg.num_vertices(); ++source) {
-      const StateClass& state = scg.vertex(source);
+    std::size_t edge_count = 0;
+    for (engine::SCVertex source = 0; source < scg.num_vertices(); ++source) {
+      const engine::StateClass state = scg.vertex(source);
       for (const auto& rec : scg.out_edges(source)) {
         ++edge_count;
         const auto& edge = rec.weight;
-        EXPECT_TRUE(
-            state_class::contains(state.priority_enabled, static_cast<size_t>(edge.transition_id)));
+        EXPECT_TRUE(engine::contains(state.priority_enabled,
+                                     static_cast<std::size_t>(edge.transition_id)));
       }
     }
 
-    EXPECT_EQ(graph.get_statistics().total_states, vertex_count);
-    EXPECT_EQ(graph.get_statistics().total_transitions, edge_count);
+    EXPECT_EQ(graph.statistics().total_states, vertex_count);
+    EXPECT_EQ(graph.statistics().total_transitions, edge_count);
   }
 }
 
 TEST(InvariantsTest, ReachabilityBuildIsDeterministic) {
   for (const char* path : kExamples) {
     SCOPED_TRACE(path);
-    const petri::PTPN first_net = lower_example(path);
-    StateClassReachabilityGraph first(first_net);
+    const auto first_sys = ptpn_test::lower_tdg_file(path);
+    auto first = ptpn_test::make_explorer(first_sys);
     first.build(5000);
 
-    const petri::PTPN second_net = lower_example(path);
-    StateClassReachabilityGraph second(second_net);
+    const auto second_sys = ptpn_test::lower_tdg_file(path);
+    auto second = ptpn_test::make_explorer(second_sys);
     second.build(5000);
 
-    EXPECT_EQ(first.get_statistics().total_states, second.get_statistics().total_states);
-    EXPECT_EQ(first.get_statistics().total_transitions, second.get_statistics().total_transitions);
-    EXPECT_EQ(first.get_statistics().dedup_hits, second.get_statistics().dedup_hits);
+    EXPECT_EQ(first.statistics().total_states, second.statistics().total_states);
+    EXPECT_EQ(first.statistics().total_transitions, second.statistics().total_transitions);
+    EXPECT_EQ(first.statistics().dedup_hits, second.statistics().dedup_hits);
 
-    const scg_export::ScgFormatter first_formatter(first_net, first.get_graph());
-    const scg_export::ScgFormatter second_formatter(second_net, second.get_graph());
-    EXPECT_EQ(first_formatter.render_dot(), second_formatter.render_dot());
+    EXPECT_EQ(io::format_scg_dot(first.graph(), first_sys.net),
+              io::format_scg_dot(second.graph(), second_sys.net));
   }
 }
 

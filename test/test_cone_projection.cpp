@@ -4,42 +4,33 @@
 #include <string>
 #include <vector>
 
-#include "analysis/metrics/metrics.h"
-#include "analysis/reachability/ptpn_analysis.h"
-#include "analysis/reductions/cone_projection.h"
 #include "cli_test_helpers.h"
-#include "lower/tdg2pn/tdg2pn.h"
-#include "model/petri.h"
-#include "model/tdg.h"
-#include "parse/json.h"
+#include "lower/lower.h"
+#include "model/ptpn/net.h"
+#include "model/tdg/graph.h"
+#include "passes/cone_projection.h"
 #include "tdg_test_helpers.h"
+#include "verify/metrics.h"
 
 namespace {
 
+using namespace ptpn;
 using ptpn_test::load_tdg;
 
-petri::PTPN lower(const std::string& json) {
-  tdg::TDG tdg;
-  parse::load_tdg_from_string(json, tdg);
-  petri::PTPN ptpn;
-  converter::TDG2PN::transform(tdg, ptpn);
-  return ptpn;
+ptpn::lower::LoweredSystem lower_json(const std::string& json) {
+  return ptpn_test::lower_tdg_json(json);
 }
 
-petri::PTPN lower_file(const std::string& path) {
-  tdg::TDG tdg = load_tdg(path);
-  petri::PTPN ptpn;
-  converter::TDG2PN::transform(tdg, ptpn);
-  return ptpn;
+lower::LoweredSystem lower_file(const std::string& path) {
+  return ptpn_test::lower_tdg_file(path);
 }
 
-std::vector<std::string> cone_task_names(const petri::PTPN& net, const std::string& focus) {
-  const petri::PTPN cone = petri::project_cone(net, focus);
+std::vector<std::string> cone_task_names(const lower::LoweredSystem& sys, const std::string& focus) {
+  const lower::LoweredSystem cone = passes::project_task_cone(sys, focus);
   std::vector<std::string> names;
-  names.reserve(cone.task_info().size());
-  for (const auto& [name, info] : cone.task_info()) {
-    (void)info;
-    names.push_back(name);
+  names.reserve(cone.trace.tasks.size());
+  for (const auto& t : cone.trace.tasks) {
+    names.push_back(t.name);
   }
   std::sort(names.begin(), names.end());
   return names;
@@ -102,16 +93,16 @@ const char* kDependencyChain = R"({
   ]
 })";
 
-const state_class::TaskMetrics* find_task(const state_class::MetricsReport& report,
-                                          const std::string& name) {
+const verify::TaskMetrics* find_task(const verify::MetricsReport& report,
+                                     const std::string& name) {
   const auto it =
       std::find_if(report.tasks.begin(), report.tasks.end(),
-                   [&](const state_class::TaskMetrics& metrics) { return metrics.name == name; });
+                   [&](const verify::TaskMetrics& metrics) { return metrics.name == name; });
   return it == report.tasks.end() ? nullptr : &*it;
 }
 
-void expect_same_task_metrics(const state_class::TaskMetrics& expected,
-                              const state_class::TaskMetrics& actual) {
+void expect_same_task_metrics(const verify::TaskMetrics& expected,
+                              const verify::TaskMetrics& actual) {
   EXPECT_EQ(actual.name, expected.name);
   EXPECT_EQ(actual.wcrt.value, expected.wcrt.value);
   EXPECT_EQ(actual.wcrt.infinite, expected.wcrt.infinite);
@@ -123,30 +114,27 @@ void expect_same_task_metrics(const state_class::TaskMetrics& expected,
   EXPECT_EQ(actual.local_deadlock, expected.local_deadlock);
 }
 
-void expect_cone_metrics_match_full_net(const petri::PTPN& full_net, const std::string& label) {
-  state_class::StateClassReachabilityGraph full_graph(full_net);
-  const size_t full_states = full_graph.build(100000);
-  ASSERT_FALSE(full_graph.get_statistics().truncated) << label << " exceeded the test state cap";
-  state_class::MetricsAnalyzer full_analyzer(full_graph.get_graph(), full_net,
-                                             full_graph.get_initial_vertex(),
-                                             /*exact=*/true);
-  const state_class::MetricsReport full_report = full_analyzer.analyze();
+void expect_cone_metrics_match_full_net(const lower::LoweredSystem& full_sys,
+                                        const std::string& label) {
+  auto full_graph = ptpn_test::make_explorer(full_sys);
+  const std::size_t full_states = full_graph.build(100000);
+  ASSERT_FALSE(full_graph.statistics().truncated) << label << " exceeded the test state cap";
+  auto full_analyzer = ptpn_test::make_metrics_analyzer(full_graph, full_sys, /*exact=*/true);
+  const verify::MetricsReport full_report = full_analyzer.analyze();
   ASSERT_GT(full_report.tasks.size(), 0u);
-  EXPECT_EQ(full_states, full_graph.get_statistics().total_states);
+  EXPECT_EQ(full_states, full_graph.statistics().total_states);
 
   for (const auto& expected : full_report.tasks) {
     SCOPED_TRACE(label + " task " + expected.name);
-    const petri::PTPN cone_net = petri::project_cone(full_net, expected.name);
+    const lower::LoweredSystem cone_sys = passes::project_task_cone(full_sys, expected.name);
 
-    state_class::StateClassReachabilityGraph cone_graph(cone_net);
+    auto cone_graph = ptpn_test::make_explorer(cone_sys);
     cone_graph.build(100000);
-    ASSERT_FALSE(cone_graph.get_statistics().truncated)
+    ASSERT_FALSE(cone_graph.statistics().truncated)
         << "cone for " << expected.name << " exceeded the test state cap";
-    state_class::MetricsAnalyzer cone_analyzer(cone_graph.get_graph(), cone_net,
-                                               cone_graph.get_initial_vertex(),
-                                               /*exact=*/true);
-    const state_class::MetricsReport cone_report = cone_analyzer.analyze();
-    const state_class::TaskMetrics* actual = find_task(cone_report, expected.name);
+    auto cone_analyzer = ptpn_test::make_metrics_analyzer(cone_graph, cone_sys, /*exact=*/true);
+    const verify::MetricsReport cone_report = cone_analyzer.analyze();
+    const verify::TaskMetrics* actual = find_task(cone_report, expected.name);
     ASSERT_NE(actual, nullptr) << "cone analysis dropped the focus task";
     expect_same_task_metrics(expected, *actual);
   }
@@ -159,68 +147,59 @@ void expect_cone_metrics_match_full_graph(const std::string& path) {
 }  // namespace
 
 TEST(ConeProjection, IndependentCoresExcludeEachOther) {
-  const petri::PTPN net = lower(kIndependentCores);
-  ASSERT_EQ(net.task_info().count("A"), 1u);
-  ASSERT_EQ(net.task_info().count("B"), 1u);
+  const lower::LoweredSystem sys = lower_json(kIndependentCores);
+  ASSERT_NE(sys.trace.find_task("A"), nullptr);
+  ASSERT_NE(sys.trace.find_task("B"), nullptr);
 
-  const std::vector<std::string> cone_a = cone_task_names(net, "A");
-  const std::vector<std::string> cone_b = cone_task_names(net, "B");
+  const std::vector<std::string> cone_a = cone_task_names(sys, "A");
+  const std::vector<std::string> cone_b = cone_task_names(sys, "B");
 
-  // A and B run on different cores, share no lock and have no dependency, so
-  // neither cone may pull in the other core's task.
   EXPECT_TRUE(contains(cone_a, "A"));
   EXPECT_FALSE(contains(cone_a, "B"));
   EXPECT_TRUE(contains(cone_b, "B"));
   EXPECT_FALSE(contains(cone_b, "A"));
 
-  // The projected nets must actually be smaller, and the reduced analysis must
-  // still reproduce every per-task timing value.
-  const petri::PTPN projected_a = petri::project_cone(net, "A");
-  EXPECT_LT(projected_a.num_places(), net.num_places());
-  EXPECT_LT(projected_a.num_transitions(), net.num_transitions());
-  expect_cone_metrics_match_full_net(net, "independent-cores");
+  const lower::LoweredSystem projected_a = passes::project_task_cone(sys, "A");
+  EXPECT_LT(projected_a.net.num_places(), sys.net.num_places());
+  EXPECT_LT(projected_a.net.num_transitions(), sys.net.num_transitions());
+  expect_cone_metrics_match_full_net(sys, "independent-cores");
 }
 
 TEST(ConeProjection, SharedLockPullsBothHoldersIntoEachCone) {
-  const petri::PTPN net = lower(kSharedLock);
-  ASSERT_EQ(net.task_info().count("A"), 1u);
-  ASSERT_EQ(net.task_info().count("B"), 1u);
-  ASSERT_EQ(net.task_info().at("A").locks.size(), 1u);
-  ASSERT_EQ(net.task_info().at("B").locks.size(), 1u);
+  const lower::LoweredSystem sys = lower_json(kSharedLock);
+  ASSERT_NE(sys.trace.find_task("A"), nullptr);
+  ASSERT_NE(sys.trace.find_task("B"), nullptr);
+  ASSERT_EQ(sys.trace.find_task("A")->locks.size(), 1u);
+  ASSERT_EQ(sys.trace.find_task("B")->locks.size(), 1u);
 
-  const std::vector<std::string> cone_a = cone_task_names(net, "A");
-  const std::vector<std::string> cone_b = cone_task_names(net, "B");
+  const std::vector<std::string> cone_a = cone_task_names(sys, "A");
+  const std::vector<std::string> cone_b = cone_task_names(sys, "B");
 
-  // The lock holder on the other core must be present: it can block A.
   EXPECT_TRUE(contains(cone_a, "A"));
   EXPECT_TRUE(contains(cone_a, "B"));
   EXPECT_TRUE(contains(cone_b, "A"));
   EXPECT_TRUE(contains(cone_b, "B"));
 
-  const petri::PTPN projected = petri::project_cone(net, "A");
-  EXPECT_EQ(projected.lock_places().count("mutex0"), 1u);
+  const lower::LoweredSystem projected = passes::project_task_cone(sys, "A");
+  EXPECT_EQ(projected.trace.lock_places.count("mutex0"), 1u);
 }
 
 TEST(ConeProjection, DependencyChainIncludesAllPredecessors) {
-  const petri::PTPN net = lower(kDependencyChain);
+  const lower::LoweredSystem sys = lower_json(kDependencyChain);
   for (const char* task : {"A", "B", "C"}) {
-    ASSERT_EQ(net.task_info().count(task), 1u) << task;
+    ASSERT_NE(sys.trace.find_task(task), nullptr) << task;
   }
-  ASSERT_EQ(net.task_info().at("A").core, 0);
-  ASSERT_EQ(net.task_info().at("B").core, 1);
-  ASSERT_EQ(net.task_info().at("C").core, 2);
+  ASSERT_EQ(sys.trace.find_task("A")->core, 0);
+  ASSERT_EQ(sys.trace.find_task("B")->core, 1);
+  ASSERT_EQ(sys.trace.find_task("C")->core, 2);
 
-  const std::vector<std::string> cone_c = cone_task_names(net, "C");
+  const std::vector<std::string> cone_c = cone_task_names(sys, "C");
 
-  // C depends on B, which depends on A; every predecessor of the chain belongs
-  // to C's cone even though all three tasks run on different cores.
   EXPECT_TRUE(contains(cone_c, "C"));
   EXPECT_TRUE(contains(cone_c, "B"));
   EXPECT_TRUE(contains(cone_c, "A"));
 
-  // C's cone contains exactly the dependency chain; its metrics must still
-  // agree with the full graph.
-  expect_cone_metrics_match_full_net(net, "dependency-chain");
+  expect_cone_metrics_match_full_net(sys, "dependency-chain");
 }
 
 TEST(ConeProjection, PerTaskMetricsMatchFullGraph) {
@@ -232,8 +211,8 @@ TEST(ConeProjection, PerTaskMetricsMatchFullGraph) {
 }
 
 TEST(ConeProjection, UnknownTaskThrows) {
-  const petri::PTPN net = lower(kIndependentCores);
-  EXPECT_THROW(petri::project_cone(net, "missing"), std::invalid_argument);
+  const lower::LoweredSystem sys = lower_json(kIndependentCores);
+  EXPECT_THROW(static_cast<void>(passes::project_task_cone(sys, "missing")), std::invalid_argument);
 }
 
 TEST(PriorityWcrt, DropsLowerPriorityPeriodicInterleavingsAndPreservesResponse) {

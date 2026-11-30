@@ -2,40 +2,36 @@
 #include <nlohmann/json.hpp>
 #include <vector>
 
-#include "analysis/reachability/flat_sc_graph.h"
-#include "analysis/reachability/ptpn_analysis.h"
-#include "analysis/reachability/state_arena.h"
 #include "cli_test_helpers.h"
-#include "lower/tdg2pn/tdg2pn.h"
+#include "engine/arena.h"
+#include "engine/explorer.h"
+#include "engine/zone_graph.h"
 #include "tdg_test_helpers.h"
 
 namespace {
 
+using namespace ptpn;
+
 TEST(StateArenaTest, CompactVertexSizeAndLayoutSharing) {
-  static_assert(sizeof(state_class::CompactVertex) <= 24,
+  static_assert(sizeof(engine::CompactVertex) <= 24,
                 "CompactVertex must remain compact (24 bytes or less)");
 
-  const tdg::TDG tdg = ptpn_test::load_tdg("test/fixtures/l-bench/pipeline-40t-8c-5l.json");
-  petri::PTPN net;
-  converter::TDG2PN::transform(tdg, net);
-
-  state_class::StateClassReachabilityGraph graph(net);
+  const auto sys = ptpn_test::lower_tdg_file("test/fixtures/l-bench/pipeline-40t-8c-5l.json");
+  auto graph = ptpn_test::make_explorer(sys);
   graph.build(10000);
-  const auto& scg = graph.get_graph();
+  const auto& scg = graph.graph();
 
   ASSERT_GT(scg.num_vertices(), 100u);
-  // 998 state classes share significantly fewer distinct discrete layouts.
   EXPECT_LT(scg.layouts().size(), scg.num_vertices());
   EXPECT_GT(scg.zone_arena().total_ints_allocated(), 0u);
 }
 
 TEST(StateArenaTest, ZoneArenaHandlesMultipleSlabsWithoutInvalidation) {
-  state_class::ZoneArena arena;
+  engine::ZoneArena arena;
   std::vector<const int*> ptrs;
-  constexpr size_t kBlockInts = 10000;
+  constexpr std::size_t kBlockInts = 10000;
   std::vector<int> sample(kBlockInts, 0);
 
-  // Allocate > 320,000 ints to span at least two 1 MB (262,144-int) slabs.
   for (int b = 0; b < 35; ++b) {
     std::fill(sample.begin(), sample.end(), b + 42);
     const int* p = arena.allocate_copy(sample.data(), sample.size());
@@ -44,8 +40,8 @@ TEST(StateArenaTest, ZoneArenaHandlesMultipleSlabsWithoutInvalidation) {
   }
   EXPECT_GE(arena.slab_count(), 2u);
   for (int b = 0; b < 35; ++b) {
-    EXPECT_EQ(ptrs[static_cast<size_t>(b)][0], b + 42);
-    EXPECT_EQ(ptrs[static_cast<size_t>(b)][kBlockInts - 1], b + 42);
+    EXPECT_EQ(ptrs[static_cast<std::size_t>(b)][0], b + 42);
+    EXPECT_EQ(ptrs[static_cast<std::size_t>(b)][kBlockInts - 1], b + 42);
   }
 }
 
@@ -60,8 +56,8 @@ TEST(StateArenaTest, StopOnMissHaltsEarlyWithDeadlineMissCounterexample) {
 
   const auto full_env = nlohmann::json::parse(full.stdout_text);
   const auto early_env = nlohmann::json::parse(early.stdout_text);
-  const size_t full_states = full_env.at("result").at("analysis").at("states").get<size_t>();
-  const size_t early_states = early_env.at("result").at("analysis").at("states").get<size_t>();
+  const std::size_t full_states = full_env.at("result").at("analysis").at("states").get<std::size_t>();
+  const std::size_t early_states = early_env.at("result").at("analysis").at("states").get<std::size_t>();
 
   EXPECT_EQ(early_env.at("result").at("analysis").at("schedulable").get<bool>(), false);
   EXPECT_EQ(early_env.at("result").at("analysis").at("schedulability"), "unschedulable");

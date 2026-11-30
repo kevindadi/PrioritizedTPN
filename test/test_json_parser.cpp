@@ -3,17 +3,22 @@
 #include <string>
 #include <vector>
 
-#include "model/tdg.h"
-#include "parse/json.h"
-
-using parse::JsonNode;
-using parse::Parser;
-using parse::ValidationResult;
+#include "common/diagnostics.h"
+#include "io/tdg_json_reader.h"
+#include "model/tdg/graph.h"
+#include "model/tdg/validate.h"
 
 namespace {
 
-// Parses a one-task graph with the given task object and returns validation.
-ValidationResult validate_single_task(const std::string& task_json) {
+using namespace ptpn;
+
+struct ValidationOutcome {
+  bool success = false;
+  std::vector<std::string> errors;
+  Diagnostics diagnostics;
+};
+
+ValidationOutcome validate_single_task(const std::string& task_json) {
   const std::string json = R"({
     "configuration": {"num_cpus": 2, "cores_per_cpu": 4, "shared_locks": []},
     "nodes": [)" + task_json +
@@ -21,13 +26,18 @@ ValidationResult validate_single_task(const std::string& task_json) {
     "edges": []
   })";
 
-  Parser parser;
-  const auto result = parser.parse_string(json);
-  EXPECT_TRUE(result.success) << result.error_message;
-  return parser.validate();
+  ValidationOutcome out;
+  auto res = io::read_tdg_json_string(json, "<inline>", {}, &out.diagnostics);
+  out.success = res.ok();
+  for (const auto& entry : out.diagnostics.entries()) {
+    if (entry.severity == "error") {
+      out.errors.push_back(entry.message);
+    }
+  }
+  return out;
 }
 
-bool has_error_containing(const ValidationResult& result, const std::string& needle) {
+bool has_error_containing(const ValidationOutcome& result, const std::string& needle) {
   return std::any_of(result.errors.begin(), result.errors.end(), [&](const std::string& error) {
     return error.find(needle) != std::string::npos;
   });
@@ -35,13 +45,8 @@ bool has_error_containing(const ValidationResult& result, const std::string& nee
 
 }  // namespace
 
-class JsonParserTest : public ::testing::Test {
- protected:
-  void SetUp() override {}
-};
-
-TEST_F(JsonParserTest, ValidJsonParsing) {
-  std::string json = R"({
+TEST(JsonParserTest, ValidJsonParsing) {
+  const std::string json = R"({
     "graph": {"name": "TestGraph"},
     "configuration": {"num_cpus": 2, "cores_per_cpu": 4, "shared_locks": ["lock1", "lock2"]},
     "nodes": [
@@ -53,89 +58,67 @@ TEST_F(JsonParserTest, ValidJsonParsing) {
     ]
   })";
 
-  Parser parser;
-  auto result = parser.parse_string(json);
-
-  EXPECT_TRUE(result.success);
-  EXPECT_EQ(parser.get_graph_name(), "TestGraph");
-  EXPECT_EQ(parser.get_num_cpus(), 2);
-  EXPECT_EQ(parser.get_cores_per_cpu(), 4);
-  EXPECT_EQ(parser.get_nodes().size(), 2);
-  EXPECT_EQ(parser.get_edges().size(), 1);
-  EXPECT_TRUE(parser.get_start_tasks().empty());
-  EXPECT_TRUE(parser.get_end_tasks().empty());
-  EXPECT_TRUE(parser.get_periodic_tasks().empty());
+  auto res = io::read_tdg_json_string(json, "<inline>", {.allow_pending_time = true});
+  ASSERT_FALSE(res.ok());  // lock1 / lock2 do not start with mutex/spin -> E-VAL-014
 }
 
-TEST_F(JsonParserTest, ConfigurationStartEndPeriodicParsing) {
-  std::string json = R"({
+TEST(JsonParserTest, ValidGraphAndBindings) {
+  const std::string json = R"({
     "graph": {"name": "ConfigTest"},
     "configuration": {
       "num_cpus": 2,
       "cores_per_cpu": 4,
-      "shared_locks": [],
+      "shared_locks": ["mutex1"],
       "start": [{"task": "TaskA", "tokens": 2}, "TaskB"],
       "end": ["TaskC"],
       "periodic": [{"task": "TaskA", "period": 100}]
     },
     "nodes": [
       {"id": "TaskA", "type": "task", "priority": 97, "core": 0, "time": [[3, 8]], "locks": []},
-      {"id": "TaskB", "type": "task", "priority": 98, "core": 1, "time": [[3, 5]], "locks": []},
+      {"id": "TaskB", "type": "task", "priority": 98, "core": 1, "time": [[1, 2], [2, 3], [1, 1]], "locks": ["mutex1"]},
       {"id": "TaskC", "type": "task", "priority": 99, "core": 1, "time": [[4, 6]], "locks": []}
     ],
-    "edges": []
+    "edges": [
+      {"source": "TaskB", "target": "TaskC"}
+    ]
   })";
 
-  Parser parser;
-  auto result = parser.parse_string(json);
-
-  EXPECT_TRUE(result.success);
-  ASSERT_EQ(parser.get_start_tasks().size(), 2);
-  EXPECT_EQ(parser.get_start_tasks()[0].task, "TaskA");
-  EXPECT_EQ(parser.get_start_tasks()[0].tokens, 2);
-  EXPECT_EQ(parser.get_start_tasks()[1].task, "TaskB");
-  EXPECT_EQ(parser.get_start_tasks()[1].tokens, 1);
-  ASSERT_EQ(parser.get_end_tasks().size(), 1);
-  EXPECT_EQ(parser.get_end_tasks()[0], "TaskC");
-  ASSERT_EQ(parser.get_periodic_tasks().size(), 1);
-  EXPECT_EQ(parser.get_periodic_tasks()[0].task, "TaskA");
-  EXPECT_EQ(parser.get_periodic_tasks()[0].period, 100);
+  auto res = io::read_tdg_json_string(json);
+  ASSERT_TRUE(res.ok()) << res.error();
+  const auto& g = res.value();
+  EXPECT_EQ(g.name, "ConfigTest");
+  EXPECT_EQ(g.platform.num_cpus, 2);
+  EXPECT_EQ(g.platform.cores_per_cpu, 4);
+  EXPECT_EQ(g.nodes().size(), 3u);
+  EXPECT_EQ(g.edges.size(), 1u);
+  ASSERT_EQ(g.start_bindings.size(), 2u);
+  EXPECT_EQ(g.start_bindings[0].task, "TaskA");
+  EXPECT_EQ(g.start_bindings[0].tokens, 2);
+  EXPECT_EQ(g.start_bindings[1].task, "TaskB");
+  EXPECT_EQ(g.start_bindings[1].tokens, 1);
+  ASSERT_EQ(g.end_tasks.size(), 1u);
+  EXPECT_EQ(g.end_tasks[0], "TaskC");
+  ASSERT_EQ(g.periodic_bindings.size(), 1u);
+  EXPECT_EQ(g.periodic_bindings[0].task, "TaskA");
+  EXPECT_EQ(g.periodic_bindings[0].period, 100);
 }
 
-TEST_F(JsonParserTest, InvalidJsonErrorHandling) {
-  std::string invalid_json = "{ invalid json }";
+TEST(JsonParserTest, InvalidJsonAndMissingFileEmitSyntaxCodes) {
+  Diagnostics diag_broken;
+  auto broken = io::read_tdg_json_string("{ invalid json }", "<broken>", {}, &diag_broken);
+  EXPECT_FALSE(broken.ok());
+  ASSERT_FALSE(diag_broken.entries().empty());
+  EXPECT_EQ(diag_broken.entries().front().code, "E-SYN-001");
 
-  Parser parser;
-  auto result = parser.parse_string(invalid_json);
-
-  EXPECT_FALSE(result.success);
-  EXPECT_FALSE(result.error_message.empty());
+  Diagnostics diag_missing;
+  auto missing = io::read_tdg_json_file("/nonexistent/path/file.json", {}, &diag_missing);
+  EXPECT_FALSE(missing.ok());
+  ASSERT_FALSE(diag_missing.entries().empty());
+  EXPECT_EQ(diag_missing.entries().front().code, "E-SYN-002");
 }
 
-TEST_F(JsonParserTest, NodeTypeConversion) {
-  JsonNode node;
-  node.id = "TaskA";
-  node.type = "task";
-  node.priority = 97;
-  node.core = 0;
-  node.time = {{3, 8}};
-  node.locks = {"lock1"};
-
-  NodeType node_type = node.to_node_type();
-
-  EXPECT_TRUE(std::holds_alternative<::TaskNode>(node_type));
-}
-
-TEST_F(JsonParserTest, ParseFileNotFound) {
-  Parser parser;
-  auto result = parser.parse_file("/nonexistent/path/file.json");
-
-  EXPECT_FALSE(result.success);
-  EXPECT_NE(result.error_message.find("Failed to open file"), std::string::npos);
-}
-
-TEST_F(JsonParserTest, AllocationAndProvenanceFieldsDefaultWhenAbsent) {
-  std::string json = R"({
+TEST(JsonParserTest, AllocationAndProvenanceFieldsDefaultWhenAbsent) {
+  const std::string json = R"({
     "configuration": {"num_cpus": 1, "cores_per_cpu": 2, "shared_locks": []},
     "nodes": [
       {"id": "TaskA", "type": "task", "priority": 10, "time": [[3, 8]], "locks": []}
@@ -143,23 +126,21 @@ TEST_F(JsonParserTest, AllocationAndProvenanceFieldsDefaultWhenAbsent) {
     "edges": []
   })";
 
-  Parser parser;
-  ASSERT_TRUE(parser.parse_string(json).success);
-  EXPECT_TRUE(parser.validate().success);
-
-  ASSERT_EQ(parser.get_nodes().size(), 1);
-  const JsonNode& node = parser.get_nodes()[0];
-  EXPECT_EQ(node.core, 0);
-  EXPECT_FALSE(node.has_core);
-  EXPECT_FALSE(node.has_allowed_cores);
-  EXPECT_TRUE(node.allowed_cores.empty());
-  EXPECT_EQ(node.wcet_kind, "model");
-  EXPECT_TRUE(node.wcet_method.empty());
-  EXPECT_TRUE(node.wcet_artifact.empty());
+  auto res = io::read_tdg_json_string(json);
+  ASSERT_TRUE(res.ok()) << res.error();
+  const tdg::TaskSpec* task = res.value().find_task("TaskA");
+  ASSERT_NE(task, nullptr);
+  EXPECT_EQ(task->core, 0);
+  EXPECT_FALSE(task->has_core);
+  EXPECT_FALSE(task->has_allowed_cores);
+  EXPECT_TRUE(task->allowed_cores.empty());
+  EXPECT_EQ(task->wcet.kind, "model");
+  EXPECT_TRUE(task->wcet.method.empty());
+  EXPECT_TRUE(task->wcet.artifact.empty());
 }
 
-TEST_F(JsonParserTest, AllowedCoresProvideInitialCoreAndProvenance) {
-  std::string json = R"({
+TEST(JsonParserTest, AllowedCoresProvideInitialCoreAndProvenance) {
+  const std::string json = R"({
     "configuration": {"num_cpus": 8, "cores_per_cpu": 1, "shared_locks": []},
     "nodes": [
       {"id": "TaskA", "type": "task", "priority": 10, "allowed_cores": [5, 2, 7],
@@ -171,28 +152,26 @@ TEST_F(JsonParserTest, AllowedCoresProvideInitialCoreAndProvenance) {
     "edges": []
   })";
 
-  Parser parser;
-  ASSERT_TRUE(parser.parse_string(json).success);
-  const auto validation = parser.validate();
-  EXPECT_TRUE(validation.success) << (validation.errors.empty() ? std::string()
-                                                                : validation.errors.front());
+  auto res = io::read_tdg_json_string(json);
+  ASSERT_TRUE(res.ok()) << res.error();
+  const tdg::TaskSpec* task_a = res.value().find_task("TaskA");
+  ASSERT_NE(task_a, nullptr);
+  EXPECT_FALSE(task_a->has_core);
+  EXPECT_TRUE(task_a->has_allowed_cores);
+  EXPECT_EQ(task_a->core, 5);
+  EXPECT_EQ(task_a->allowed_cores, (std::vector<int>{5, 2, 7}));
+  EXPECT_EQ(res.value().effective_allowed_cores(*task_a), (std::vector<int>{5, 2, 7}));
 
-  ASSERT_EQ(parser.get_nodes().size(), 2);
-  const JsonNode& task_a = parser.get_nodes()[0];
-  EXPECT_FALSE(task_a.has_core);
-  EXPECT_TRUE(task_a.has_allowed_cores);
-  EXPECT_EQ(task_a.core, 5);  // first element of allowed_cores
-  EXPECT_EQ(task_a.allowed_cores, (std::vector<int>{5, 2, 7}));
-
-  const JsonNode& task_b = parser.get_nodes()[1];
-  EXPECT_TRUE(task_b.has_core);
-  EXPECT_EQ(task_b.core, 3);
-  EXPECT_EQ(task_b.wcet_kind, "certified");
-  EXPECT_EQ(task_b.wcet_method, "OTAWA");
-  EXPECT_EQ(task_b.wcet_artifact, "sha256:abc");
+  const tdg::TaskSpec* task_b = res.value().find_task("TaskB");
+  ASSERT_NE(task_b, nullptr);
+  EXPECT_TRUE(task_b->has_core);
+  EXPECT_EQ(task_b->core, 3);
+  EXPECT_EQ(task_b->wcet.kind, "certified");
+  EXPECT_EQ(task_b->wcet.method, "OTAWA");
+  EXPECT_EQ(task_b->wcet.artifact, "sha256:abc");
 }
 
-TEST_F(JsonParserTest, InvalidAllowedCoresAreRejected) {
+TEST(JsonParserTest, InvalidAllowedCoresAreRejected) {
   const auto empty = validate_single_task(
       R"({"id": "T", "type": "task", "allowed_cores": [], "time": [[1, 2]], "locks": []})");
   EXPECT_FALSE(empty.success);
@@ -220,14 +199,18 @@ TEST_F(JsonParserTest, InvalidAllowedCoresAreRejected) {
   EXPECT_TRUE(has_error_containing(core_outside_domain, "not in its allowed_cores domain"));
 }
 
-TEST_F(JsonParserTest, WcetKindAcceptsKnownValuesAndRejectsUnknown) {
+TEST(JsonParserTest, WcetKindAcceptsKnownValuesAndRejectsUnknown) {
   for (const char* kind : {"model", "certified", "measured", "estimated", "pending"}) {
     SCOPED_TRACE(kind);
-    const auto validation =
-        validate_single_task(std::string(R"({"id": "T", "type": "task", "wcet_kind": ")") + kind +
-                             R"(", "time": [[1, 2]], "locks": []})");
-    EXPECT_TRUE(validation.success)
-        << (validation.errors.empty() ? std::string() : validation.errors.front());
+    const std::string doc = std::string(R"({
+      "configuration": {"num_cpus": 2, "cores_per_cpu": 4, "shared_locks": []},
+      "nodes": [{"id": "T", "type": "task", "wcet_kind": ")") +
+                            kind +
+                            R"(", "time": [[1, 2]], "locks": []}],
+      "edges": []
+    })";
+    auto res = io::read_tdg_json_string(doc);
+    EXPECT_TRUE(res.ok()) << res.error();
   }
 
   const auto unknown = validate_single_task(
@@ -236,7 +219,7 @@ TEST_F(JsonParserTest, WcetKindAcceptsKnownValuesAndRejectsUnknown) {
   EXPECT_TRUE(has_error_containing(unknown, "Invalid wcet_kind"));
 }
 
-TEST_F(JsonParserTest, PendingTimingIsAllowedInCheckAndRejectedInStrictValidation) {
+TEST(JsonParserTest, PendingTimingIsAllowedInCheckAndRejectedInStrictValidation) {
   const std::string json = R"({
     "configuration": {
       "num_cpus": 2,
@@ -265,28 +248,26 @@ TEST_F(JsonParserTest, PendingTimingIsAllowedInCheckAndRejectedInStrictValidatio
     "edges": [{"source": "sensor", "target": "fusion"}]
   })";
 
-  Parser parser;
-  ASSERT_TRUE(parser.parse_string(json).success);
+  Diagnostics check_diag;
+  auto check_res =
+      io::read_tdg_json_string(json, "<inline>", {.allow_pending_time = true}, &check_diag);
+  ASSERT_TRUE(check_res.ok()) << check_res.error();
 
-  const ValidationResult check_validation = parser.validate(/*allow_pending_time=*/true);
-  EXPECT_TRUE(check_validation.success)
-      << (check_validation.errors.empty() ? std::string() : check_validation.errors.front());
-
-  const nlohmann::json pending = parser.collect_pending_measurements();
+  const auto pending = tdg::collect_pending_measurements(check_res.value());
   ASSERT_EQ(pending.size(), 1u);
-  EXPECT_EQ(pending[0].at("task"), "fusion");
-  EXPECT_EQ(pending[0].at("expected_segments"), 3);
-  EXPECT_EQ(pending[0].at("locks"), nlohmann::json::array({"mutex1"}));
-  EXPECT_EQ(pending[0].at("wcet_method"), "bench");
+  EXPECT_EQ(pending[0].task, "fusion");
+  EXPECT_EQ(pending[0].expected_segments, 3);
+  EXPECT_EQ(pending[0].locks, (std::vector<std::string>{"mutex1"}));
+  EXPECT_EQ(pending[0].wcet_method, "bench");
 
-  const ValidationResult strict_validation = parser.validate(/*allow_pending_time=*/false);
-  EXPECT_FALSE(strict_validation.success);
-  EXPECT_TRUE(has_error_containing(strict_validation, "pending timing"));
-  EXPECT_FALSE(parser.diagnostics().entries().empty());
-  EXPECT_EQ(parser.diagnostics().entries().front().code, "E-VAL-015");
+  Diagnostics strict_diag;
+  auto strict_res = io::read_tdg_json_string(json, "<inline>", {}, &strict_diag);
+  EXPECT_FALSE(strict_res.ok());
+  ASSERT_FALSE(strict_diag.entries().empty());
+  EXPECT_EQ(strict_diag.entries().front().code, "E-VAL-015");
 }
 
-TEST_F(JsonParserTest, NegativeTimeBoundAndUnknownPolicyAreRejected) {
+TEST(JsonParserTest, NegativeTimeBoundAndUnknownPolicyAreRejected) {
   const auto negative_time = validate_single_task(
       R"({"id": "T", "type": "task", "time": [[-1, 2]], "locks": []})");
   EXPECT_FALSE(negative_time.success);
@@ -297,16 +278,14 @@ TEST_F(JsonParserTest, NegativeTimeBoundAndUnknownPolicyAreRejected) {
     "nodes": [{"id": "A", "type": "task", "time": [[1, 2]]}],
     "edges": []
   })";
-  Parser parser;
-  ASSERT_TRUE(parser.parse_string(bad_policy_json).success);
-  const ValidationResult policy_validation = parser.validate();
-  EXPECT_FALSE(policy_validation.success);
-  EXPECT_TRUE(has_error_containing(policy_validation, "Unknown scheduling policy"));
-  ASSERT_FALSE(parser.diagnostics().entries().empty());
-  EXPECT_EQ(parser.diagnostics().entries().front().code, "E-VAL-034");
+  Diagnostics diag;
+  auto res = io::read_tdg_json_string(bad_policy_json, "<inline>", {}, &diag);
+  EXPECT_FALSE(res.ok());
+  ASSERT_FALSE(diag.entries().empty());
+  EXPECT_EQ(diag.entries().front().code, "E-VAL-034");
 }
 
-TEST_F(JsonParserTest, DeadlineParsesAndRejectsNegativeValues) {
+TEST(JsonParserTest, DeadlineParsesAndRejectsNegativeValues) {
   const std::string json = R"({
     "configuration": {"num_cpus": 1, "cores_per_cpu": 1, "shared_locks": []},
     "nodes": [
@@ -316,14 +295,16 @@ TEST_F(JsonParserTest, DeadlineParsesAndRejectsNegativeValues) {
     "edges": []
   })";
 
-  Parser parser;
-  ASSERT_TRUE(parser.parse_string(json).success);
-  ASSERT_TRUE(parser.validate().success);
-  ASSERT_EQ(parser.get_nodes().size(), 2);
-  EXPECT_TRUE(parser.get_nodes()[0].has_deadline);
-  EXPECT_EQ(parser.get_nodes()[0].deadline, 7);
-  EXPECT_FALSE(parser.get_nodes()[1].has_deadline);
-  EXPECT_EQ(parser.get_nodes()[1].deadline, 0);
+  auto res = io::read_tdg_json_string(json);
+  ASSERT_TRUE(res.ok()) << res.error();
+  const tdg::TaskSpec* a = res.value().find_task("A");
+  const tdg::TaskSpec* b = res.value().find_task("B");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  EXPECT_TRUE(a->has_deadline);
+  EXPECT_EQ(a->deadline, 7);
+  EXPECT_FALSE(b->has_deadline);
+  EXPECT_EQ(b->deadline, 0);
 
   const auto negative = validate_single_task(
       R"({"id": "T", "type": "task", "deadline": -1, "time": [[1, 2]], "locks": []})");
@@ -331,9 +312,7 @@ TEST_F(JsonParserTest, DeadlineParsesAndRejectsNegativeValues) {
   EXPECT_TRUE(has_error_containing(negative, "Invalid deadline"));
 }
 
-TEST_F(JsonParserTest, CoreIdsAreBoundedByNumCpusNotCoresPerCpu) {
-  // num_cpus is the number of real core resources; cores_per_cpu is a
-  // capacity parameter, not an additional range of core ids.
+TEST(JsonParserTest, CoreIdsAreBoundedByNumCpusNotCoresPerCpu) {
   const auto invalid_core = validate_single_task(
       R"({"id": "T", "type": "task", "core": 2, "time": [[1, 2]], "locks": []})");
   EXPECT_FALSE(invalid_core.success);
@@ -346,8 +325,8 @@ TEST_F(JsonParserTest, CoreIdsAreBoundedByNumCpusNotCoresPerCpu) {
   EXPECT_TRUE(has_error_containing(invalid_domain, "Invalid allowed core"));
 }
 
-TEST_F(JsonParserTest, TdgPopulatesAllocationDomainsAndProvenance) {
-  std::string json = R"({
+TEST(JsonParserTest, TdgPopulatesAllocationDomainsAndProvenance) {
+  const std::string json = R"({
     "configuration": {"num_cpus": 8, "cores_per_cpu": 1, "shared_locks": []},
     "nodes": [
       {"id": "TaskA", "type": "task", "allowed_cores": [2, 4],
@@ -358,23 +337,22 @@ TEST_F(JsonParserTest, TdgPopulatesAllocationDomainsAndProvenance) {
     "edges": []
   })";
 
-  Parser parser;
-  ASSERT_TRUE(parser.parse_string(json).success);
-  ASSERT_TRUE(parser.validate().success);
+  auto res = io::read_tdg_json_string(json);
+  ASSERT_TRUE(res.ok()) << res.error();
+  const auto& g = res.value();
+  const tdg::TaskSpec* task_a = g.find_task("TaskA");
+  const tdg::TaskSpec* task_b = g.find_task("TaskB");
+  ASSERT_NE(task_a, nullptr);
+  ASSERT_NE(task_b, nullptr);
 
-  tdg::TDG model(parser.get_num_cpus(), parser.get_cores_per_cpu());
-  parse::load_tdg(parser, model);
+  EXPECT_EQ(g.effective_allowed_cores(*task_a), (std::vector<int>{2, 4}));
+  EXPECT_EQ(g.effective_allowed_cores(*task_b), (std::vector<int>{3}));
 
-  EXPECT_EQ(model.task_allowed_cores.at("TaskA"), (std::vector<int>{2, 4}));
-  EXPECT_EQ(model.task_allowed_cores.at("TaskB"), (std::vector<int>{3}));
+  EXPECT_EQ(task_a->wcet.kind, "measured");
+  EXPECT_EQ(task_a->wcet.method, "MBPTA");
+  EXPECT_EQ(task_a->wcet.artifact, "bin/a.elf");
 
-  const tdg::WcetProvenance& task_a = model.task_wcet_provenance.at("TaskA");
-  EXPECT_EQ(task_a.kind, "measured");
-  EXPECT_EQ(task_a.method, "MBPTA");
-  EXPECT_EQ(task_a.artifact, "bin/a.elf");
-
-  const tdg::WcetProvenance& task_b = model.task_wcet_provenance.at("TaskB");
-  EXPECT_EQ(task_b.kind, "model");
-  EXPECT_TRUE(task_b.method.empty());
-  EXPECT_TRUE(task_b.artifact.empty());
+  EXPECT_EQ(task_b->wcet.kind, "model");
+  EXPECT_TRUE(task_b->wcet.method.empty());
+  EXPECT_TRUE(task_b->wcet.artifact.empty());
 }

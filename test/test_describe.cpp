@@ -3,27 +3,27 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "app/describe.h"
 #include "cli_test_helpers.h"
 #include "common/diagnostics.h"
-#include "model/tdg.h"
-#include "parse/json.h"
+#include "io/json_writers.h"
+#include "io/tdg_json_reader.h"
+#include "model/tdg/graph.h"
 
 namespace {
 
 using namespace ptpn_test;
 
-std::string describe_json(const std::string& json_text, const app::DescribeOptions& options = {}) {
-  parse::Parser parser;
-  const auto parsed = parser.parse_string(json_text);
-  EXPECT_TRUE(parsed.success) << parsed.error_message;
-  const auto validation = parser.validate(/*allow_pending_time=*/true);
-  EXPECT_TRUE(validation.success)
-      << (validation.errors.empty() ? std::string() : validation.errors.front());
-
-  tdg::TDG tdg(parser.get_num_cpus(), parser.get_cores_per_cpu());
-  parse::load_tdg(parser, tdg, /*log_nodes=*/false);
-  return app::build_model_description(tdg, parser.diagnostics(), options);
+std::string describe_json(const std::string& json_text, std::string_view tie_mode = "fifo",
+                          std::string_view policy_override = {}) {
+  ptpn::Diagnostics diagnostics;
+  ptpn::io::TdgReadOptions opts;
+  opts.allow_pending_time = true;
+  if (!policy_override.empty()) {
+    opts.policy_override = ptpn::tdg::parse_schedule_policy(policy_override);
+  }
+  auto res = ptpn::io::read_tdg_json_string(json_text, "<inline>", opts, &diagnostics);
+  EXPECT_TRUE(res.ok()) << res.error();
+  return ptpn::io::format_tdg_description(res.value(), diagnostics, tie_mode, policy_override);
 }
 
 }  // namespace

@@ -5,68 +5,82 @@
 #include <string>
 #include <vector>
 
-#include "analysis/dbm/dbm.h"
-#include "analysis/metrics/metrics.h"
-#include "analysis/reachability/ptpn_analysis.h"
-#include "analysis/reachability/scheduling_policy.h"
-#include "analysis/reachability/state_class.h"
-#include "lower/tdg2pn/tdg2pn.h"
-#include "model/petri.h"
-#include "model/tdg.h"
-#include "parse/json.h"
+#include "common/ids.h"
+#include "engine/dbm/dbm.h"
+#include "engine/explorer.h"
+#include "engine/semantics.h"
+#include "engine/state_class.h"
+#include "lower/lower.h"
+#include "lower/trace.h"
+#include "model/ptpn/interval.h"
+#include "model/ptpn/net.h"
+#include "model/tdg/graph.h"
+#include "model/tdg/policy.h"
+#include "passes/ext_schedulers/edf_fifo_llf.h"
+#include "passes/ext_schedulers/factory.h"
+#include "passes/probes.h"
+#include "tdg_test_helpers.h"
+#include "verify/metrics.h"
 
 namespace {
 
-using state_class::BranchConstraint;
-using state_class::ClockKind;
-using state_class::EdfFiringRule;
-using state_class::MetricsReport;
-using state_class::PolicyBranch;
-using state_class::PolicyContext;
-using state_class::StateClass;
-using state_class::StateClassReachabilityGraph;
-using state_class::TaskChain;
-using state_class::TaskMetrics;
+using ptpn::engine::BranchConstraint;
+using ptpn::engine::ClockKind;
+using ptpn::engine::ExplorationConfig;
+using ptpn::engine::PolicyBranch;
+using ptpn::engine::PolicyContext;
+using ptpn::engine::StateClass;
+using ptpn::lower::LoweredSystem;
+using ptpn::lower::TaskTrace;
+using ptpn::passes::ext::EdfRule;
+using ptpn::petri::Net;
+using ptpn::petri::NetBuilder;
+using ptpn::petri::PlaceId;
+using ptpn::petri::TimeInterval;
+using ptpn::petri::TransitionId;
+using ptpn::tdg::SchedulePolicy;
+using ptpn::verify::MetricsReport;
+using ptpn::verify::TaskMetrics;
 
-tdg::TDG parse_tdg(const std::string& json) {
-  tdg::TDG tdg;
-  parse::load_tdg_from_string(json, tdg);
-  return tdg;
+namespace tdg = ptpn::tdg;
+namespace petri = ptpn::petri;
+namespace state_class = ptpn::engine;
+
+tdg::Graph parse_tdg(const std::string& json) {
+  return ptpn_test::parse_tdg(json);
 }
 
-petri::PTPN lower(const tdg::TDG& tdg) {
-  petri::PTPN ptpn;
-  converter::TDG2PN::transform(tdg, ptpn);
-  return ptpn;
+LoweredSystem lower(const tdg::Graph& graph) {
+  return ptpn::lower::lower_tdg(graph);
 }
 
-size_t find_transition(const petri::PTPN& net, const std::string& name) {
-  for (size_t t = 0; t < net.num_transitions(); ++t) {
-    if (net.get_transition(petri::TransitionId{t}).name == name) {
+std::size_t find_transition(const petri::Net& net, const std::string& name) {
+  for (std::size_t t = 0; t < net.num_transitions(); ++t) {
+    if (net.transition(TransitionId{t}).name == name) {
       return t;
     }
   }
   return SIZE_MAX;
 }
 
-// Position in the task's `node_pn_map` chain (0 = entry place).
-size_t chain_transition(const petri::PTPN& net, const std::string& task, size_t position) {
-  const auto it = net.node_pn_map().find(task);
-  EXPECT_NE(it, net.node_pn_map().end()) << task;
-  if (it == net.node_pn_map().end() || position >= it->second.size()) {
+std::size_t chain_transition(const LoweredSystem& sys, const std::string& task,
+                             std::size_t position) {
+  const TaskTrace* trace = sys.trace.find_task(task);
+  EXPECT_NE(trace, nullptr) << task;
+  if (trace == nullptr || (position % 2) == 0 ||
+      ((position - 1) / 2) >= trace->all_transitions.size()) {
     return SIZE_MAX;
   }
-  EXPECT_TRUE(it->second[position].is_transition()) << task << "[" << position << "]";
-  return it->second[position].is_transition() ? it->second[position].as_transition().index()
-                                              : SIZE_MAX;
+  return trace->all_transitions[(position - 1) / 2].index();
 }
 
-MetricsReport analyze(const petri::PTPN& net, size_t max_states = 50000) {
-  StateClassReachabilityGraph graph(net);
-  graph.build(max_states);
-  EXPECT_FALSE(graph.get_statistics().truncated);
-  state_class::MetricsAnalyzer analyzer(graph.get_graph(), net, graph.get_initial_vertex(),
-                                        /*exact=*/true);
+MetricsReport analyze(const LoweredSystem& sys, std::size_t max_states = 50000) {
+  ExplorationConfig config;
+  config.max_states = max_states;
+  auto explorer = ptpn_test::make_explorer(sys, config);
+  explorer.build();
+  EXPECT_FALSE(explorer.statistics().truncated);
+  auto analyzer = ptpn_test::make_metrics_analyzer(explorer, sys, /*exact=*/true);
   return analyzer.analyze();
 }
 
@@ -78,8 +92,8 @@ const TaskMetrics& task_metrics(const MetricsReport& report, const std::string& 
   return it == report.tasks.end() ? kEmpty : *it;
 }
 
-size_t task_ordinal(const std::vector<TaskChain>& tasks, const std::string& name) {
-  for (size_t i = 0; i < tasks.size(); ++i) {
+std::size_t task_ordinal(const std::vector<TaskTrace>& tasks, const std::string& name) {
+  for (std::size_t i = 0; i < tasks.size(); ++i) {
     if (tasks[i].name == name) {
       return i;
     }
@@ -220,24 +234,22 @@ const char* kIndependentOrdersJson = R"({
 // ---------------------------------------------------------------------------
 
 TEST(EdfMultiCoreTest, PerCoreSelectionProducesKnownResponseTimes) {
-  const petri::PTPN net = lower(parse_tdg(kTwoCoresJson));
-  ASSERT_EQ(net.schedule_policy(), SchedulePolicy::EDF);
+  const LoweredSystem sys = lower(parse_tdg(kTwoCoresJson));
+  ASSERT_EQ(sys.trace.policy, SchedulePolicy::Edf);
 
-  const std::vector<TaskChain> tasks = state_class::build_task_chains(net);
+  const std::vector<TaskTrace>& tasks = sys.trace.tasks;
   ASSERT_EQ(tasks.size(), 4u);
   EXPECT_EQ(tasks[task_ordinal(tasks, "A")].core, 0);
   EXPECT_EQ(tasks[task_ordinal(tasks, "B")].core, 0);
   EXPECT_EQ(tasks[task_ordinal(tasks, "C")].core, 1);
   EXPECT_EQ(tasks[task_ordinal(tasks, "D")].core, 1);
 
-  const MetricsReport report = analyze(net);
+  const MetricsReport report = analyze(sys);
   const TaskMetrics& a = task_metrics(report, "A");
   const TaskMetrics& b = task_metrics(report, "B");
   const TaskMetrics& c = task_metrics(report, "C");
   const TaskMetrics& d = task_metrics(report, "D");
 
-  // Both cores make progress in parallel: a single global EDF order would
-  // serialize the two cores and inflate these values.
   EXPECT_EQ(a.wcrt.value, 3);
   EXPECT_EQ(b.wcrt.value, 1);
   EXPECT_EQ(c.wcrt.value, 3);
@@ -254,16 +266,16 @@ TEST(EdfMultiCoreTest, PerCoreSelectionProducesKnownResponseTimes) {
 // ---------------------------------------------------------------------------
 
 TEST(EdfMultiCoreTest, PerCoreTiesEnumerateCartesianProduct) {
-  const petri::PTPN net = lower(parse_tdg(kFourWayTieJson));
-  StateClassReachabilityGraph graph(net);
+  const LoweredSystem sys = lower(parse_tdg(kFourWayTieJson));
+  auto explorer = ptpn_test::make_explorer(sys);
 
-  const std::vector<StateClass> initials = graph.compute_initial_classes();
+  const std::vector<StateClass> initials = explorer.compute_initial_classes();
   ASSERT_EQ(initials.size(), 4u);
 
-  const size_t a_get_core = chain_transition(net, "A", 1);
-  const size_t b_get_core = chain_transition(net, "B", 1);
-  const size_t c_get_core = chain_transition(net, "C", 1);
-  const size_t d_get_core = chain_transition(net, "D", 1);
+  const std::size_t a_get_core = chain_transition(sys, "A", 1);
+  const std::size_t b_get_core = chain_transition(sys, "B", 1);
+  const std::size_t c_get_core = chain_transition(sys, "C", 1);
+  const std::size_t d_get_core = chain_transition(sys, "D", 1);
   ASSERT_NE(a_get_core, SIZE_MAX);
   ASSERT_NE(b_get_core, SIZE_MAX);
   ASSERT_NE(c_get_core, SIZE_MAX);
@@ -278,7 +290,6 @@ TEST(EdfMultiCoreTest, PerCoreTiesEnumerateCartesianProduct) {
     const bool picks_b = state_class::contains(state.priority_enabled, b_get_core);
     const bool picks_c = state_class::contains(state.priority_enabled, c_get_core);
     const bool picks_d = state_class::contains(state.priority_enabled, d_get_core);
-    // Exactly one choice per core, and the choices are independent.
     EXPECT_NE(picks_a, picks_b);
     EXPECT_NE(picks_c, picks_d);
     core0_a += picks_a ? 1 : 0;
@@ -286,20 +297,19 @@ TEST(EdfMultiCoreTest, PerCoreTiesEnumerateCartesianProduct) {
     core1_c += picks_c ? 1 : 0;
     core1_d += picks_d ? 1 : 0;
   }
-  // The Cartesian product visits every combination twice.
   EXPECT_EQ(core0_a, 2);
   EXPECT_EQ(core0_b, 2);
   EXPECT_EQ(core1_c, 2);
   EXPECT_EQ(core1_d, 2);
 
-  // The rule itself exposes exactly four branches, not one global tie-break.
-  EdfFiringRule rule(net);
-  const std::vector<PolicyBranch> branches =
-      rule.branches(initials.front().struct_enabled, net, PolicyContext{net, &initials.front()});
+  EdfRule rule(sys.net, sys.trace);
+  const auto probes = ptpn::passes::build_job_probes(sys.net, sys.trace);
+  const std::vector<PolicyBranch> branches = rule.branches(
+      initials.front().struct_enabled, sys.net, PolicyContext{sys.net, &initials.front(), nullptr, probes});
   ASSERT_EQ(branches.size(), 4u);
   for (const PolicyBranch& branch : branches) {
-    EXPECT_EQ(branch.active.size(), 2u);       // one get_core per core, no control
-    EXPECT_EQ(branch.constraints.size(), 2u);  // one same-core pair per core
+    EXPECT_EQ(branch.active.size(), 2u);
+    EXPECT_EQ(branch.constraints.size(), 2u);
   }
 }
 
@@ -308,32 +318,29 @@ TEST(EdfMultiCoreTest, PerCoreTiesEnumerateCartesianProduct) {
 // ---------------------------------------------------------------------------
 
 TEST(EdfMultiCoreTest, IdleCoreControlTransitionsCombineWithBusyCoreChoice) {
-  const petri::PTPN net = lower(parse_tdg(kIdleCoreJson));
-  StateClassReachabilityGraph graph(net);
+  const LoweredSystem sys = lower(parse_tdg(kIdleCoreJson));
+  auto explorer = ptpn_test::make_explorer(sys);
 
-  const std::vector<StateClass> initials = graph.compute_initial_classes();
-  ASSERT_EQ(initials.size(), 2u);  // two core-0 tie choices, core 1 has none
+  const std::vector<StateClass> initials = explorer.compute_initial_classes();
+  ASSERT_EQ(initials.size(), 2u);
 
-  const size_t a_get_core = chain_transition(net, "A", 1);
-  const size_t b_get_core = chain_transition(net, "B", 1);
-  const size_t c_get_core = chain_transition(net, "C", 1);
-  const size_t c_fire = find_transition(net, "C_fire");
+  const std::size_t a_get_core = chain_transition(sys, "A", 1);
+  const std::size_t b_get_core = chain_transition(sys, "B", 1);
+  const std::size_t c_get_core = chain_transition(sys, "C", 1);
+  const std::size_t c_fire = find_transition(sys.net, "C_fire");
   ASSERT_NE(a_get_core, SIZE_MAX);
   ASSERT_NE(b_get_core, SIZE_MAX);
   ASSERT_NE(c_get_core, SIZE_MAX);
   ASSERT_NE(c_fire, SIZE_MAX);
-  ASSERT_LT(net.get_transition(petri::TransitionId{c_fire}).core, 0);
+  ASSERT_LT(sys.net.transition(TransitionId{c_fire}).core, 0);
 
   int a_branches = 0;
   int b_branches = 0;
   for (const StateClass& state : initials) {
-    // The control release is active in every branch and is combined with the
-    // busy core's choice.
     EXPECT_TRUE(state_class::contains(state.priority_enabled, c_fire));
     const bool picks_a = state_class::contains(state.priority_enabled, a_get_core);
     const bool picks_b = state_class::contains(state.priority_enabled, b_get_core);
     EXPECT_NE(picks_a, picks_b);
-    // The idle core contributes no chain transition.
     EXPECT_FALSE(state_class::contains(state.priority_enabled, c_get_core));
     a_branches += picks_a ? 1 : 0;
     b_branches += picks_b ? 1 : 0;
@@ -347,38 +354,36 @@ TEST(EdfMultiCoreTest, IdleCoreControlTransitionsCombineWithBusyCoreChoice) {
 // ---------------------------------------------------------------------------
 
 TEST(EdfMultiCoreTest, DeadlineOrdersAreIndependentAcrossCores) {
-  const petri::PTPN net = lower(parse_tdg(kIndependentOrdersJson));
-  StateClassReachabilityGraph graph(net);
-  const std::vector<StateClass> initials = graph.compute_initial_classes();
-  ASSERT_EQ(initials.size(), 1u);  // at r = 0 only B (core 0) and C (core 1)
+  const LoweredSystem sys = lower(parse_tdg(kIndependentOrdersJson));
+  auto explorer = ptpn_test::make_explorer(sys);
+  const std::vector<StateClass> initials = explorer.compute_initial_classes();
+  ASSERT_EQ(initials.size(), 1u);
 
-  const std::vector<TaskChain> tasks = state_class::build_task_chains(net);
-  const size_t ordinal_a = task_ordinal(tasks, "A");
-  const size_t ordinal_b = task_ordinal(tasks, "B");
-  const size_t ordinal_c = task_ordinal(tasks, "C");
-  const size_t ordinal_d = task_ordinal(tasks, "D");
+  const std::vector<TaskTrace>& tasks = sys.trace.tasks;
+  const std::size_t ordinal_a = task_ordinal(tasks, "A");
+  const std::size_t ordinal_b = task_ordinal(tasks, "B");
+  const std::size_t ordinal_c = task_ordinal(tasks, "C");
+  const std::size_t ordinal_d = task_ordinal(tasks, "D");
   ASSERT_NE(ordinal_a, SIZE_MAX);
   ASSERT_NE(ordinal_b, SIZE_MAX);
   ASSERT_NE(ordinal_c, SIZE_MAX);
   ASSERT_NE(ordinal_d, SIZE_MAX);
 
-  const size_t a_get_core = chain_transition(net, "A", 1);
-  const size_t b_get_core = chain_transition(net, "B", 1);
-  const size_t c_get_core = chain_transition(net, "C", 1);
-  const size_t d_get_core = chain_transition(net, "D", 1);
+  const std::size_t a_get_core = chain_transition(sys, "A", 1);
+  const std::size_t b_get_core = chain_transition(sys, "B", 1);
+  const std::size_t c_get_core = chain_transition(sys, "C", 1);
+  const std::size_t d_get_core = chain_transition(sys, "D", 1);
   ASSERT_NE(a_get_core, SIZE_MAX);
   ASSERT_NE(b_get_core, SIZE_MAX);
   ASSERT_NE(c_get_core, SIZE_MAX);
   ASSERT_NE(d_get_core, SIZE_MAX);
 
-  // Release A late enough that both core-0 orders are feasible. Core 1 keeps
-  // its initial ordering (C earliest): its clocks stay pinned to zero.
   StateClass relaxed = initials.front();
   const int r_a = relaxed.release_index(ordinal_a);
   ASSERT_GT(r_a, 0);
-  const size_t r_a_index = static_cast<size_t>(r_a);
+  const std::size_t r_a_index = static_cast<std::size_t>(r_a);
   relaxed.zone.set_constraint(r_a_index, 0, 4);
-  for (size_t j = 1; j < relaxed.zone.size(); ++j) {
+  for (std::size_t j = 1; j < relaxed.zone.size(); ++j) {
     if (j != r_a_index) {
       relaxed.zone.set_constraint(r_a_index, j, 4);
     }
@@ -386,10 +391,11 @@ TEST(EdfMultiCoreTest, DeadlineOrdersAreIndependentAcrossCores) {
   relaxed.zone.minimize();
   ASSERT_TRUE(relaxed.zone.is_consistent());
 
-  EdfFiringRule rule(net);
-  const std::vector<PolicyBranch> branches =
-      rule.branches(relaxed.struct_enabled, net, PolicyContext{net, &relaxed});
-  ASSERT_EQ(branches.size(), 2u);  // {A, C} and {B, C}
+  EdfRule rule(sys.net, sys.trace);
+  const auto probes = ptpn::passes::build_job_probes(sys.net, sys.trace);
+  const std::vector<PolicyBranch> branches = rule.branches(
+      relaxed.struct_enabled, sys.net, PolicyContext{sys.net, &relaxed, nullptr, probes});
+  ASSERT_EQ(branches.size(), 2u);
 
   const PolicyBranch* a_branch = nullptr;
   const PolicyBranch* b_branch = nullptr;
@@ -397,7 +403,6 @@ TEST(EdfMultiCoreTest, DeadlineOrdersAreIndependentAcrossCores) {
     const bool picks_a = state_class::contains(branch.active, a_get_core);
     const bool picks_b = state_class::contains(branch.active, b_get_core);
     EXPECT_NE(picks_a, picks_b);
-    // Core 1 always picks C in both branches: the core-0 order did not leak.
     EXPECT_TRUE(state_class::contains(branch.active, c_get_core));
     EXPECT_FALSE(state_class::contains(branch.active, d_get_core));
     if (picks_a) {
@@ -412,8 +417,6 @@ TEST(EdfMultiCoreTest, DeadlineOrdersAreIndependentAcrossCores) {
   ASSERT_EQ(a_branch->constraints.size(), 2u);
   ASSERT_EQ(b_branch->constraints.size(), 2u);
 
-  // Core 0: A earliest iff r_B - r_A <= D_B - D_A = -2; B earliest iff
-  // r_A - r_B <= D_A - D_B = 2.
   const auto& a_core0 = a_branch->constraints.front();
   EXPECT_EQ(a_core0.domain, ClockKind::Release);
   EXPECT_EQ(a_core0.left_task, ordinal_a);
@@ -425,7 +428,6 @@ TEST(EdfMultiCoreTest, DeadlineOrdersAreIndependentAcrossCores) {
   EXPECT_EQ(b_core0.right_task, ordinal_a);
   EXPECT_EQ(b_core0.bound, 2);
 
-  // Core 1: C earliest iff r_D - r_C <= D_D - D_C = 2, in both branches.
   for (const PolicyBranch* branch : {a_branch, b_branch}) {
     const BranchConstraint& core1 = branch->constraints.back();
     EXPECT_EQ(core1.domain, ClockKind::Release);
@@ -440,20 +442,21 @@ TEST(EdfMultiCoreTest, DeadlineOrdersAreIndependentAcrossCores) {
 // ---------------------------------------------------------------------------
 
 TEST(EdfMultiCoreTest, BranchConstraintsNeverReferenceCrossCorePairs) {
-  const petri::PTPN net = lower(parse_tdg(kFourWayTieJson));
-  const std::vector<TaskChain> tasks = state_class::build_task_chains(net);
+  const LoweredSystem sys = lower(parse_tdg(kFourWayTieJson));
+  const std::vector<TaskTrace>& tasks = sys.trace.tasks;
 
-  StateClassReachabilityGraph graph(net);
-  const std::vector<StateClass> initials = graph.compute_initial_classes();
+  auto explorer = ptpn_test::make_explorer(sys);
+  const std::vector<StateClass> initials = explorer.compute_initial_classes();
   ASSERT_FALSE(initials.empty());
 
-  EdfFiringRule rule(net);
+  EdfRule rule(sys.net, sys.trace);
+  const auto probes = ptpn::passes::build_job_probes(sys.net, sys.trace);
   for (const StateClass& state : initials) {
-    const std::vector<PolicyBranch> branches =
-        rule.branches(state.struct_enabled, net, PolicyContext{net, &state});
+    const std::vector<PolicyBranch> branches = rule.branches(
+        state.struct_enabled, sys.net, PolicyContext{sys.net, &state, nullptr, probes});
     ASSERT_FALSE(branches.empty());
     for (const PolicyBranch& branch : branches) {
-      ASSERT_EQ(branch.constraints.size(), 2u);  // one per core
+      ASSERT_EQ(branch.constraints.size(), 2u);
       for (const BranchConstraint& constraint : branch.constraints) {
         ASSERT_LT(constraint.left_task, tasks.size());
         ASSERT_LT(constraint.right_task, tasks.size());
@@ -570,7 +573,7 @@ TEST(EdfMultiCoreTest, RejectsUnsupportedMultiCoreModels) {
 
   // A periodic release that overlaps a mid-chain job is rejected at the
   // successor state instead of being queued into the single job slot.
-  const petri::PTPN overlap_net = lower(parse_tdg(R"({
+  const LoweredSystem overlap_sys = lower(parse_tdg(R"({
     "graph": {"name": "EdfOverlapMultiCore"},
     "configuration": {"num_cpus": 2, "cores_per_cpu": 1, "policy": "edf",
                       "periodic": [{"task": "A", "period": 2}]},
@@ -578,9 +581,9 @@ TEST(EdfMultiCoreTest, RejectsUnsupportedMultiCoreModels) {
                "deadline": 4, "time": [[3, 3]], "locks": []}],
     "edges": []
   })"));
-  StateClassReachabilityGraph overlap_graph(overlap_net);
+  auto overlap_explorer = ptpn_test::make_explorer(overlap_sys);
   try {
-    overlap_graph.build(10000);
+    overlap_explorer.build(10000);
     FAIL() << "expected the overlapping release to be rejected";
   } catch (const std::invalid_argument& error) {
     EXPECT_NE(std::string(error.what()).find("one job per task"), std::string::npos)
@@ -588,34 +591,44 @@ TEST(EdfMultiCoreTest, RejectsUnsupportedMultiCoreModels) {
   }
 }
 
-// A net whose TaskInfo core disagrees with its chain transitions is rejected by
+// A net whose TaskTrace core disagrees with its chain transitions is rejected by
 // the rule itself, even when the lowering validator is bypassed.
 TEST(EdfMultiCoreTest, RejectsChainTransitionOnWrongCore) {
-  petri::PTPN net;
-  const petri::PlaceId entry = net.add_place("A_entry", 1, true);
-  const petri::TransitionId get_core =
-      net.add_transition("A_get_core", petri::TimeInterval(0, 0), 0, 0, false);
-  const petri::PlaceId ready = net.add_place("A_ready", 1, true);
-  const petri::TransitionId exec =
-      net.add_transition("A_exec", petri::TimeInterval(1, 1), 0, 1, true);
-  const petri::PlaceId exit = net.add_place("A_exit", 1, true);
-  net.set_pre_arc(entry, get_core);
-  net.set_post_arc(get_core, ready);
-  net.set_pre_arc(ready, exec);
-  net.set_post_arc(exec, exit);
-  net.set_initial_marking(entry, 1);
-  net.set_task_chain(
-      "A", {petri::NodeRef::of(entry), petri::NodeRef::of(get_core), petri::NodeRef::of(ready),
-            petri::NodeRef::of(exec), petri::NodeRef::of(exit)});
-  petri::TaskInfo info;
-  info.core = 0;
-  info.deadline = 5;
-  info.wcet = 1;
-  net.set_task_info("A", info);
-  net.set_schedule_policy(SchedulePolicy::EDF);
+  NetBuilder builder;
+  const PlaceId entry = builder.add_place("A_entry", 1, true, 1);
+  const TransitionId get_core =
+      builder.add_transition("A_get_core", TimeInterval(0, 0), 0, 0, false);
+  const PlaceId ready = builder.add_place("A_ready", 1, true);
+  const TransitionId exec =
+      builder.add_transition("A_exec", TimeInterval(1, 1), 0, 1, true);
+  const PlaceId exit = builder.add_place("A_exit", 1, true);
+  builder.add_pre_arc(entry, get_core);
+  builder.add_post_arc(get_core, ready);
+  builder.add_pre_arc(ready, exec);
+  builder.add_post_arc(exec, exit);
+
+  LoweredSystem sys;
+  sys.net = builder.build();
+  sys.trace.policy = SchedulePolicy::Edf;
+  TaskTrace task;
+  task.name = "A";
+  task.core = 0;
+  task.deadline = 5;
+  task.wcet = 1;
+  task.bcet = 1;
+  task.entry_place = entry;
+  task.exit_place = exit;
+  task.all_places = {entry, ready, exit};
+  task.in_flight_places = {entry, ready};
+  task.admitted_places = {ready};
+  task.all_transitions = {get_core, exec};
+  task.exec_transitions = {exec};
+  task.completion_transitions = {exec};
+  sys.trace.tasks.push_back(std::move(task));
+  sys.trace.rebuild_index();
 
   try {
-    EdfFiringRule rule(net);
+    EdfRule rule(sys.net, sys.trace);
     FAIL() << "expected EDF to reject a chain transition on the wrong core";
   } catch (const std::invalid_argument& error) {
     EXPECT_NE(std::string(error.what()).find("chain transition"), std::string::npos)

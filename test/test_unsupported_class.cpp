@@ -2,11 +2,11 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
-#include "app/lowering.h"
 #include "cli_test_helpers.h"
 #include "common/diagnostics.h"
-#include "model/petri.h"
-#include "model/tdg.h"
+#include "lower/lower.h"
+#include "model/ptpn/net.h"
+#include "model/tdg/graph.h"
 
 namespace {
 
@@ -217,20 +217,19 @@ TEST(UnsupportedClass, AllocationKeepsCandidateLevelRejection) {
 }
 
 TEST(UnsupportedClass, InternalLoweringFailureStaysInternal) {
-  tdg::TDG graph(1, 1);
-  TaskNode task;
-  task.name = "broken";
+  ptpn::tdg::Graph graph;
+  graph.platform.num_cpus = 1;
+  graph.platform.cores_per_cpu = 1;
+  ptpn::tdg::TaskSpec task;
+  task.id = "broken";
   task.core = 0;
   task.priority = 100;
-  task.time.clear();  // no execution segments: vertex lowering throws runtime_error
-  graph.all_task.push_back(task);
-  graph.nodes_type.emplace("broken", task);
-  graph.tasks_priority.emplace("broken", 100);
-  graph.start_tasks.push_back({"broken", 1});
+  task.time.clear();
+  graph.add_task(task);
+  graph.start_bindings.push_back({"broken", 1});
 
-  petri::PTPN net;
   ptpn::Diagnostics diagnostics;
-  EXPECT_EQ(app::build_ptpn_from_tdg(graph, net, &diagnostics), 1);
+  EXPECT_FALSE(ptpn::lower::try_lower_tdg(graph, {}, &diagnostics).ok());
   bool saw_internal = false;
   bool saw_unsupported = false;
   for (const ptpn::Diagnostic& diagnostic : diagnostics.entries()) {
