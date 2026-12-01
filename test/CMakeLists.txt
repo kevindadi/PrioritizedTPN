@@ -19,6 +19,7 @@ add_executable(ptpn_test
   test_json_parser.cpp
   test_lp_verification.cpp
   test_metrics.cpp
+  test_minimal_ptpn_and_scg_lp.cpp
   test_output_failures.cpp
   test_parser_robustness.cpp
   test_pipeline_golden.cpp

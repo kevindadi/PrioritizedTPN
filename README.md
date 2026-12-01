@@ -42,27 +42,27 @@ flowchart LR
 | [`src/io/`](src/io/) | Unified I/O boundary: strict TDG JSON reader (`tdg_json_reader`) and JSON / Mermaid (`.mmd`) / Graphviz (`.dot`) writers | **`<nlohmann/json.hpp>` appears only in `src/io/*.cpp`** |
 | [`src/cli/`](src/cli/) | Single thin executable `ptpn` (`check`, `inspect`/`describe`, `analyze`/`tdg`, `allocate`, `explain`) | Parses CLI flags and delegates to `io/` + `verify/` |
 
-> **Architectural Invariant**: `LoweringTrace` (`src/lower/trace.h`) decouples structural lowering choices from downstream analysis. Passes and verifiers query semantic sets (`entry_place`, `exit_place`, `in_flight_places`, `admitted_places`, `exec_transitions`, `lock_spans`, `periodic_transition`) instead of positional chain indices or naming conventions, so `TDG`, `PTPN`, and `lower_tdg` can be redesigned independently.
+> **Architectural Invariant**: `LoweringTrace` (`src/lower/trace.h`) decouples structural lowering choices from downstream analysis. Passes and verifiers query semantic sets (`entry_place`, `entry_places`, `admitted_places`, `exec_transitions`, `completion_transitions`, `lock_spans`, `periodic_transition`, `chains`) instead of positional chain indices or naming conventions, so `TDG`, `PTPN`, and `lower_tdg` can be redesigned independently.
 
 ---
 
-## 2. Formal Model & `TDG -> PTPN` Semantics
+## 2. Formal Model & Minimal Isomorphic `TDG -> PTPN` Semantics
 
-Scheduling behavior in `ptpn` is **not** bolted on outside the net: **preemptive scheduling, priority arbitration, and stopwatch clock freezing are directly encoded in the P-TPN transition firing semantics.**
+Scheduling behavior in `ptpn` is **not** bolted on outside the net: **preemptive scheduling, bipolar $T_S \uplus T_{NS}$ execution, RTOS spinlock busy-occupancy, and stopwatch clock resets/freezing are directly encoded in the P-TPN transition firing semantics.**
 
-### 2.1 Task Dependency Graph (TDG)
+### 2.1 Extended Task Dependency Graph (TDG)
 
 A Task Dependency Graph is a 6-tuple:
 
-$$\mathcal{G} = (V_T \cup V_S,\, E,\, \mathcal{R}_{\text{lock}},\, \Pi,\, \mathcal{B},\, \pi)$$
+$$\mathcal{G} = (V_T \cup V_S,\, E,\, \mathcal{R}_{\text{lock}},\, \Pi,\, \mathcal{B},\, \pi_{\text{core}})$$
 
-- $V_T$: task nodes. Each task $\tau_i \in V_T$ carries $(\text{core}_i, \text{dom}_i, \text{prio}_i, D_i, \vec{L}_i, \vec{I}_i)$, where $\text{core}_i \in \text{dom}_i \subseteq \{0, \dots, m-1\}$, static priority $\text{prio}_i \in \mathbb{Z}$, relative deadline $D_i \ge 0$, ordered lock acquisition sequence $\vec{L}_i = (\ell_{i,1}, \dots, \ell_{i,k_i}) \in \mathcal{R}_{\text{lock}}^{k_i}$, and $2k_i + 1$ execution intervals $\vec{I}_i = ([a_{i,0}, b_{i,0}], \dots, [a_{i,2k_i}, b_{i,2k_i}])$ (pre-CS, per-lock CS, between/post-CS segments).
-- $V_S = V_{\text{fork}} \cup V_{\text{join}} \cup V_{\text{empty}}$: control synchronization vertices (`fork`, `join`, `empty`).
-- $E \subseteq (V_T \cup V_S)^2$: directed dependency edges $(u \to v, \lambda)$, where normal non-self edges carry an optional firing delay interval $\lambda = [\alpha_e, \beta_e]$ (default $[0, 0]$), self-loops $(u \to u)$ are metadata annotations, and `dashed` edges represent periodic annotations.
-- $\mathcal{R}_{\text{lock}}$: shared locks prefixed with `mutex*` (suspendable lock contention) or `spin*` (non-preemptible critical sections).
+- $V_T$: task nodes. Each task $\tau_i \in V_T$ carries $(\text{core}_i, \text{dom}_i, \text{prio}_i, D_i, \text{pre}_i, \text{join}_i, \vec{L}_i, \vec{I}_i)$, where $\text{core}_i \in \text{dom}_i \subseteq \{0, \dots, m-1\}$, static priority $\text{prio}_i \in \mathbb{Z}$, relative deadline $D_i \ge 0$, task-level preemptibility flag $\text{pre}_i \in \{\text{true}, \text{false}\}$, join policy $\text{join}_i \in \{\text{or}, \text{and}\}$ (for multi-incoming edges), ordered lock acquisition sequence $\vec{L}_i = (\ell_{i,1}, \dots, \ell_{i,k_i}) \in \mathcal{R}_{\text{lock}}^{k_i}$, and $2k_i + 1$ execution segments $([a_{i,s}, b_{i,s}], \text{pre}_{i,s})$ (optional per-segment preemptibility).
+- $V_S = V_{\text{fork}} \cup V_{\text{join}} \cup V_{\text{empty}}$: control synchronization vertices (`fork`, `join`, `empty`), where pure $[0,0]$ `fork`/`join` relays collapse directly into multi-arc P-TPN wiring under minimal lowering.
+- $E \subseteq (V_T \cup V_S)^2$: directed dependency edges $(u \to v, \lambda, \text{kind})$, with optional delay $\lambda = [\alpha_e, \beta_e]$ (default $[0,0]$) and `kind` $\in \{\text{precedence}, \text{and}, \text{branch}, \text{xor}\}$. Multiple plain outgoing edges default to **AND-broadcast** (simultaneously releasing all targets), whereas `"kind": "branch"` marks mutually exclusive **XOR** choice.
+- $\mathcal{R}_{\text{lock}}$: structured `resources` (`{"id", "kind": "mutex" | "spinlock"}`) and legacy `shared_locks` (`mutex*` suspendable contention vs `spin*` non-preemptible RTOS spinlocks).
 - $\Pi = (m, c, \kappa)$: platform config (`num_cpus = m`, `cores_per_cpu = c`, `task_place_capacity = \kappa`).
-- $\mathcal{B} = (\mathcal{B}_{\text{start}}, \mathcal{B}_{\text{end}}, \mathcal{B}_{\text{per}})$: initial token markings $(v, n_0)$, explicit sink tasks, and periodic release bindings $(\tau_i, T_i)$ with $T_i > 0$.
-- $\pi$: scheduling policy (`fixed`, `fixed_prior_with_resume`, `fixed_prior_with_restart`, `rm`, `dm`, `pip`, `pcp`, `srp`, `fifo`, `edf`, `llf`).
+- $\mathcal{B} = (\mathcal{B}_{\text{start}}, \mathcal{B}_{\text{end}}, \mathcal{B}_{\text{per}}, \mathcal{C})$: initial token markings, explicit sinks, periodic/sporadic release bindings $(\tau_i, T_i, \text{offset}_i, \text{jitter}_i, \text{sporadic}_i)$, and end-to-end chains $\mathcal{C}$ (`{"id", "tasks": [...], "deadline"}`).
+- $\pi_{\text{core}}$: global `policy` plus optional per-core `core_policies` mapping core index $\to$ policy (`fixed`, `fixed_prior_with_resume`, `fixed_prior_with_restart`/`fixed-restart`, `rm`, `dm`, `pip`, `pcp`, `srp`, `fifo`, `edf`, `llf`).
 
 ### 2.2 Priority Time Petri Net (P-TPN)
 
@@ -70,104 +70,63 @@ A Priority Time Petri Net is an 11-tuple:
 
 $$\mathcal{N} = (P,\, T,\, \text{Pre},\, \text{Post},\, M_0,\, \text{Cap},\, \text{SI},\, \text{prio},\, \text{core},\, \text{susp},\, \vartheta)$$
 
-- $P, T$: finite disjoint sets of places and transitions; $\text{Pre}, \text{Post}: P \times T \to \mathbb{N}_0$.
+- $P, T$: finite disjoint sets of places and transitions; $\text{Pre}, \text{Post}: P \times T \to \mathbb{N}_0$. Transitions partition into $T = T_S \uplus T_{NS}$ via $\text{susp}: T \to \{\text{true}, \text{false}\}$.
 - $M_0: P \to \mathbb{N}_0$: initial marking; $\text{Cap}: P \to \mathbb{N}_0 \cup \{\infty\}$ with saturation capacity $\kappa$ on task-chain places.
 - $\text{SI}: T \to \mathbb{N}_0 \times (\mathbb{N}_0 \cup \{\infty\})$: static firing interval $\text{SI}(t) = [\alpha_t, \beta_t]$ ($\alpha_t \le \beta_t$).
 - $\text{prio}: T \to \mathbb{Z}$: transition priority (larger value = higher priority).
 - $\text{core}: T \to \{-1, 0, \dots, m-1\}$: processor core binding (`-1` denotes non-competing control transitions).
-- $\text{susp}: T \to \{\text{true}, \text{false}\}$: whether $t$'s execution clock freezes when preempted.
 - $\vartheta \in \{\text{FIFO}, \text{Arbitrary}\}$: tie-breaking rule on equal effective priority.
 
-### 2.3 Operational Transition Firing & Implicit Scheduling Semantics
+### 2.3 Bipolar Operational Semantics & SpinLock Busy-Occupancy
 
-Given marking $M: P \to \mathbb{N}_0$ and symbolic clock zone $Z$ over active execution/suspension/job clocks:
+Given marking $M: P \to \mathbb{N}_0$ and symbolic clock zone $Z$:
 
 1. **Structural Enabledness**:
    $$\text{En}_s(M) = \{\, t \in T \mid \forall p \in P:\; M(p) \ge \text{Pre}(p, t) \,\}$$
 
-2. **Priority Filtering & Preemption** (Scheduling implicit in $\text{En}_p(M, Z) \subseteq \text{En}_s(M)$):
-   Control transitions ($\text{core}(t) = -1$) never contend for a CPU core. On each processor core $k \ge 0$, only enabled transitions maximizing the effective priority under policy $\pi$ (and tie mode $\vartheta$) run:
-   $$t \in \text{En}_p(M, Z) \iff t \in \text{En}_s(M) \;\land\; \Big(\text{core}(t) = -1 \;\lor\; \forall u \in \text{En}_s(M):\; \text{core}(u) = \text{core}(t) \implies \text{prio}_{\text{eff}}(t, M, Z) \ge \text{prio}_{\text{eff}}(u, M, Z)\Big)$$
-   Preempted suspendable transitions form the suspended set:
-   $$\text{Susp}(M, Z) = \{\, u \in \text{En}_s(M) \setminus \text{En}_p(M, Z) \mid \text{susp}(u) = \text{true} \,\}$$
+2. **Bipolar Priority Filtering ($T_S \uplus T_{NS}$ Core-Lock Law & RTOS SpinLock Occupancy)**:
+   Control transitions ($\text{core}(t) = -1$) never contend for a CPU core. On each processor core $k \ge 0$ with capacity $c$:
+   - **Non-Suspendable Core-Lock Law ($T_{NS}$)**: Any continuing running transition $t \in \text{Run}(M_{\text{prev}}) \cap \text{En}_s(M)$ with $\text{susp}(t) = \text{false}$ retains its core slot unconditionally until completion, blocking preemption even by higher-priority arrivals.
+   - **SpinLock Busy-Occupancy**: Each occupied local `spin_wait_place` (waiting on a held `spinlock`) consumes $1$ local core slot, blocking lower-priority work on core $k$ without $[0,0]$ Zeno spin loops until the remote lock frees and `spin_acquire` acquires it.
+   - Free core slots are assigned to remaining enabled transitions maximizing $\text{prio}_{\text{eff}}(t, M, Z)$ (subject to $\vartheta$). Preempted suspendable transitions form $\text{Susp}(M, Z) = \{\, u \in \text{En}_s(M) \setminus \text{En}_p(M, Z) \mid \text{susp}(u) = \text{true} \,\}$.
 
-3. **Transition Lifecycle & Stopwatch DBM Dynamics**:
+3. **Transition Lifecycle, Native Restart & Stopwatch DBM Dynamics**:
    ```mermaid
    stateDiagram-v2
      [*] --> Disabled
-     Disabled --> PriorityEnabled : "M >= Pre(*,t), h_t := 0\n(wins core priority)"
+     Disabled --> PriorityEnabled : "M >= Pre(*,t), h_t := 0\n(wins core slot)"
      Disabled --> Suspended : "M >= Pre(*,t), h_t := 0\n(preempted & susp(t))"
-     PriorityEnabled --> Suspended : "Higher-priority t' enabled on same core\nfreeze h_t (rate = 0)"
-     Suspended --> PriorityEnabled : "Preemptor completes / releases core\nresume h_t (rate = 1)"
+     PriorityEnabled --> Suspended : "Preempted & susp(t)\nResume: freeze h_t (rate=0) | Restart: reset h_t := 0"
+     Suspended --> PriorityEnabled : "Core slot freed\nresume h_t (rate=1)"
      PriorityEnabled --> Fired : "Urgency satisfied: h_t >= alpha_t\n(h_t <= beta_t for all active t)"
      Fired --> Disabled : "M' = min(Cap, M - Pre(*,t) + Post(*,t))"
    ```
-   Every $t \in \text{En}_s(M)$ carries an execution stopwatch $h_t$ evolving at continuous rate $\dot{h}_t$:
-   $$\dot{h}_t = \begin{cases} 1, & t \in \text{En}_p(M, Z) \quad\text{(scheduled on its core or control transition)} \\ 0, & t \in \text{Susp}(M, Z) \quad\text{(preempted; accumulated work preserved)} \end{cases}$$
+   Every $t \in \text{En}_s(M)$ carries execution clock $h_t$ with $\dot{h}_t = 1$ when $t \in \text{En}_p(M, Z)$ and $\dot{h}_t = 0$ when $t \in \text{Susp}(M, Z)$. Under `PreemptionMode::Restart`, preempting $u \in T_S$ natively resets $h_u := 0$ in the successor DBM without synthetic `_restart_preempt_` transitions.
 
-4. **Time Elapse & Discrete Firing**:
-   Time delay $\delta \ge 0$ is admissible iff every priority-enabled transition respects its upper urgency bound:
-   $$\forall t \in \text{En}_p(M, Z):\quad h_t + \delta \le \beta_t$$
-   A transition $t \in \text{En}_p(M, Z)$ can fire after delay $\delta$ iff $h_t + \delta \ge \alpha_t$, yielding:
-   $$M'(p) = \min\!\big(\text{Cap}(p),\; M(p) - \text{Pre}(p, t) + \text{Post}(p, t)\big), \qquad h'_u = \begin{cases} h_u + \delta, & u \in \text{En}_s(M) \cap \text{En}_s(M') \setminus \{t\} \\ 0, & u \in \text{En}_s(M') \setminus \text{En}_s(M) \end{cases}$$
-   *(Notice: saturation at $\text{Cap}(p)$ bounds single-server queues while preserving exact WCRT/overflow detection via `overflowed_places`.)*
+### 2.4 Minimal Isomorphic Lowering $\mathcal{L}_{\min}$ & Exact SCG-LP Verification
 
-### 2.4 Baseline Lowering $\mathcal{L}: \mathcal{G} \to (\mathcal{N}, \Theta)$
-
-After resolving effective priorities for `rm` / `dm`, baseline lowering maps every TDG construct into a P-TPN fragment and records semantic anchors in $\Theta = \text{LoweringTrace}$:
+After resolving per-core `rm`/`dm` effective priorities, minimal lowering $\mathcal{L}_{\min}: \mathcal{G} \to (\mathcal{N}, \Theta)$ constructs a structural isomorphism:
 
 ```mermaid
 flowchart LR
-  subgraph Periodic["Periodic Release Loop (task A, period T)"]
+  subgraph Periodic["Periodic / Offset Release Loop (task A)"]
     P_PER(("A_period\nM0=1")) -->|1| T_FIRE["A_fire\nSI=[T,T], core=-1"]
     T_FIRE -->|1| P_PER
   end
 
-  subgraph TaskA["Task A Chain (1 lock: mutex1, 3 segments)"]
-    A_EN(("Aentry\nM0=start")) -->|1| A_GC["Aget_core\n[0,0], prio"]
-    A_GC -->|1| A_RD(("Aready"))
-    A_RD -->|1| A_E1["A_exec_1\n[a0,b0], susp"]
-    A_E1 -->|1| A_S1(("A_seg_1_done"))
-    A_S1 -->|1| A_LK["A_lock_1\n[0,0]"]
-    A_LK -->|1| A_H1(("A_hold_1"))
-    A_H1 -->|1| A_E2["A_exec_2 (CS)\n[a1,b1], susp?"]
-    A_E2 -->|1| A_S2(("A_seg_2_done"))
-    A_S2 -->|1| A_E3["A_exec_3\n[a2,b2], susp"]
-    A_E3 -->|1| A_EX(("Aexit"))
+  subgraph TaskA["Minimal Task A (1 segment = 1 place + 1 transition)"]
+    A_RD(("A_ready\nM0=start")) -->|1| A_EX["A_exec\n[a0,b0], susp"]
   end
 
-  subgraph Res["Shared Resources"]
-    L_M(("mutex1\nM0=1")) -.->|"pre(1)"| A_LK
-    A_E2 -.->|"post(1) LIFO release"| L_M
-  end
-
-  T_FIRE -->|1| A_EN
-  A_EX -->|"edge [alpha_e, beta_e]"| BRIDGE["A_to_B\ncore=-1"]
-  BRIDGE --> B_EN(("Bentry"))
-  A_EX -->|"end sink"| CONS["A_consume\n[0,0], core=-1"]
+  T_FIRE -->|1| A_RD
+  A_EX -->|"direct post-arc [0,0] broadcast"| B_RD(("B_ready"))
+  A_EX -->|"sink task"| SINK(["empty post-set"])
 ```
 
-Mathematically, baseline lowering $\mathcal{L}(\mathcal{G}) = (\mathcal{N}, \Theta)$ constructs:
-
-1. **Priority assignment**:
-   $$\text{prio}_{\text{eff}}(\tau_i) = \begin{cases} \text{rank}\big(-T_i\big), & \pi = \text{RM} \\ \text{rank}\big(-(D_i > 0 ? D_i : T_i)\big), & \pi = \text{DM} \\ \text{prio}_i, & \text{otherwise} \end{cases}$$
-
-2. **Task execution chain** for $\tau_i$ with $k_i = |\vec{L}_i|$ locks and segments $([a_{i,0}, b_{i,0}], \dots, [a_{i,2k_i}, b_{i,2k_i}])$:
-   $$p_{i,\text{entry}} \xrightarrow{t_{i,\text{gc}}[0,0]} p_{i,\text{ready}} \xrightarrow{t_{i,\text{exec},1}[a_{i,0},b_{i,0}]} \cdots \xrightarrow{\text{acquire/exec/release}} p_{i,\text{exit}}$$
-   For each lock index $j \in \{0, \dots, k_i - 1\}$ (LIFO nesting):
-   - Acquire transition $t_{i,\text{lock},j+1}$ consumes $p_{\ell_{i,j+1}}$ ($M_0(p_{\ell}) = 1$).
-   - The matching post-CS boundary transition $t_{i,\text{exec}, 2k_i - j}$ returns token to $p_{\ell_{i,j+1}}$.
-   - Critical-section execution transitions under `spin*` locks set $\text{susp}(t) := \text{false}$ (non-preemptible); under resume policies other execution segments set $\text{susp}(t) := \text{true}$.
-   - Under non-resume policies (`fifo`, `fixed_prior_with_restart`), explicit CPU places $p_{\text{cpu}_k}$ ($M_0 = c$) bracket $t_{i,\text{gc}}$ and the final segment, and `fixed_prior_with_restart` adds immediate preemption transitions recycling lower-priority ready tokens back to `entry` and releasing held locks.
-
-3. **Dependency edges & control nodes**:
-   - Normal edge $(u \to v, \lambda)$ between non-control nodes inserts bridge transition $t_{u \to v}$ with $\text{SI}(t_{u \to v}) = \lambda$ and $\text{core} = -1$ (multiple outgoing/incoming normal edges act as token-consuming alternatives/OR-merges).
-   - Explicit `fork` / `join` vertices compile to single transitions ($\text{core} = -1$) wired directly by $\text{Post}/\text{Pre}$ arcs for true AND-parallel split and synchronization.
-
-4. **Release & sink bindings**:
-   - Each $(v, n_0) \in \mathcal{B}_{\text{start}}$ sets $M_0(p_{v,\text{entry}}) := n_0$.
-   - Each $(\tau_i, T_i) \in \mathcal{B}_{\text{per}}$ adds $p_{\tau_i,\text{per}}$ ($M_0 = 1$) $\rightleftarrows t_{\tau_i,\text{fire}}$ with $\text{SI} = [T_i, T_i]$ and $\text{Post}(p_{\tau_i,\text{entry}}, t_{\tau_i,\text{fire}}) = 1$.
-   - Sink tasks (no non-self outgoing edge or in $\mathcal{B}_{\text{end}}$) attach immediate consumer $t_{\tau_i,\text{consume}}[0,0]$ draining $p_{\tau_i,\text{exit}}$.
+1. **Zero-Overhead Tasks**: An uncontended 1-segment task lowers to exactly **1 place** (`A_ready`) and **1 transition** (`A_exec`). Sink transitions simply have an empty post-set (no `entry`/`get_core`/`exit`/`_consume` places or synthetic CPU resource places).
+2. **Direct Broadcast, XOR Choice & Conjunctive Joins**: Outgoing $[0,0]$ dependencies become direct `Post` arcs on the producer transition (AND-broadcast); delayed $[a,b]$ edges use direct delay bridge transitions; `"kind": "branch"` targets share a mutually exclusive choice place; `"join_policy": "and"` tasks consume from conjunctive `entry_places` across all incoming branches.
+3. **Lock Spans**: `mutex` resources insert suspendable pre-CS $\to$ request/acquire $\to$ CS $\to$ release segments; `spinlock` resources populate `spin_wait_places` and `spin_acquire_transitions` for multicore busy-occupancy.
+4. **Observation-Free SCG & Exact SCG-LP (`MetricsAnalyzer` + HiGHS)**: Normal, cone, screening, and `--stop-on-miss` exploration run **without** DBM `completion_observation` responder clocks (preserving minimal clock dimensions and exact zone deduplication; observation clocks remain opt-in for `--response-dominance`). Exact per-task `wcrt`, `wcrt_lb`, `bcrt`, `worst_interference`, `worst_blocking`, `worst_case_path`, and multi-task `EndToEndChain` latencies are certified directly over symbolic SCG windows using `solve_scg_window_lp` (HiGHS LP + Branch-and-Bound with cycle unroll certification).
 
 ---
 

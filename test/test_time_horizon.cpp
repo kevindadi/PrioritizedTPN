@@ -92,7 +92,7 @@ TEST(TimeHorizonTest, LargeHorizonReproducesExhaustiveWcrt) {
   ASSERT_FALSE(exhaustive.statistics().truncated);
   const auto& baseline = exhaustive_report.tasks.front();
   EXPECT_EQ(baseline.wcrt.value, 10);
-  EXPECT_EQ(baseline.wcrt_lb.value, 7);
+  EXPECT_EQ(baseline.wcrt_lb.value, 10);
   EXPECT_FALSE(baseline.wcrt.infinite);
 
   engine::StateClassExplorer bounded(sys.net);

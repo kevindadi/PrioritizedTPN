@@ -36,12 +36,12 @@ struct BenchmarkCounts {
 };
 
 constexpr BenchmarkCounts kBenchmarks[] = {
-    {"test/fixtures/s-bench/a.json", 20, 21, 115, 149, 35},
-    {"test/fixtures/s-bench/b.json", 20, 21, 84, 113, 30},
-    {"test/fixtures/motivating-examples/hw.json", 10, 10, 17, 17, 1},
-    {"test/fixtures/p-bench/initial.json", 20, 21, 80, 106, 27},
-    {"test/fixtures/p-bench/same-priority.json", 20, 21, 94, 123, 30},
-    {"test/fixtures/p-bench/no-period.json", 18, 19, 44, 60, 17},
+    {"test/fixtures/s-bench/a.json", 8, 8, 33, 38, 6},
+    {"test/fixtures/s-bench/b.json", 8, 8, 23, 27, 5},
+    {"test/fixtures/motivating-examples/hw.json", 5, 5, 9, 9, 1},
+    {"test/fixtures/p-bench/initial.json", 8, 8, 22, 25, 4},
+    {"test/fixtures/p-bench/same-priority.json", 8, 8, 18, 21, 4},
+    {"test/fixtures/p-bench/no-period.json", 6, 6, 9, 9, 1},
 };
 
 TEST(PipelineGolden, TdgPipelineMatchesBaselineCounts) {
@@ -65,14 +65,15 @@ TEST(PipelineGolden, TieModesAgreeOnBaselineCounts) {
       ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Fifo);
   auto fifo_graph = ptpn_test::make_explorer(fifo_sys);
   fifo_graph.build(5000);
-  EXPECT_EQ(fifo_graph.statistics().total_states, 5000u);
-  EXPECT_TRUE(fifo_graph.statistics().truncated);
+  EXPECT_EQ(fifo_graph.statistics().total_states, 2979u);
+  EXPECT_FALSE(fifo_graph.statistics().truncated);
 
   const lower::LoweredSystem arbitrary_sys =
       ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Arbitrary);
   auto arbitrary_graph = ptpn_test::make_explorer(arbitrary_sys);
   arbitrary_graph.build(5000);
-  EXPECT_GT(arbitrary_graph.statistics().total_states, 0u);
+  EXPECT_EQ(arbitrary_graph.statistics().total_states, 3408u);
+  EXPECT_FALSE(arbitrary_graph.statistics().truncated);
 }
 
 TEST(PipelineGolden, PtpnDotMatchesGolden) {

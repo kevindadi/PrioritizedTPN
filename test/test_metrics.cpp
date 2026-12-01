@@ -164,14 +164,28 @@ TEST(MetricsTest, NetWithoutTaskInfoYieldsStructuralOnly) {
 }
 
 TEST(MetricsTest, WcrtCertifiedIntervalBracketsTheExactValue) {
-  const verify::MetricsReport report = analyze(make_single_task_net(true));
+  const lower::LoweredSystem sys = make_single_task_net(true);
+  const verify::MetricsReport exact_report = analyze(sys);
 
-  ASSERT_EQ(report.tasks.size(), 1u);
-  const auto& t = report.tasks.front();
+  ASSERT_EQ(exact_report.tasks.size(), 1u);
+  const auto& t = exact_report.tasks.front();
   EXPECT_EQ(t.wcrt.value, 5);
-  EXPECT_EQ(t.wcrt_lb.value, 3);
-  EXPECT_LE(t.wcrt_lb.value, t.wcrt.value);
-  EXPECT_FALSE(t.wcrt_interval_tight);
+  EXPECT_EQ(t.wcrt_lb.value, 5);
+  EXPECT_TRUE(t.wcrt_interval_tight);
+  EXPECT_TRUE(t.wcrt_exact);
+
+  engine::StateClassExplorer graph(sys.net);
+  graph.build(200);
+  verify::MetricsAnalyzer dp_analyzer(graph.graph(), sys.net, graph.initial_vertex(), &sys.trace,
+                                      /*exact=*/true);
+  dp_analyzer.set_exact_wcrt(false);
+  const verify::MetricsReport dp_report = dp_analyzer.analyze();
+  ASSERT_EQ(dp_report.tasks.size(), 1u);
+  const auto& dp_t = dp_report.tasks.front();
+  EXPECT_EQ(dp_t.wcrt.value, 5);
+  EXPECT_EQ(dp_t.wcrt_lb.value, 3);
+  EXPECT_LE(dp_t.wcrt_lb.value, dp_t.wcrt.value);
+  EXPECT_FALSE(dp_t.wcrt_interval_tight);
 }
 
 lower::LoweredSystem make_starved_task_net() {

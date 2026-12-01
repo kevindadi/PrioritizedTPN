@@ -370,7 +370,7 @@ TEST(DiagnosticsCliTest, DiagnosticsFileReceivesEnvelope) {
 
 TEST(DiagnosticsCliTest, TruncationWithoutCounterexampleIsPerformance) {
   const CliResult result = run_cli(
-      {"tdg", "-f", "test/fixtures/motivating-examples/hw.json", "--diagnostics", "json", "-m", "10"});
+      {"tdg", "-f", "test/fixtures/motivating-examples/hw.json", "--diagnostics", "json", "-m", "5"});
   EXPECT_EQ(5, result.exit_code);
 
   const nlohmann::json envelope = parse_envelope(result.stdout_text);

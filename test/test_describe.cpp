@@ -82,10 +82,27 @@ TEST(DescribeTest, MultiEdgeDirectWiringIsDescribedAsChoice) {
   })";
   const std::string text = describe_json(json);
   ASSERT_FALSE(text.empty());
-  EXPECT_NE(text.find("choice: a -> b | c"), std::string::npos);
-  EXPECT_NE(text.find("only one target is released per completion"), std::string::npos);
+  EXPECT_NE(text.find("broadcast: a -> b, c"), std::string::npos);
+  EXPECT_NE(text.find("every target is released per completion"), std::string::npos);
   EXPECT_NE(text.find("choice: a | c -> b"), std::string::npos);
-  EXPECT_NE(text.find("released by whichever source completes first"), std::string::npos);
+  EXPECT_NE(text.find("released by whichever source completes"), std::string::npos);
+
+  const std::string branch_json = R"({
+    "configuration": {"num_cpus": 1, "cores_per_cpu": 1, "policy": "fixed", "start": ["a"]},
+    "nodes": [
+      {"id": "a", "type": "task", "core": 0, "time": [[1, 1]]},
+      {"id": "b", "type": "task", "core": 0, "time": [[1, 1]]},
+      {"id": "c", "type": "task", "core": 0, "time": [[1, 1]]}
+    ],
+    "edges": [
+      {"source": "a", "target": "b", "kind": "branch"},
+      {"source": "a", "target": "c", "kind": "branch"}
+    ]
+  })";
+  const std::string branch_text = describe_json(branch_json);
+  ASSERT_FALSE(branch_text.empty());
+  EXPECT_NE(branch_text.find("choice: a -> b | c"), std::string::npos);
+  EXPECT_NE(branch_text.find("only one target is released per completion"), std::string::npos);
 }
 
 TEST(DescribeTest, ExplicitForkAndJoinStaySilentAboutChoice) {

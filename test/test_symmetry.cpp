@@ -194,8 +194,8 @@ TEST(SymmetryTest, IdenticalTasksOnDistinctCoresAreQuotiented) {
   EXPECT_EQ(on2->wcrt.value, off2->wcrt.value);
   EXPECT_EQ(on1->wcrt_lb.value, off1->wcrt_lb.value);
   EXPECT_EQ(on2->wcrt_lb.value, off2->wcrt_lb.value);
-  EXPECT_EQ(off1->wcrt_lb.value, 3);
-  EXPECT_EQ(off2->wcrt_lb.value, 3);
+  EXPECT_EQ(off1->wcrt_lb.value, 5);
+  EXPECT_EQ(off2->wcrt_lb.value, 5);
   EXPECT_EQ(on1->bcrt.value, off1->bcrt.value);
   EXPECT_EQ(on2->bcrt.value, off2->bcrt.value);
 }

@@ -114,5 +114,6 @@ add_executable(ptpn
 target_link_libraries(ptpn PRIVATE PTPN_core CLI11::CLI11)
 
 if(BUILD_TESTING)
+  enable_testing()
   add_subdirectory(test)
 endif()
