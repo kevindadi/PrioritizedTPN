@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -52,8 +54,9 @@ const SupportedClassFeatures* supported_class_features(tdg::SchedulePolicy polic
   return it == table.end() ? nullptr : &it->second;
 }
 
-void validate_independent_tasks(const tdg::Graph& graph, const std::string& name,
-                                const SupportedClassFeatures& features) {
+void validate_independent_tasks_for_policy(const tdg::Graph& graph, const std::string& name,
+                                           tdg::SchedulePolicy target_policy,
+                                           const SupportedClassFeatures& features) {
   if (graph.platform.num_cpus < 1) {
     throw UnsupportedClassError(
         name + " requires num_cpus >= 1; configuration has num_cpus = " +
@@ -99,12 +102,15 @@ void validate_independent_tasks(const tdg::Graph& graph, const std::string& name
 
   for (const tdg::Node& node : graph.nodes()) {
     if (tdg::is_fork_or_join(node)) {
-      throw UnsupportedClassError(
-          name + " supported class does not include fork/join nodes: " + tdg::node_id(node),
-          "node:" + tdg::node_id(node));
+      if (graph.policy == target_policy && graph.core_policies.empty()) {
+        throw UnsupportedClassError(
+            name + " supported class does not include fork/join nodes: " + tdg::node_id(node),
+            "node:" + tdg::node_id(node));
+      }
+      continue;
     }
     const auto* task = tdg::as_task(node);
-    if (task == nullptr) {
+    if (task == nullptr || graph.policy_for_core(task->core) != target_policy) {
       continue;
     }
     if (task->core < 0 || task->core >= graph.platform.num_cpus) {
@@ -161,13 +167,17 @@ void validate_independent_tasks(const tdg::Graph& graph, const std::string& name
     }
     const tdg::Node* src = graph.find_node(edge.source);
     const tdg::Node* dst = graph.find_node(edge.target);
-    if (src != nullptr && dst != nullptr && tdg::as_task(*src) != nullptr &&
-        tdg::as_task(*dst) != nullptr) {
-      throw UnsupportedClassError(
-          name + " supported class does not include dependency-driven releases: edge " +
-              edge.source + " -> " + edge.target +
-              " connects two tasks (independent periodic/one-shot tasks only)",
-          "edge:" + edge.source + "->" + edge.target);
+    if (src != nullptr && dst != nullptr) {
+      const auto* dst_task = tdg::as_task(*dst);
+      const auto* src_task = tdg::as_task(*src);
+      if (src_task != nullptr && dst_task != nullptr &&
+          graph.policy_for_core(dst_task->core) == target_policy) {
+        throw UnsupportedClassError(
+            name + " supported class does not include dependency-driven releases: edge " +
+                edge.source + " -> " + edge.target +
+                " connects two tasks (independent periodic/one-shot tasks only)",
+            "edge:" + edge.source + "->" + edge.target);
+      }
     }
   }
 }
@@ -176,7 +186,7 @@ void validate_supported_class(const tdg::Graph& graph, tdg::SchedulePolicy polic
                               const SupportedClassFeatures& features) {
   const std::string name = tdg::to_string(policy);
   if (features.independent_tasks) {
-    validate_independent_tasks(graph, name, features);
+    validate_independent_tasks_for_policy(graph, name, policy, features);
   }
   if (features.single_job_chain) {
     if (graph.platform.task_place_capacity != 1) {
@@ -258,23 +268,61 @@ petri::TimeInterval parse_edge_interval(std::string_view label, std::string_view
   return petri::TimeInterval(earliest, latest);
 }
 
-// Private lowering structure for one task chain, used strictly inside this TU
-// to wire resources and restart-preemption arcs and populate TaskTrace.
-struct TaskChainInternal {
+bool is_zero_interval(const petri::TimeInterval& interval) noexcept {
+  return !interval.left_open && !interval.right_open && interval.earliest == 0 &&
+         interval.latest == 0;
+}
+
+bool is_spin_segment(const tdg::Graph& graph, const tdg::TaskSpec& task, std::size_t seg_idx) {
+  const std::size_t k = task.locks.size();
+  for (std::size_t j = 0; j < k; ++j) {
+    if (graph.lock_kind_of(task.locks[j]) != tdg::LockKind::Spin) {
+      continue;
+    }
+    // Lock j is held over execution segments [j + 1, 2*k - 1 - j] (inclusive).
+    if (seg_idx >= j + 1 && seg_idx <= 2 * k - 1 - j) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool segment_suspendable(const tdg::Graph& graph, const tdg::TaskSpec& task, std::size_t seg_idx) {
+  if (is_spin_segment(graph, task, seg_idx)) {
+    return false;
+  }
+  if (task.time[seg_idx].preemptible.has_value()) {
+    return *task.time[seg_idx].preemptible;
+  }
+  if (task.preemptible.has_value()) {
+    return *task.preemptible;
+  }
+  const tdg::SchedulePolicy core_policy = graph.policy_for_core(task.core);
+  if (core_policy == tdg::SchedulePolicy::Fifo || core_policy == tdg::SchedulePolicy::Unknown) {
+    return false;
+  }
+  return true;
+}
+
+struct TaskLoweringRecord {
   const tdg::TaskSpec* spec = nullptr;
-  std::vector<NetNodeRef> chain;
+  std::vector<PlaceId> entry_places;
   std::vector<TransitionId> exec_transitions;
-  std::vector<std::size_t> exec_chain_indices;
+  std::optional<PlaceId> branch_place;
   TaskTrace trace;
 };
 
-TaskChainInternal lower_task_chain(petri::Net& net, const tdg::TaskSpec& task, bool resume_mode,
-                                   int task_place_capacity, int period) {
+TaskLoweringRecord lower_minimal_task(petri::Net& net, const tdg::Graph& graph,
+                                      const tdg::TaskSpec& task, std::size_t conjunctive_inputs,
+                                      int task_place_capacity, int period) {
   if (task.time.empty()) {
     throw std::runtime_error("Task has no execution segments: " + task.id);
   }
+  if (task.time.size() != 2 * task.locks.size() + 1) {
+    throw std::runtime_error("Task segment count does not match 2*locks+1 for: " + task.id);
+  }
 
-  TaskChainInternal record;
+  TaskLoweringRecord record;
   record.spec = &task;
 
   TaskTrace& tr = record.trace;
@@ -288,28 +336,25 @@ TaskChainInternal lower_task_chain(petri::Net& net, const tdg::TaskSpec& task, b
   const int capacity = task_place_capacity;
   const bool saturate = true;
 
-  const PlaceId entry = net.add_place(task.id + "entry", capacity, saturate);
-  const TransitionId get_core =
-      net.add_transition(task.id + "get_core", immediate_interval(), task.priority, task.core,
-                         /*suspendable=*/false);
-  const PlaceId ready = net.add_place(task.id + "ready", capacity, saturate);
+  const std::size_t entry_count = std::max<std::size_t>(1, conjunctive_inputs);
+  for (std::size_t i = 0; i < entry_count; ++i) {
+    const std::string name =
+        entry_count == 1 ? (task.id + "_ready") : (task.id + "_in_" + std::to_string(i + 1));
+    const PlaceId ep = net.add_place(name, capacity, saturate);
+    record.entry_places.push_back(ep);
+    tr.entry_places.push_back(ep);
+    tr.all_places.push_back(ep);
+    tr.in_flight_places.push_back(ep);
+  }
+  tr.entry_place = record.entry_places.front();
+  tr.exit_place = kInvalidPlace;  // Sink/completion is transition-event-based in L_min.
 
-  net.set_pre_arc(entry, get_core, 1);
-  net.set_post_arc(get_core, ready, 1);
+  const std::size_t k = task.locks.size();
+  std::vector<PlaceId> req_places(k, kInvalidPlace);
+  std::vector<TransitionId> acq_transitions(k, kInvalidTransition);
+  std::vector<std::vector<PlaceId>> active_hold_stack;
 
-  tr.entry_place = entry;
-  tr.all_places.push_back(entry);
-  tr.all_places.push_back(ready);
-  tr.in_flight_places.push_back(entry);
-  tr.in_flight_places.push_back(ready);
-  tr.admitted_places.push_back(ready);
-  tr.all_transitions.push_back(get_core);
-
-  record.chain.push_back(NetNodeRef::of(entry));
-  record.chain.push_back(NetNodeRef::of(get_core));
-  record.chain.push_back(NetNodeRef::of(ready));
-
-  PlaceId current_place = ready;
+  PlaceId current_place = record.entry_places.front();
 
   for (std::size_t seg_idx = 0; seg_idx < task.time.size(); ++seg_idx) {
     const tdg::TimeSegment& seg = task.time[seg_idx];
@@ -317,166 +362,91 @@ TaskChainInternal lower_task_chain(petri::Net& net, const tdg::TaskSpec& task, b
     tr.wcet += seg.max;
 
     const std::string exec_name =
-        task.time.size() == 1 ? task.id + "exec" : task.id + "_exec_" + std::to_string(seg_idx + 1);
-    record.exec_chain_indices.push_back(record.chain.size());
-    const TransitionId exec =
-        net.add_transition(exec_name, petri::TimeInterval(seg.min, seg.max), task.priority,
-                           task.core, resume_mode);
+        task.time.size() == 1 ? (task.id + "_exec")
+                              : (task.id + "_exec_" + std::to_string(seg_idx + 1));
+    const bool susp = segment_suspendable(graph, task, seg_idx);
+    const TransitionId exec = net.add_transition(
+        exec_name, petri::TimeInterval(seg.min, seg.max), task.priority, task.core, susp);
+
+    if (seg_idx == 0) {
+      for (const PlaceId ep : record.entry_places) {
+        net.set_pre_arc(ep, exec, 1);
+      }
+    } else {
+      net.set_pre_arc(current_place, exec, 1);
+    }
+
     record.exec_transitions.push_back(exec);
     tr.exec_transitions.push_back(exec);
     tr.all_transitions.push_back(exec);
 
     const bool is_last = (seg_idx + 1 == task.time.size());
-    const std::string next_name =
-        is_last ? task.id + "exit" : task.id + "_seg_" + std::to_string(seg_idx + 1) + "_done";
-    const PlaceId next_place = net.add_place(next_name, capacity, saturate);
-
-    net.set_pre_arc(current_place, exec, 1);
-    net.set_post_arc(exec, next_place, 1);
-
-    tr.all_places.push_back(next_place);
-    tr.admitted_places.push_back(next_place);
-    if (!is_last) {
-      tr.in_flight_places.push_back(next_place);
-    } else {
-      tr.exit_place = next_place;
-      tr.completion_transitions.push_back(exec);
-    }
-
-    record.chain.push_back(NetNodeRef::of(exec));
-    record.chain.push_back(NetNodeRef::of(next_place));
-    current_place = next_place;
-
-    if (seg_idx < task.locks.size()) {
-      const std::string lock_name = task.id + "_lock_" + std::to_string(seg_idx + 1);
-      const TransitionId lock_trans =
-          net.add_transition(lock_name, immediate_interval(), task.priority, task.core,
-                             /*suspendable=*/false);
+    if (seg_idx < k) {
+      // Acquire lock j = seg_idx after this segment completes.
+      const PlaceId req_place =
+          net.add_place(task.id + "_req_" + std::to_string(seg_idx + 1), capacity, saturate);
+      const TransitionId acq =
+          net.add_transition(task.id + "_acq_" + std::to_string(seg_idx + 1), immediate_interval(),
+                             task.priority, task.core, /*suspendable=*/false);
       const PlaceId hold_place =
           net.add_place(task.id + "_hold_" + std::to_string(seg_idx + 1), capacity, saturate);
 
-      net.set_pre_arc(current_place, lock_trans, 1);
-      net.set_post_arc(lock_trans, hold_place, 1);
+      net.set_post_arc(exec, req_place, 1);
+      net.set_pre_arc(req_place, acq, 1);
+      net.set_post_arc(acq, hold_place, 1);
 
-      tr.all_transitions.push_back(lock_trans);
+      req_places[seg_idx] = req_place;
+      acq_transitions[seg_idx] = acq;
+      active_hold_stack.push_back({hold_place});
+      // Every previously acquired outer lock is also held at req_place and hold_place.
+      for (std::size_t outer = 0; outer < seg_idx; ++outer) {
+        active_hold_stack[outer].push_back(req_place);
+        active_hold_stack[outer].push_back(hold_place);
+      }
+
+      tr.all_places.push_back(req_place);
       tr.all_places.push_back(hold_place);
+      tr.in_flight_places.push_back(req_place);
       tr.in_flight_places.push_back(hold_place);
+      tr.admitted_places.push_back(req_place);
       tr.admitted_places.push_back(hold_place);
+      tr.all_transitions.push_back(acq);
 
-      record.chain.push_back(NetNodeRef::of(lock_trans));
-      record.chain.push_back(NetNodeRef::of(hold_place));
       current_place = hold_place;
+    } else if (!is_last) {
+      // Releases lock j = 2*k - 1 - seg_idx upon completion of this segment.
+      const PlaceId seg_done =
+          net.add_place(task.id + "_seg_" + std::to_string(seg_idx + 1) + "_done", capacity, saturate);
+      net.set_post_arc(exec, seg_done, 1);
+      // Any still-held outer locks remain held in seg_done.
+      const std::size_t releasing_lock = 2 * k - 1 - seg_idx;
+      for (std::size_t outer = 0; outer < releasing_lock; ++outer) {
+        active_hold_stack[outer].push_back(seg_done);
+      }
+
+      tr.all_places.push_back(seg_done);
+      tr.in_flight_places.push_back(seg_done);
+      tr.admitted_places.push_back(seg_done);
+      current_place = seg_done;
+    } else {
+      // Final segment: transition itself is the completion/sink event.
+      tr.completion_transitions.push_back(exec);
     }
   }
 
-  // Build semantic lock spans and mark spin-lock critical sections non-suspendable.
-  const std::size_t chain_len = record.chain.size();
-  for (std::size_t lock_idx = 0; lock_idx < task.locks.size(); ++lock_idx) {
-    const std::size_t acquire_pos = 5 + 4 * lock_idx;
-    const std::size_t release_pos = chain_len - 4 - 2 * lock_idx;
-    if (acquire_pos >= chain_len || release_pos >= chain_len || release_pos <= acquire_pos + 1) {
-      throw std::runtime_error("Task chain layout does not match lock structure for: " + task.id);
-    }
-
-    const PlaceId req_place = record.chain[acquire_pos - 1].as_place();
-    const TransitionId acq_trans = record.chain[acquire_pos].as_transition();
-    const TransitionId rel_trans = record.chain[release_pos].as_transition();
-
+  for (std::size_t j = 0; j < k; ++j) {
+    const std::size_t release_seg = 2 * k - 1 - j;
     LockSpanTrace span;
-    span.lock_name = task.locks[lock_idx];
-    span.request_places.push_back(req_place);
-    span.acquire_transitions.push_back(acq_trans);
-    span.release_transitions.push_back(rel_trans);
-
-    for (std::size_t pos = acquire_pos + 1; pos < release_pos; ++pos) {
-      if (record.chain[pos].is_place()) {
-        span.hold_places.push_back(record.chain[pos].as_place());
-      }
-    }
+    span.lock_name = task.locks[j];
+    span.is_spin = (graph.lock_kind_of(task.locks[j]) == tdg::LockKind::Spin);
+    span.request_places.push_back(req_places[j]);
+    span.acquire_transitions.push_back(acq_transitions[j]);
+    span.hold_places = std::move(active_hold_stack[j]);
+    span.release_transitions.push_back(record.exec_transitions[release_seg]);
     tr.lock_spans.push_back(std::move(span));
-
-    if (tdg::lock_kind_from_name(task.locks[lock_idx]) == tdg::LockKind::Spin) {
-      for (std::size_t seg_idx = 0; seg_idx < record.exec_chain_indices.size(); ++seg_idx) {
-        const std::size_t exec_pos = record.exec_chain_indices[seg_idx];
-        if (exec_pos > acquire_pos && exec_pos <= release_pos) {
-          net.set_suspendable(record.exec_transitions[seg_idx], false);
-        }
-      }
-    }
   }
 
   return record;
-}
-
-void apply_restart_preemption(petri::Net& net, const tdg::Graph& graph,
-                              std::unordered_map<std::string, TaskChainInternal>& chains,
-                              std::size_t& node_index) {
-  std::map<int, std::vector<const tdg::TaskSpec*>> by_core;
-  for (const tdg::TaskSpec* task : graph.tasks()) {
-    by_core[task->core].push_back(task);
-  }
-
-  for (auto& [core_id, tasks] : by_core) {
-    std::sort(tasks.begin(), tasks.end(),
-              [](const tdg::TaskSpec* a, const tdg::TaskSpec* b) {
-                return a->priority > b->priority;
-              });
-    for (std::size_t i = 0; i < tasks.size(); ++i) {
-      const tdg::TaskSpec* high = tasks[i];
-      const auto h_it = chains.find(high->id);
-      if (h_it == chains.end() || h_it->second.chain.size() < 5) {
-        continue;
-      }
-      const auto& h_chain = h_it->second.chain;
-      const PlaceId h_entry = h_chain[0].as_place();
-      const PlaceId h_ready = h_chain[2].as_place();
-
-      for (std::size_t j = i + 1; j < tasks.size(); ++j) {
-        const tdg::TaskSpec* low = tasks[j];
-        if (low->priority >= high->priority) {
-          continue;
-        }
-        const auto l_it = chains.find(low->id);
-        if (l_it == chains.end() || l_it->second.chain.size() < 5) {
-          continue;
-        }
-        const auto& l_chain = l_it->second.chain;
-        net.set_suspendable(l_chain[3].as_transition(), true);
-
-        const PlaceId l_entry = l_chain[0].as_place();
-        const PlaceId l_ready = l_chain[2].as_place();
-        const int preempt_prio = high->priority;
-
-        const std::string preempt_name =
-            high->id + "_restart_preempt_" + low->id + "_" + std::to_string(node_index++);
-        const TransitionId preempt_trans =
-            net.add_transition(preempt_name, immediate_interval(), preempt_prio, high->core, false);
-        net.set_pre_arc(h_entry, preempt_trans, 1);
-        net.set_pre_arc(l_ready, preempt_trans, 1);
-        net.set_post_arc(preempt_trans, h_ready, 1);
-        net.set_post_arc(preempt_trans, l_entry, 1);
-
-        if (!low->locks.empty() && l_chain.size() >= 9) {
-          for (std::size_t lock_idx = 0; lock_idx < low->locks.size(); ++lock_idx) {
-            if (tdg::lock_kind_from_name(low->locks[lock_idx]) == tdg::LockKind::Spin) {
-              break;
-            }
-            const std::size_t exec_idx = l_chain.size() - 2 - 2 * (lock_idx + 1);
-            net.set_suspendable(l_chain[exec_idx].as_transition(), true);
-            const PlaceId lock_preempt_place = l_chain[exec_idx - 1].as_place();
-            const std::string lock_preempt_name = high->id + "_restart_lock_preempt_" + low->id +
-                                                  "_" + std::to_string(node_index++);
-            const TransitionId lock_preempt_trans = net.add_transition(
-                lock_preempt_name, immediate_interval(), preempt_prio, high->core, false);
-            net.set_pre_arc(h_entry, lock_preempt_trans, 1);
-            net.set_pre_arc(lock_preempt_place, lock_preempt_trans, 1);
-            net.set_post_arc(lock_preempt_trans, h_ready, 1);
-            net.set_post_arc(lock_preempt_trans, l_entry, 1);
-          }
-        }
-      }
-    }
-  }
 }
 
 std::optional<std::string> unsupported_subject(const std::string& message,
@@ -522,179 +492,394 @@ LoweredSystem lower_tdg(const tdg::Graph& graph, const LowerOptions& options) {
   tdg::Graph configured = graph;
   if (options.policy_override.has_value()) {
     configured.policy = *options.policy_override;
+    configured.core_policies.clear();
   }
   configured = resolve_policy_priorities(configured);
 
-  if (const SupportedClassFeatures* supported = supported_class_features(configured.policy);
-      supported != nullptr) {
-    validate_supported_class(configured, configured.policy, *supported);
+  std::set<tdg::SchedulePolicy> active_policies{configured.policy};
+  for (const auto& [core, pol] : configured.core_policies) {
+    (void)core;
+    active_policies.insert(pol);
+  }
+  for (const tdg::SchedulePolicy pol : active_policies) {
+    if (const SupportedClassFeatures* supported = supported_class_features(pol);
+        supported != nullptr) {
+      validate_supported_class(configured, pol, *supported);
+    }
   }
 
   LoweredSystem out;
   out.net.set_tie_mode(options.tie_mode);
   out.trace.policy = configured.policy;
+  out.trace.core_policies = configured.core_policies;
+  for (const tdg::EndToEndChain& chain : configured.chains) {
+    out.trace.chains.push_back(ChainTrace{chain.id, chain.tasks, chain.deadline, chain.has_deadline});
+  }
 
-  const bool resume_mode = tdg::is_resume_policy(configured.policy);
+  // Gather active directed edges (non-self, non-dashed).
+  std::vector<const tdg::EdgeSpec*> active_edges;
+  std::unordered_map<std::string, std::vector<const tdg::EdgeSpec*>> in_edges;
+  std::unordered_map<std::string, std::vector<const tdg::EdgeSpec*>> out_edges;
+  for (const tdg::EdgeSpec& edge : configured.edges) {
+    if (edge.is_self_loop() || edge.is_dashed()) {
+      continue;
+    }
+    active_edges.push_back(&edge);
+    out_edges[edge.source].push_back(&edge);
+    in_edges[edge.target].push_back(&edge);
+  }
+
+  std::set<std::string> started_or_periodic;
+  for (const tdg::StartBinding& b : configured.start_bindings) {
+    if (b.tokens > 0) {
+      started_or_periodic.insert(b.task);
+    }
+  }
+  for (const tdg::PeriodicBinding& b : configured.periodic_bindings) {
+    started_or_periodic.insert(b.task);
+  }
+
+  // Determine which explicit fork/join nodes collapse losslessly into direct arcs / conjunctive entries.
+  std::unordered_set<std::string> collapsed_forks;
+  std::unordered_set<std::string> collapsed_joins;
+  std::unordered_map<std::string, std::string> collapsed_join_target;
+
+  for (const tdg::Node& node : configured.nodes()) {
+    const auto* sync = tdg::as_sync(node);
+    if (sync == nullptr) {
+      continue;
+    }
+    const bool zero_ctrl =
+        sync->time.min == 0 && sync->time.max == 0 && (!sync->has_core || sync->core == kControlCore);
+    if (!zero_ctrl) {
+      continue;
+    }
+    const auto& ins = in_edges[sync->id];
+    const auto& outs = out_edges[sync->id];
+    if (sync->kind == tdg::SyncNodeSpec::Kind::Fork) {
+      if (ins.size() == 1 && !outs.empty()) {
+        const auto* src_node = configured.find_node(ins.front()->source);
+        const bool src_is_task = src_node != nullptr && tdg::as_task(*src_node) != nullptr;
+        const bool in_zero =
+            ins.front()->kind == tdg::EdgeKind::Precedence &&
+            is_zero_interval(parse_edge_interval(ins.front()->label, ins.front()->source, sync->id));
+        bool all_out_ok = true;
+        for (const auto* oe : outs) {
+          const auto* dst_node = configured.find_node(oe->target);
+          if (dst_node == nullptr || tdg::as_task(*dst_node) == nullptr ||
+              oe->kind != tdg::EdgeKind::Precedence ||
+              !is_zero_interval(parse_edge_interval(oe->label, sync->id, oe->target))) {
+            all_out_ok = false;
+            break;
+          }
+        }
+        if (src_is_task && in_zero && all_out_ok) {
+          collapsed_forks.insert(sync->id);
+        }
+      }
+    } else if (sync->kind == tdg::SyncNodeSpec::Kind::Join) {
+      if (!ins.empty() && outs.size() == 1) {
+        const auto* oe = outs.front();
+        const auto* dst_node = configured.find_node(oe->target);
+        const auto* dst_task = dst_node != nullptr ? tdg::as_task(*dst_node) : nullptr;
+        const bool out_zero =
+            oe->kind == tdg::EdgeKind::Precedence &&
+            is_zero_interval(parse_edge_interval(oe->label, sync->id, oe->target));
+        const bool dst_clean = dst_task != nullptr && in_edges[dst_task->id].size() == 1 &&
+                               !started_or_periodic.contains(dst_task->id);
+        bool all_in_ok = true;
+        for (const auto* ie : ins) {
+          const auto* src_node = configured.find_node(ie->source);
+          if (src_node == nullptr || tdg::as_task(*src_node) == nullptr ||
+              ie->kind != tdg::EdgeKind::Precedence ||
+              !is_zero_interval(parse_edge_interval(ie->label, ie->source, sync->id))) {
+            all_in_ok = false;
+            break;
+          }
+        }
+        if (out_zero && dst_clean && all_in_ok) {
+          collapsed_joins.insert(sync->id);
+          collapsed_join_target[dst_task->id] = sync->id;
+        }
+      }
+    }
+  }
+
+  // Stage 1: Lower tasks and non-collapsed sync nodes in deterministic declaration order.
   std::size_t node_index = 0;
-  std::unordered_map<std::string, TaskChainInternal> task_chains;
+  std::unordered_map<std::string, TaskLoweringRecord> task_records;
+  std::unordered_map<std::string, TransitionId> sync_transitions;
+  std::unordered_map<std::string, PlaceId> sync_places;
 
-  // Stage 1: Lower vertices in deterministic declaration order.
   for (const tdg::Node& node : configured.nodes()) {
     if (const auto* task = tdg::as_task(node)) {
-      TaskChainInternal record =
-          lower_task_chain(out.net, *task, resume_mode, configured.platform.task_place_capacity,
-                           configured.period_of(task->id));
+      std::size_t conjunctive_inputs = 1;
+      if (const auto cj_it = collapsed_join_target.find(task->id); cj_it != collapsed_join_target.end()) {
+        conjunctive_inputs = std::max<std::size_t>(1, in_edges[cj_it->second].size());
+      } else if (task->join_policy == tdg::JoinPolicy::And && in_edges[task->id].size() >= 2 &&
+                 !started_or_periodic.contains(task->id)) {
+        conjunctive_inputs = in_edges[task->id].size();
+      }
+      TaskLoweringRecord record =
+          lower_minimal_task(out.net, configured, *task, conjunctive_inputs,
+                             configured.platform.task_place_capacity, configured.period_of(task->id));
       out.trace.node_spans.emplace(
-          task->id, std::make_pair(record.chain.front(), record.chain.back()));
-      task_chains.emplace(task->id, std::move(record));
+          task->id, std::make_pair(NetNodeRef::of(record.entry_places.front()),
+                                   NetNodeRef::of(record.exec_transitions.back())));
+      task_records.emplace(task->id, std::move(record));
     } else {
       const auto& sync = std::get<tdg::SyncNodeSpec>(node);
+      if (collapsed_forks.contains(sync.id) || collapsed_joins.contains(sync.id)) {
+        continue;
+      }
       if (sync.kind == tdg::SyncNodeSpec::Kind::Fork) {
         const TransitionId t = out.net.add_transition(
             "Fork" + std::to_string(node_index++),
             petri::TimeInterval(sync.time.min, sync.time.max), sync.priority, sync.core, false);
         const NetNodeRef ref = NetNodeRef::of(t);
         out.trace.node_spans.emplace(sync.id, std::make_pair(ref, ref));
+        sync_transitions.emplace(sync.id, t);
       } else if (sync.kind == tdg::SyncNodeSpec::Kind::Join) {
         const TransitionId t = out.net.add_transition(
             "Join" + std::to_string(node_index++),
             petri::TimeInterval(sync.time.min, sync.time.max), sync.priority, sync.core, false);
         const NetNodeRef ref = NetNodeRef::of(t);
         out.trace.node_spans.emplace(sync.id, std::make_pair(ref, ref));
+        sync_transitions.emplace(sync.id, t);
       } else {
         const PlaceId p = out.net.add_place("Empty" + std::to_string(node_index++), 1);
         const NetNodeRef ref = NetNodeRef::of(p);
         out.trace.node_spans.emplace(sync.id, std::make_pair(ref, ref));
+        sync_places.emplace(sync.id, p);
       }
     }
   }
+
+  // Track slot index for tasks with conjunctive AND-Join entry places.
+  std::unordered_map<std::string, std::size_t> next_entry_slot;
+  const auto allocate_target_place = [&](const std::string& target_id) -> PlaceId {
+    if (auto t_it = task_records.find(target_id); t_it != task_records.end()) {
+      auto& slots = t_it->second.entry_places;
+      std::size_t& idx = next_entry_slot[target_id];
+      const PlaceId p = slots[std::min(idx, slots.size() - 1)];
+      if (idx + 1 < slots.size()) {
+        ++idx;
+      }
+      return p;
+    }
+    if (auto p_it = sync_places.find(target_id); p_it != sync_places.end()) {
+      return p_it->second;
+    }
+    return kInvalidPlace;
+  };
 
   // Stage 2: Lower directed non-dashed non-self edges.
-  for (const tdg::EdgeSpec& edge : configured.edges) {
-    if (edge.is_self_loop() || edge.is_dashed()) {
+  const auto connect_edge = [&](const std::string& src_id, const std::string& dst_id,
+                                const petri::TimeInterval& interval, tdg::EdgeKind kind) {
+    const auto src_task_it = task_records.find(src_id);
+    const auto dst_task_it = task_records.find(dst_id);
+    const auto src_sync_t = sync_transitions.find(src_id);
+    const auto dst_sync_t = sync_transitions.find(dst_id);
+    const auto src_sync_p = sync_places.find(src_id);
+    const auto dst_sync_p = sync_places.find(dst_id);
+
+    const bool src_is_trans = (src_task_it != task_records.end()) || (src_sync_t != sync_transitions.end());
+    const bool dst_is_trans = (dst_sync_t != sync_transitions.end());
+    const bool src_is_place = (src_sync_p != sync_places.end());
+    const bool dst_is_place = (dst_task_it != task_records.end()) || (dst_sync_p != sync_places.end());
+
+    if ((!src_is_trans && !src_is_place) || (!dst_is_trans && !dst_is_place)) {
+      throw std::runtime_error("Node mapping not found for edge: " + src_id + " -> " + dst_id);
+    }
+
+    if (kind == tdg::EdgeKind::Branch && src_task_it != task_records.end() && dst_is_place) {
+      TaskLoweringRecord& src_rec = src_task_it->second;
+      const TransitionId src_last = src_rec.exec_transitions.back();
+      if (!src_rec.branch_place.has_value()) {
+        const PlaceId bp = out.net.add_place(
+            src_id + "_branch", configured.platform.task_place_capacity, true);
+        out.net.set_post_arc(src_last, bp, 1);
+        src_rec.branch_place = bp;
+      }
+      const PlaceId dst_p = allocate_target_place(dst_id);
+      const TransitionId br = out.net.add_transition(
+          src_id + "_branch_" + dst_id + "_" + std::to_string(node_index++), interval, 0,
+          kControlCore, false);
+      out.net.set_pre_arc(*src_rec.branch_place, br, 1);
+      out.net.set_post_arc(br, dst_p, 1);
+      return;
+    }
+
+    if (src_is_trans && dst_is_place) {
+      const TransitionId src_t = (src_task_it != task_records.end())
+                                     ? src_task_it->second.exec_transitions.back()
+                                     : src_sync_t->second;
+      const PlaceId dst_p = allocate_target_place(dst_id);
+      if (is_zero_interval(interval)) {
+        // Lossless zero-delay arc fusion directly onto the completion transition!
+        out.net.set_post_arc(src_t, dst_p, 1);
+      } else {
+        const PlaceId buf = out.net.add_place(
+            src_id + "_to_" + dst_id + "_buf", configured.platform.task_place_capacity, true);
+        const TransitionId bridge = out.net.add_transition(
+            src_id + "_to_" + dst_id, interval, 0, kControlCore, false);
+        out.net.set_post_arc(src_t, buf, 1);
+        out.net.set_pre_arc(buf, bridge, 1);
+        out.net.set_post_arc(bridge, dst_p, 1);
+      }
+      return;
+    }
+
+    if (src_is_place && dst_is_trans) {
+      out.net.set_pre_arc(src_sync_p->second, dst_sync_t->second, 1);
+      return;
+    }
+
+    if (src_is_place && dst_is_place) {
+      const PlaceId dst_p = allocate_target_place(dst_id);
+      const TransitionId bridge = out.net.add_transition(
+          src_id + "_to_" + dst_id, interval, 0, kControlCore, false);
+      out.net.set_pre_arc(src_sync_p->second, bridge, 1);
+      out.net.set_post_arc(bridge, dst_p, 1);
+      return;
+    }
+
+    // Transition -> non-collapsed Fork/Join transition: insert a buffer place.
+    const TransitionId src_t = (src_task_it != task_records.end())
+                                   ? src_task_it->second.exec_transitions.back()
+                                   : src_sync_t->second;
+    const TransitionId dst_t = dst_sync_t->second;
+    const PlaceId buf = out.net.add_place(
+        src_id + "_to_" + dst_id + "_buf", configured.platform.task_place_capacity, true);
+    out.net.set_post_arc(src_t, buf, 1);
+    if (is_zero_interval(interval)) {
+      out.net.set_pre_arc(buf, dst_t, 1);
+    } else {
+      const PlaceId buf2 = out.net.add_place(
+          src_id + "_to_" + dst_id + "_ready", configured.platform.task_place_capacity, true);
+      const TransitionId delay = out.net.add_transition(
+          src_id + "_to_" + dst_id, interval, 0, kControlCore, false);
+      out.net.set_pre_arc(buf, delay, 1);
+      out.net.set_post_arc(delay, buf2, 1);
+      out.net.set_pre_arc(buf2, dst_t, 1);
+    }
+  };
+
+  // Wire collapsed forks first, then normal edges, then collapsed joins.
+  for (const std::string& fork_id : collapsed_forks) {
+    const std::string& src_id = in_edges[fork_id].front()->source;
+    for (const auto* oe : out_edges[fork_id]) {
+      connect_edge(src_id, oe->target, immediate_interval(), tdg::EdgeKind::Precedence);
+    }
+  }
+  for (const tdg::EdgeSpec* edge : active_edges) {
+    if (collapsed_forks.contains(edge->source) || collapsed_forks.contains(edge->target) ||
+        collapsed_joins.contains(edge->source) || collapsed_joins.contains(edge->target)) {
       continue;
     }
-    const auto src_span_it = out.trace.node_spans.find(edge.source);
-    const auto dst_span_it = out.trace.node_spans.find(edge.target);
-    const tdg::Node* src_node = configured.find_node(edge.source);
-    const tdg::Node* dst_node = configured.find_node(edge.target);
-    if (src_span_it == out.trace.node_spans.end() || dst_span_it == out.trace.node_spans.end() ||
-        src_node == nullptr || dst_node == nullptr) {
-      throw std::runtime_error("Node mapping not found for edge: " + edge.source + " -> " +
-                               edge.target);
-    }
-
-    const bool src_ctrl = tdg::is_fork_or_join(*src_node);
-    const bool dst_ctrl = tdg::is_fork_or_join(*dst_node);
-    if (src_ctrl && dst_ctrl) {
-      throw std::runtime_error("Invalid TDG edge between transition nodes: " + edge.source +
-                               " -> " + edge.target);
-    }
-
-    const NetNodeRef src_exit = src_span_it->second.second;
-    const NetNodeRef dst_entry = dst_span_it->second.first;
-    if (src_ctrl) {
-      if (!src_exit.is_transition() || !dst_entry.is_place()) {
-        throw std::runtime_error("Incompatible node kinds for edge: " + edge.source + " -> " +
-                                 edge.target);
-      }
-      out.net.set_post_arc(src_exit.as_transition(), dst_entry.as_place(), 1);
-    } else if (dst_ctrl) {
-      if (!src_exit.is_place() || !dst_entry.is_transition()) {
-        throw std::runtime_error("Incompatible node kinds for edge: " + edge.source + " -> " +
-                                 edge.target);
-      }
-      out.net.set_pre_arc(src_exit.as_place(), dst_entry.as_transition(), 1);
-    } else {
-      if (!src_exit.is_place() || !dst_entry.is_place()) {
-        throw std::runtime_error("Incompatible node kinds for edge: " + edge.source + " -> " +
-                                 edge.target);
-      }
-      const petri::TimeInterval interval = parse_edge_interval(edge.label, edge.source, edge.target);
-      const TransitionId bridge = out.net.add_transition(
-          edge.source + "_to_" + edge.target, interval, 0, kControlCore, false);
-      out.net.set_pre_arc(src_exit.as_place(), bridge, 1);
-      out.net.set_post_arc(bridge, dst_entry.as_place(), 1);
+    const petri::TimeInterval interval = parse_edge_interval(edge->label, edge->source, edge->target);
+    connect_edge(edge->source, edge->target, interval, edge->kind);
+  }
+  for (const std::string& join_id : collapsed_joins) {
+    const std::string& dst_id = out_edges[join_id].front()->target;
+    for (const auto* ie : in_edges[join_id]) {
+      connect_edge(ie->source, dst_id, immediate_interval(), tdg::EdgeKind::Precedence);
     }
   }
 
-  // Stage 3: Bindings (start markings, periodic releases, sink consumers).
+  // Stage 3: Bindings (start markings, periodic/offset/jitter/sporadic releases).
+  // Note: sink tasks naturally consume their tokens via empty post-arcs (no _consume needed).
   for (const tdg::StartBinding& start : configured.start_bindings) {
-    const auto span_it = out.trace.node_spans.find(start.task);
-    if (span_it == out.trace.node_spans.end()) {
-      spdlog::warn("[LOWER] Start task not found in node map: {}", start.task);
+    const auto rec_it = task_records.find(start.task);
+    if (rec_it == task_records.end()) {
+      const auto span_it = out.trace.node_spans.find(start.task);
+      if (span_it != out.trace.node_spans.end() && start.tokens > 0 &&
+          span_it->second.first.is_place()) {
+        out.net.set_initial_marking(span_it->second.first.as_place(), start.tokens);
+      } else {
+        spdlog::warn("[LOWER] Start task not found in node map: {}", start.task);
+      }
       continue;
     }
-    if (start.tokens > 0 && span_it->second.first.is_place()) {
-      out.net.set_initial_marking(span_it->second.first.as_place(), start.tokens);
+    if (start.tokens > 0) {
+      for (const PlaceId ep : rec_it->second.entry_places) {
+        out.net.set_initial_marking(ep, start.tokens);
+      }
     }
   }
 
   for (const tdg::PeriodicBinding& periodic : configured.periodic_bindings) {
-    const auto chain_it = task_chains.find(periodic.task);
-    if (chain_it == task_chains.end()) {
+    const auto rec_it = task_records.find(periodic.task);
+    if (rec_it == task_records.end()) {
       spdlog::warn("[LOWER] Periodic task not found: {}", periodic.task);
       continue;
     }
+    TaskTrace& tr = rec_it->second.trace;
     const PlaceId period_place =
         out.net.add_place(periodic.task + "_period", 1, /*saturate=*/true);
+    const petri::TimeInterval fire_interval =
+        periodic.sporadic ? petri::TimeInterval(periodic.period, kInfTime)
+                          : petri::TimeInterval(periodic.period, periodic.period);
     const TransitionId fire = out.net.add_transition(
-        periodic.task + "_fire", petri::TimeInterval(periodic.period, periodic.period), 0,
-        kControlCore, false);
-    out.net.set_initial_marking(period_place, 1);
+        periodic.task + "_fire", fire_interval, 0, kControlCore, false);
     out.net.set_pre_arc(period_place, fire, 1);
     out.net.set_post_arc(fire, period_place, 1);
-    out.net.set_post_arc(fire, chain_it->second.trace.entry_place, 1);
-    chain_it->second.trace.period_place = period_place;
-    chain_it->second.trace.periodic_transition = fire;
-  }
+    tr.period_place = period_place;
+    tr.periodic_transition = fire;
+    tr.release_places.push_back(period_place);
+    tr.release_transitions.push_back(fire);
 
-  std::set<std::string> consume_tasks;
-  for (const tdg::Node& node : configured.nodes()) {
-    if (const auto* task = tdg::as_task(node)) {
-      if (!configured.has_outgoing_edge(task->id)) {
-        consume_tasks.insert(task->id);
+    // Optional jitter stage between release and task entry.
+    PlaceId release_target_place = kInvalidPlace;
+    if (periodic.jitter > 0 && !periodic.sporadic) {
+      const PlaceId jp = out.net.add_place(
+          periodic.task + "_jitter_p", configured.platform.task_place_capacity, true);
+      const TransitionId jt = out.net.add_transition(
+          periodic.task + "_jitter", petri::TimeInterval(0, periodic.jitter), 0, kControlCore,
+          false);
+      out.net.set_pre_arc(jp, jt, 1);
+      for (const PlaceId ep : rec_it->second.entry_places) {
+        out.net.set_post_arc(jt, ep, 1);
+      }
+      tr.release_places.push_back(jp);
+      tr.release_transitions.push_back(jt);
+      out.net.set_post_arc(fire, jp, 1);
+      release_target_place = jp;
+    } else {
+      for (const PlaceId ep : rec_it->second.entry_places) {
+        out.net.set_post_arc(fire, ep, 1);
       }
     }
-  }
-  consume_tasks.insert(configured.end_tasks.begin(), configured.end_tasks.end());
-  for (const std::string& task_name : consume_tasks) {
-    const auto span_it = out.trace.node_spans.find(task_name);
-    if (span_it == out.trace.node_spans.end() || !span_it->second.second.is_place()) {
-      continue;
-    }
-    const TransitionId consume =
-        out.net.add_transition(task_name + "_consume", immediate_interval(), 0, kControlCore, false);
-    out.net.set_pre_arc(span_it->second.second.as_place(), consume, 1);
-  }
 
-  // Stage 4: Preemption strategy (only FixedRestart adds structural preempt arcs).
-  if (configured.policy == tdg::SchedulePolicy::FixedRestart) {
-    apply_restart_preemption(out.net, configured, task_chains, node_index);
-  }
-
-  // Stage 5: Resources (CPU places for non-resume policies, lock places for all).
-  if (!resume_mode) {
-    for (int core = 0; core < configured.platform.num_cpus; ++core) {
-      const PlaceId cpu_place =
-          out.net.add_place("core" + std::to_string(core), configured.platform.cores_per_cpu);
-      out.net.set_initial_marking(cpu_place, configured.platform.cores_per_cpu);
-      out.trace.cpu_places.push_back(cpu_place);
-    }
-    for (const tdg::TaskSpec* task : graph.tasks()) {
-      const auto chain_it = task_chains.find(task->id);
-      if (chain_it == task_chains.end() || chain_it->second.chain.size() < 5) {
-        continue;
+    if (periodic.offset > 0) {
+      // Phase-shifted activation: first release at [offset, offset + jitter] (or [offset, inf) if sporadic).
+      out.net.set_initial_marking(period_place, 0);
+      const PlaceId op = out.net.add_place(periodic.task + "_offset_p", 1, /*saturate=*/true);
+      const int off_max = periodic.sporadic ? kInfTime : (periodic.offset + periodic.jitter);
+      const TransitionId ot = out.net.add_transition(
+          periodic.task + "_offset_fire", petri::TimeInterval(periodic.offset, off_max), 0,
+          kControlCore, false);
+      out.net.set_initial_marking(op, 1);
+      out.net.set_pre_arc(op, ot, 1);
+      out.net.set_post_arc(ot, period_place, 1);
+      if (release_target_place.is_valid()) {
+        out.net.set_post_arc(ot, release_target_place, 1);
+      } else {
+        for (const PlaceId ep : rec_it->second.entry_places) {
+          out.net.set_post_arc(ot, ep, 1);
+        }
       }
-      const auto& chain = chain_it->second.chain;
-      const PlaceId cpu_place = out.trace.cpu_places[static_cast<std::size_t>(task->core)];
-      out.net.set_pre_arc(cpu_place, chain[1].as_transition(), 1);
-      out.net.set_post_arc(chain[chain.size() - 2].as_transition(), cpu_place, 1);
+      tr.release_places.push_back(op);
+      tr.release_transitions.push_back(ot);
+    } else {
+      out.net.set_initial_marking(period_place, 1);
     }
-  } else {
-    for (int cpu = 0; cpu < configured.platform.num_cpus; ++cpu) {
-      out.net.set_core_parallelism(cpu, 1);
-    }
+  }
+
+  // Stage 4: Core parallelism (native engine preemption & T_S / T_NS core-lock, zero CPU places)
+  // and Lock places.
+  for (int cpu = 0; cpu < configured.platform.num_cpus; ++cpu) {
+    out.net.set_core_parallelism(cpu, configured.platform.cores_per_cpu);
   }
 
   const std::set<std::string> all_locks = configured.collect_all_locks();
@@ -704,25 +889,27 @@ LoweredSystem lower_tdg(const tdg::Graph& graph, const LowerOptions& options) {
     out.trace.lock_places.emplace(lock_name, lock_place);
   }
 
-  for (auto& [task_name, record] : task_chains) {
+  for (auto& [task_name, record] : task_records) {
+    (void)task_name;
     for (LockSpanTrace& span : record.trace.lock_spans) {
       const auto lock_it = out.trace.lock_places.find(span.lock_name);
       if (lock_it == out.trace.lock_places.end()) {
         throw std::runtime_error("Lock place not found: " + span.lock_name);
       }
       span.lock_place = lock_it->second;
-      for (TransitionId acq : span.acquire_transitions) {
+      for (const TransitionId acq : span.acquire_transitions) {
         out.net.set_pre_arc(lock_it->second, acq, 1);
       }
-      for (TransitionId rel : span.release_transitions) {
+      for (const TransitionId rel : span.release_transitions) {
         out.net.set_post_arc(rel, lock_it->second, 1);
       }
     }
   }
 
   // Finalize LoweringTrace in deterministic task-name order.
-  out.trace.tasks.reserve(task_chains.size());
-  for (auto& [name, record] : task_chains) {
+  out.trace.tasks.reserve(task_records.size());
+  for (auto& [name, record] : task_records) {
+    (void)name;
     out.trace.tasks.push_back(std::move(record.trace));
   }
   std::sort(out.trace.tasks.begin(), out.trace.tasks.end(),

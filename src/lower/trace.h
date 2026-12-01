@@ -19,6 +19,7 @@ namespace ptpn::lower {
 // these semantic sets instead of assuming fixed chain positional offsets.
 struct LockSpanTrace {
   std::string lock_name;
+  bool is_spin = false;
   PlaceId lock_place = kInvalidPlace;
   std::vector<PlaceId> request_places;
   std::vector<TransitionId> acquire_transitions;
@@ -38,9 +39,12 @@ struct TaskTrace {
   std::vector<std::string> locks;
 
   PlaceId entry_place = kInvalidPlace;
+  std::vector<PlaceId> entry_places;
   PlaceId exit_place = kInvalidPlace;
   std::optional<TransitionId> periodic_transition;
   std::optional<PlaceId> period_place;
+  std::vector<PlaceId> release_places;
+  std::vector<TransitionId> release_transitions;
 
   // All task-owned places (excluding shared CPU/lock resources and period_place).
   std::vector<PlaceId> all_places;
@@ -59,15 +63,29 @@ struct TaskTrace {
   std::vector<LockSpanTrace> lock_spans;
 };
 
+struct ChainTrace {
+  std::string id;
+  std::vector<std::string> tasks;
+  int deadline = 0;
+  bool has_deadline = false;
+};
+
 // Complete semantic source-mapping produced by TDG -> PTPN lowering.
 // `tasks` is sorted deterministically by `TaskTrace::name`.
 struct LoweringTrace {
   tdg::SchedulePolicy policy = tdg::SchedulePolicy::Fixed;
+  std::unordered_map<int, tdg::SchedulePolicy> core_policies;
   std::vector<TaskTrace> tasks;
   std::unordered_map<std::string, TaskId> task_by_name;
   std::vector<PlaceId> cpu_places;
   std::unordered_map<std::string, PlaceId> lock_places;
   std::unordered_map<std::string, std::pair<NetNodeRef, NetNodeRef>> node_spans;
+  std::vector<ChainTrace> chains;
+
+  [[nodiscard]] tdg::SchedulePolicy policy_for_core(int core) const noexcept {
+    const auto it = core_policies.find(core);
+    return it == core_policies.end() ? policy : it->second;
+  }
 
   [[nodiscard]] const TaskTrace* find_task(std::string_view name) const noexcept {
     const auto it = task_by_name.find(std::string(name));
