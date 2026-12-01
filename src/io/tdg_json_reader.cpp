@@ -161,14 +161,117 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
     if (cfg.contains("shared_locks")) {
       if (!cfg["shared_locks"].is_array()) {
         return fail_schema("'configuration.shared_locks' must be an array", "config:shared_locks",
-                           "list shared lock names as an array of strings");
+                           "list shared lock names as an array of strings or {id, kind} objects");
       }
       for (const auto& lock : cfg["shared_locks"]) {
-        if (!lock.is_string()) {
-          return fail_schema("entries in 'configuration.shared_locks' must be strings",
-                             "config:shared_locks", "use string lock names");
+        if (lock.is_string()) {
+          graph.shared_locks.push_back(lock.get<std::string>());
+        } else if (lock.is_object()) {
+          if (!lock.contains("id") || !lock["id"].is_string()) {
+            return fail_schema("object entries in 'configuration.shared_locks' require string 'id'",
+                               "config:shared_locks", "provide {\"id\": \"...\", \"kind\": \"mutex|spin\"}");
+          }
+          tdg::ResourceSpec res;
+          res.id = lock["id"].get<std::string>();
+          if (lock.contains("kind")) {
+            if (!lock["kind"].is_string()) {
+              return fail_schema("'configuration.shared_locks[].kind' must be a string",
+                                 "lock:" + res.id, "use \"mutex\" or \"spin\"");
+            }
+            res.raw_kind = lock["kind"].get<std::string>();
+            if (res.raw_kind == "mutex") {
+              res.kind = tdg::LockKind::Mutex;
+            } else if (res.raw_kind == "spin" || res.raw_kind == "spinlock") {
+              res.kind = tdg::LockKind::Spin;
+            } else {
+              res.kind = tdg::LockKind::Unknown;
+            }
+          } else {
+            res.kind = tdg::lock_kind_from_name(res.id);
+          }
+          graph.shared_locks.push_back(res.id);
+          graph.resources.push_back(std::move(res));
+        } else {
+          return fail_schema("entries in 'configuration.shared_locks' must be strings or objects",
+                             "config:shared_locks", "use string lock names or {id, kind} objects");
         }
-        graph.shared_locks.push_back(lock.get<std::string>());
+      }
+    }
+    if (cfg.contains("resources")) {
+      if (!cfg["resources"].is_array()) {
+        return fail_schema("'configuration.resources' must be an array", "config:resources",
+                           "provide resources as an array of {id, kind} objects");
+      }
+      for (const auto& entry : cfg["resources"]) {
+        if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
+          return fail_schema("each entry in 'configuration.resources' must have string 'id'",
+                             "config:resources", "provide {\"id\": \"...\", \"kind\": \"mutex|spin\"}");
+        }
+        tdg::ResourceSpec res;
+        res.id = entry["id"].get<std::string>();
+        if (entry.contains("kind")) {
+          if (!entry["kind"].is_string()) {
+            return fail_schema("'configuration.resources[].kind' must be a string",
+                               "lock:" + res.id, "use \"mutex\" or \"spin\"");
+          }
+          res.raw_kind = entry["kind"].get<std::string>();
+          if (res.raw_kind == "mutex") {
+            res.kind = tdg::LockKind::Mutex;
+          } else if (res.raw_kind == "spin" || res.raw_kind == "spinlock") {
+            res.kind = tdg::LockKind::Spin;
+          } else {
+            res.kind = tdg::LockKind::Unknown;
+          }
+        } else {
+          res.kind = tdg::lock_kind_from_name(res.id);
+        }
+        graph.shared_locks.push_back(res.id);
+        graph.resources.push_back(std::move(res));
+      }
+    }
+    if (cfg.contains("core_policies")) {
+      const auto& cp = cfg["core_policies"];
+      if (cp.is_object()) {
+        for (const auto& [key, val] : cp.items()) {
+          int core_id = -1;
+          try {
+            std::size_t consumed = 0;
+            core_id = std::stoi(key, &consumed);
+            if (consumed != key.size()) {
+              return fail_schema("'configuration.core_policies' keys must be integer core IDs",
+                                 "config:core_policies", "use core index keys like \"0\": \"rm\"");
+            }
+          } catch (const std::exception&) {
+            return fail_schema("'configuration.core_policies' keys must be integer core IDs",
+                               "config:core_policies", "use core index keys like \"0\": \"rm\"");
+          }
+          if (!val.is_string()) {
+            return fail_schema("'configuration.core_policies' values must be policy strings",
+                               "config:core_policies", "use policy names like \"rm\" or \"edf\"");
+          }
+          const std::string raw = val.get<std::string>();
+          graph.raw_core_policies[core_id] = raw;
+          graph.core_policies[core_id] = tdg::parse_schedule_policy(raw);
+        }
+      } else if (cp.is_array()) {
+        for (const auto& item : cp) {
+          if (!item.is_object() || !item.contains("core") || !item.contains("policy") ||
+              !item["policy"].is_string()) {
+            return fail_schema("'configuration.core_policies' array items require {core, policy}",
+                               "config:core_policies", "provide {\"core\": 0, \"policy\": \"rm\"}");
+          }
+          int core_id = -1;
+          if (!checked_int(item["core"], core_id)) {
+            return fail_schema("'configuration.core_policies[].core' must be an integer",
+                               "config:core_policies", "set core to a valid integer");
+          }
+          const std::string raw = item["policy"].get<std::string>();
+          graph.raw_core_policies[core_id] = raw;
+          graph.core_policies[core_id] = tdg::parse_schedule_policy(raw);
+        }
+      } else {
+        return fail_schema("'configuration.core_policies' must be an object or array",
+                           "config:core_policies", "provide {\"0\": \"rm\"} or [{\"core\": 0, \"policy\": \"rm\"}]");
       }
     }
     if (cfg.contains("start")) {
@@ -231,6 +334,69 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
           return fail_schema("'configuration.periodic.period' must be an integer",
                              "config:periodic", "set period to a positive integer");
         }
+        if (entry.contains("offset")) {
+          if (!checked_int(entry["offset"], binding.offset)) {
+            return fail_schema("'configuration.periodic.offset' must be an integer",
+                               "config:periodic", "set offset to a non-negative integer");
+          }
+        }
+        if (entry.contains("jitter")) {
+          if (!checked_int(entry["jitter"], binding.jitter)) {
+            return fail_schema("'configuration.periodic.jitter' must be an integer",
+                               "config:periodic", "set jitter to a non-negative integer");
+          }
+        }
+        if (entry.contains("sporadic")) {
+          if (!entry["sporadic"].is_boolean()) {
+            return fail_schema("'configuration.periodic.sporadic' must be a boolean",
+                               "config:periodic", "set sporadic to true or false");
+          }
+          binding.sporadic = entry["sporadic"].get<bool>();
+        }
+        graph.periodic_bindings.push_back(std::move(binding));
+      }
+    }
+    if (cfg.contains("sporadic")) {
+      if (!cfg["sporadic"].is_array()) {
+        return fail_schema("'configuration.sporadic' must be an array", "config:sporadic",
+                           "provide sporadic bindings as an array of {task, min_inter_arrival}");
+      }
+      for (const auto& entry : cfg["sporadic"]) {
+        if (!entry.is_object() || !entry.contains("task") || !entry["task"].is_string()) {
+          return fail_schema(
+              "'configuration.sporadic' entries must be objects with 'task' and 'min_inter_arrival'",
+              "config:sporadic", "provide {task, min_inter_arrival} objects");
+        }
+        tdg::PeriodicBinding binding;
+        binding.task = entry["task"].get<std::string>();
+        binding.sporadic = true;
+        if (entry.contains("min_inter_arrival")) {
+          if (!checked_int(entry["min_inter_arrival"], binding.period)) {
+            return fail_schema("'configuration.sporadic.min_inter_arrival' must be an integer",
+                               "config:sporadic", "set min_inter_arrival to a positive integer");
+          }
+        } else if (entry.contains("period")) {
+          if (!checked_int(entry["period"], binding.period)) {
+            return fail_schema("'configuration.sporadic.period' must be an integer",
+                               "config:sporadic", "set period to a positive integer");
+          }
+        } else {
+          return fail_schema(
+              "'configuration.sporadic' entries require 'min_inter_arrival' or 'period'",
+              "config:sporadic", "provide {task, min_inter_arrival}");
+        }
+        if (entry.contains("offset")) {
+          if (!checked_int(entry["offset"], binding.offset)) {
+            return fail_schema("'configuration.sporadic.offset' must be an integer",
+                               "config:sporadic", "set offset to a non-negative integer");
+          }
+        }
+        if (entry.contains("jitter")) {
+          if (!checked_int(entry["jitter"], binding.jitter)) {
+            return fail_schema("'configuration.sporadic.jitter' must be an integer",
+                               "config:sporadic", "set jitter to a non-negative integer");
+          }
+        }
         graph.periodic_bindings.push_back(std::move(binding));
       }
     }
@@ -263,14 +429,41 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                              "represent 'time' as an array of [min, max] pairs");
         }
         for (const auto& seg_json : node_json["time"]) {
-          if (!seg_json.is_array() || seg_json.size() != 2) {
-            return fail_schema("node '" + id + "' time interval must be a 2-element [min, max]",
-                               "node:" + id, "use [min, max] integer arrays");
-          }
           tdg::TimeSegment seg;
-          if (!checked_int(seg_json[0], seg.min) || !checked_int(seg_json[1], seg.max)) {
-            return fail_schema("node '" + id + "' time interval endpoints must be integers",
-                               "node:" + id, "use integer [min, max] bounds");
+          if (seg_json.is_array()) {
+            if (seg_json.size() < 2 || seg_json.size() > 3) {
+              return fail_schema(
+                  "node '" + id + "' time interval must be [min, max] or [min, max, preemptible]",
+                  "node:" + id, "use [min, max] integer arrays");
+            }
+            if (!checked_int(seg_json[0], seg.min) || !checked_int(seg_json[1], seg.max)) {
+              return fail_schema("node '" + id + "' time interval endpoints must be integers",
+                                 "node:" + id, "use integer [min, max] bounds");
+            }
+            if (seg_json.size() == 3) {
+              if (!seg_json[2].is_boolean()) {
+                return fail_schema("node '" + id + "' segment preemptible flag must be a boolean",
+                                   "node:" + id, "use true or false for segment preemptible");
+              }
+              seg.preemptible = seg_json[2].get<bool>();
+            }
+          } else if (seg_json.is_object()) {
+            if (!seg_json.contains("min") || !seg_json.contains("max") ||
+                !checked_int(seg_json["min"], seg.min) || !checked_int(seg_json["max"], seg.max)) {
+              return fail_schema(
+                  "node '" + id + "' time object must have integer 'min' and 'max'",
+                  "node:" + id, "use {\"min\": a, \"max\": b}");
+            }
+            if (seg_json.contains("preemptible")) {
+              if (!seg_json["preemptible"].is_boolean()) {
+                return fail_schema("node '" + id + "' segment preemptible flag must be a boolean",
+                                   "node:" + id, "use true or false for segment preemptible");
+              }
+              seg.preemptible = seg_json["preemptible"].get<bool>();
+            }
+          } else {
+            return fail_schema("node '" + id + "' time interval must be [min, max] or {min, max}",
+                               "node:" + id, "use [min, max] integer arrays");
           }
           parsed_time.push_back(seg);
         }
@@ -357,6 +550,31 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
           }
           task.wcet.artifact = node_json["wcet_artifact"].get<std::string>();
         }
+        if (node_json.contains("preemptible")) {
+          if (!node_json["preemptible"].is_boolean()) {
+            return fail_schema("node '" + id + "' field 'preemptible' must be a boolean",
+                               "task:" + id, "set preemptible to true or false");
+          }
+          task.preemptible = node_json["preemptible"].get<bool>();
+        }
+        const char* join_key = node_json.contains("join_policy")
+                                   ? "join_policy"
+                                   : (node_json.contains("join") ? "join" : nullptr);
+        if (join_key != nullptr) {
+          if (!node_json[join_key].is_string()) {
+            return fail_schema("node '" + id + "' field '" + join_key + "' must be a string",
+                               "task:" + id, "set join_policy to \"or\" or \"and\"");
+          }
+          const std::string jp = node_json[join_key].get<std::string>();
+          if (jp == "and" || jp == "all") {
+            task.join_policy = tdg::JoinPolicy::And;
+          } else if (jp == "or" || jp == "any") {
+            task.join_policy = tdg::JoinPolicy::Or;
+          } else {
+            return fail_schema("node '" + id + "' unknown join_policy: '" + jp + "'",
+                               "task:" + id, "use \"or\" (any) or \"and\" (all)");
+          }
+        }
 
         graph.add_task(std::move(task));
       } else {
@@ -416,7 +634,67 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
       if (edge_json.contains("style") && edge_json["style"].is_string()) {
         edge.style = edge_json["style"].get<std::string>();
       }
+      if (edge_json.contains("kind")) {
+        if (!edge_json["kind"].is_string()) {
+          return fail_schema("edge '" + edge.source + " -> " + edge.target + "' kind must be a string",
+                             "edge:" + edge.source + "->" + edge.target,
+                             "use \"precedence\" or \"branch\"");
+        }
+        edge.raw_kind = edge_json["kind"].get<std::string>();
+        if (edge.raw_kind == "branch" || edge.raw_kind == "xor" || edge.raw_kind == "choice") {
+          edge.kind = tdg::EdgeKind::Branch;
+        } else if (edge.raw_kind == "precedence" || edge.raw_kind == "and" ||
+                   edge.raw_kind == "default") {
+          edge.kind = tdg::EdgeKind::Precedence;
+        } else {
+          return fail_schema("unknown edge kind '" + edge.raw_kind + "'",
+                             "edge:" + edge.source + "->" + edge.target,
+                             "use \"precedence\" or \"branch\"");
+        }
+      }
       graph.edges.push_back(std::move(edge));
+    }
+  }
+
+  const auto parse_chains_array = [&](const nlohmann::json& chains_json) -> Result<void> {
+    if (!chains_json.is_array()) {
+      return Result<void>::failure("'chains' must be an array");
+    }
+    for (const auto& item : chains_json) {
+      if (!item.is_object() || !item.contains("id") || !item["id"].is_string() ||
+          !item.contains("tasks") || !item["tasks"].is_array()) {
+        return Result<void>::failure(
+            "each chain must be an object with string 'id' and array 'tasks'");
+      }
+      tdg::EndToEndChain chain;
+      chain.id = item["id"].get<std::string>();
+      for (const auto& t : item["tasks"]) {
+        if (!t.is_string()) {
+          return Result<void>::failure("chain '" + chain.id + "' tasks must be task ID strings");
+        }
+        chain.tasks.push_back(t.get<std::string>());
+      }
+      if (item.contains("deadline")) {
+        if (!checked_int(item["deadline"], chain.deadline)) {
+          return Result<void>::failure("chain '" + chain.id + "' deadline must be an integer");
+        }
+        chain.has_deadline = true;
+      }
+      graph.chains.push_back(std::move(chain));
+    }
+    return Result<void>::success();
+  };
+  if (root.contains("configuration") && root["configuration"].is_object() &&
+      root["configuration"].contains("chains")) {
+    const auto r = parse_chains_array(root["configuration"]["chains"]);
+    if (!r) {
+      return fail_schema(r.error(), "config:chains", "provide chains as [{id, tasks, deadline}]");
+    }
+  }
+  if (root.contains("chains")) {
+    const auto r = parse_chains_array(root["chains"]);
+    if (!r) {
+      return fail_schema(r.error(), "config:chains", "provide chains as [{id, tasks, deadline}]");
     }
   }
 

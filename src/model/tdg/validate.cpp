@@ -77,7 +77,38 @@ ValidationResult validate_graph(const Graph& graph, bool allow_pending_time,
   }
 
   const int max_core = std::max(0, graph.platform.num_cpus - 1);
-  const std::set<std::string> defined_locks(graph.shared_locks.begin(), graph.shared_locks.end());
+  for (const auto& [core_id, cp] : graph.core_policies) {
+    if (core_id < 0 || core_id > max_core) {
+      add_error("E-VAL-006",
+                "Invalid core number in core_policies: " + std::to_string(core_id) +
+                    " (valid range: 0-" + std::to_string(max_core) + ")",
+                "config:core_policies",
+                "set core keys to integers in [0, num_cpus-1]");
+    }
+    if (cp == SchedulePolicy::Unknown) {
+      const auto raw_it = graph.raw_core_policies.find(core_id);
+      const std::string raw = raw_it != graph.raw_core_policies.end() ? raw_it->second : "unknown";
+      add_error("E-VAL-034",
+                "Unknown scheduling policy in core_policies[" + std::to_string(core_id) +
+                    "]: '" + raw + "'",
+                "config:core_policies",
+                "use fixed, fixed_prior_with_restart, fixed_prior_with_resume, fifo, rm, dm, edf, "
+                "llf, pip, pcp, or srp");
+    }
+  }
+
+  std::set<std::string> defined_locks(graph.shared_locks.begin(), graph.shared_locks.end());
+  for (const ResourceSpec& res : graph.resources) {
+    if (!res.id.empty()) {
+      defined_locks.insert(res.id);
+    }
+    if (res.kind == LockKind::Unknown) {
+      add_error("E-VAL-014",
+                "Resource '" + res.id + "' has unknown lock kind '" + res.raw_kind +
+                    "': expected 'mutex' or 'spin'",
+                "lock:" + res.id, "set resource kind to 'mutex' or 'spin'");
+    }
+  }
   std::set<std::string> node_ids;
   std::unordered_map<std::string, bool> is_task_by_id;
 
@@ -149,11 +180,11 @@ ValidationResult validate_graph(const Graph& graph, bool allow_pending_time,
           add_error("E-VAL-013", "Node " + id + " uses undefined lock: " + lock, "lock:" + lock,
                     "add the lock to configuration.shared_locks or remove it from the task");
         }
-        if (lock_kind_from_name(lock) == LockKind::Unknown) {
+        if (graph.lock_kind_of(lock) == LockKind::Unknown) {
           add_error("E-VAL-014",
                     "Node " + id + " uses invalid lock prefix '" + lock +
                         "': must start with 'mutex' or 'spin'",
-                    "lock:" + lock, "rename the lock to start with 'mutex' or 'spin'");
+                    "lock:" + lock, "rename the lock to start with 'mutex' or 'spin', or declare kind in resources");
         }
       }
 
@@ -199,7 +230,7 @@ ValidationResult validate_graph(const Graph& graph, bool allow_pending_time,
         add_error("E-VAL-013", "Node " + id + " uses undefined lock: " + lock, "lock:" + lock,
                   "add the lock to configuration.shared_locks or remove it from the task");
       }
-      if (lock_kind_from_name(lock) == LockKind::Unknown) {
+      if (graph.lock_kind_of(lock) == LockKind::Unknown) {
         add_error("E-VAL-014",
                   "Node " + id + " uses invalid lock prefix '" + lock +
                       "': must start with 'mutex' or 'spin'",
@@ -300,6 +331,40 @@ ValidationResult validate_graph(const Graph& graph, bool allow_pending_time,
     if (periodic.period <= 0) {
       add_error("E-VAL-027", "Periodic task period must be positive: " + periodic.task,
                 "task:" + periodic.task, "set a positive period for the periodic binding");
+    }
+    if (periodic.offset < 0) {
+      add_error("E-VAL-027", "Periodic task offset must be non-negative: " + periodic.task,
+                "task:" + periodic.task, "set offset >= 0");
+    }
+    if (periodic.jitter < 0) {
+      add_error("E-VAL-027", "Periodic task jitter must be non-negative: " + periodic.task,
+                "task:" + periodic.task, "set jitter >= 0");
+    }
+  }
+
+  std::set<std::string> chain_ids;
+  for (const EndToEndChain& chain : graph.chains) {
+    if (chain.id.empty() || !chain_ids.insert(chain.id).second) {
+      add_error("E-VAL-004", "Duplicate or empty chain ID: " + chain.id, "chain:" + chain.id,
+                "give each end-to-end chain a unique non-empty id");
+    }
+    if (chain.tasks.empty()) {
+      add_error("E-VAL-033", "End-to-end chain '" + chain.id + "' has no tasks",
+                "chain:" + chain.id, "list at least one task id in chain.tasks");
+    }
+    for (const std::string& tname : chain.tasks) {
+      if (!node_ids.contains(tname)) {
+        add_error("E-VAL-020", "Chain '" + chain.id + "' references unknown task: " + tname,
+                  "chain:" + chain.id, "reference existing task IDs");
+      } else if (!is_task_by_id.at(tname)) {
+        add_error("E-VAL-021", "Chain '" + chain.id + "' must reference task nodes: " + tname,
+                  "chain:" + chain.id, "reference nodes with type 'task'");
+      }
+    }
+    if (chain.has_deadline && chain.deadline < 0) {
+      add_error("E-VAL-007",
+                "Invalid deadline for chain '" + chain.id + "': " + std::to_string(chain.deadline),
+                "chain:" + chain.id, "set chain deadline >= 0");
     }
   }
 

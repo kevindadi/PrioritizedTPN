@@ -73,6 +73,20 @@ int Graph::period_of(std::string_view task_id) const noexcept {
   return 0;
 }
 
+LockKind Graph::lock_kind_of(std::string_view lock_name) const noexcept {
+  for (const ResourceSpec& res : resources) {
+    if (res.id == lock_name) {
+      return res.kind;
+    }
+  }
+  return lock_kind_from_name(lock_name);
+}
+
+SchedulePolicy Graph::policy_for_core(int core) const noexcept {
+  const auto it = core_policies.find(core);
+  return it == core_policies.end() ? policy : it->second;
+}
+
 std::vector<int> Graph::effective_allowed_cores(const TaskSpec& task) const {
   if (task.has_allowed_cores && !task.allowed_cores.empty()) {
     return task.allowed_cores;
@@ -82,6 +96,11 @@ std::vector<int> Graph::effective_allowed_cores(const TaskSpec& task) const {
 
 std::set<std::string> Graph::collect_all_locks() const {
   std::set<std::string> locks(shared_locks.begin(), shared_locks.end());
+  for (const ResourceSpec& res : resources) {
+    if (!res.id.empty()) {
+      locks.insert(res.id);
+    }
+  }
   for (const Node& node : nodes_) {
     if (const auto* task = as_task(node)) {
       locks.insert(task->locks.begin(), task->locks.end());
