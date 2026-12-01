@@ -45,6 +45,7 @@ struct PolicyContext {
   const StateClass* state = nullptr;
   const TransitionSet* running = nullptr;
   std::span<const JobClockProbe> probes{};
+  const StateClass* source_state = nullptr;
 };
 
 std::vector<PolicyBranch> combine_core_choices(
@@ -93,6 +94,9 @@ class ISchedulerRule {
   virtual std::vector<PolicyBranch> branches(const TransitionSet& struct_enabled,
                                              const petri::Net& net,
                                              const PolicyContext& context) const;
+
+  virtual void on_transition_fired(const StateClass& /*source*/, std::size_t /*transition*/,
+                                   const petri::Net& /*net*/) const {}
 
  private:
   petri::TieMode tie_ = petri::TieMode::Fifo;

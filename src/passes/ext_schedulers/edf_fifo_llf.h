@@ -25,6 +25,8 @@ class EdfRule final : public engine::ISchedulerRule {
   std::vector<engine::PolicyBranch> branches(const engine::TransitionSet& struct_enabled,
                                              const petri::Net& net,
                                              const engine::PolicyContext& context) const override;
+  void on_transition_fired(const engine::StateClass& source, std::size_t transition,
+                           const petri::Net& net) const override;
 
   [[nodiscard]] const std::vector<lower::TaskTrace>& tasks() const noexcept {
     return tasks_;
@@ -51,6 +53,8 @@ class FifoRule final : public engine::ISchedulerRule {
   std::vector<engine::PolicyBranch> branches(const engine::TransitionSet& struct_enabled,
                                              const petri::Net& net,
                                              const engine::PolicyContext& context) const override;
+  void on_transition_fired(const engine::StateClass& source, std::size_t transition,
+                           const petri::Net& net) const override;
 
   [[nodiscard]] const std::vector<lower::TaskTrace>& tasks() const noexcept {
     return tasks_;
@@ -77,6 +81,8 @@ class LlfRule final : public engine::ISchedulerRule {
   std::vector<engine::PolicyBranch> branches(const engine::TransitionSet& struct_enabled,
                                              const petri::Net& net,
                                              const engine::PolicyContext& context) const override;
+  void on_transition_fired(const engine::StateClass& source, std::size_t transition,
+                           const petri::Net& net) const override;
 
   [[nodiscard]] const std::vector<lower::TaskTrace>& tasks() const noexcept {
     return tasks_;

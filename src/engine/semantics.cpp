@@ -1,6 +1,7 @@
 #include "engine/semantics.h"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -64,7 +65,16 @@ std::optional<bool> ISchedulerRule::job_admitted(const PolicyContext& context,
   if (!probe.entry_place.is_valid() || probe.entry_place.index() >= context.state->marking.size()) {
     return std::nullopt;
   }
-  return probe_admitted(probe, context.state->marking);
+  if (probe_admitted(probe, context.state->marking)) {
+    return true;
+  }
+  if (context.source_state != nullptr && transition < context.net.num_transitions()) {
+    const int idx = context.source_state->exec_index(transition);
+    if (idx > 0 && -context.source_state->zone.get_constraint(0, static_cast<std::size_t>(idx)) > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::vector<PolicyBranch> ISchedulerRule::branches(const TransitionSet& struct_enabled,
@@ -169,19 +179,87 @@ std::vector<TransitionSet> priority_branches(const TransitionSet& struct_enabled
       }
       choices.push_back(std::move(top));
     } else {
-      TransitionSet keep;
-      if (context.running != nullptr && rule.tie_mode() == petri::TieMode::Fifo) {
-        const int max_priority = rule.effective_priority(context, sorted.front());
+      TransitionSet locked_keep;
+      std::size_t spin_occupied_slots = 0;
+
+      // 1. Non-suspendable Core-Lock Law (T_NS): a running non-suspendable
+      //    transition retains its core slot until it fires.
+      if (context.running != nullptr) {
         for (const std::size_t t : sorted) {
-          if (contains(*context.running, t) &&
-              rule.effective_priority(context, t) == max_priority) {
-            keep.push_back(t);
+          if (contains(*context.running, t) && !net.transition(TransitionId{t}).suspendable) {
+            locked_keep.push_back(t);
           }
         }
       }
 
+      // 2. Multicore RTOS SpinLock busy-occupancy (zero Zeno self-loops):
+      //    a task waiting at a spinlock request place holds its core busy while
+      //    spinning for a remote lock holder, and takes the core immediately
+      //    via its spin-acquire transition once the lock becomes free.
+      if (context.state != nullptr && !context.probes.empty()) {
+        const auto& marking = context.state->marking;
+        for (const JobClockProbe& probe : context.probes) {
+          if (probe.core != core || probe.spin_wait_places.empty()) {
+            continue;
+          }
+          bool at_spin_req = false;
+          for (const PlaceId wp : probe.spin_wait_places) {
+            if (wp.is_valid() && wp.index() < marking.size() && marking[wp.index()] > 0) {
+              at_spin_req = true;
+              break;
+            }
+          }
+          if (!at_spin_req) {
+            continue;
+          }
+          bool acq_enabled = false;
+          for (const TransitionId acq : probe.spin_acquire_transitions) {
+            if (std::find(sorted.begin(), sorted.end(), acq.index()) != sorted.end()) {
+              acq_enabled = true;
+              if (!contains(locked_keep, acq.index())) {
+                locked_keep.push_back(acq.index());
+              }
+            }
+          }
+          if (!acq_enabled) {
+            ++spin_occupied_slots;
+          }
+        }
+      }
+
+      std::sort(locked_keep.begin(), locked_keep.end());
+      locked_keep.erase(std::unique(locked_keep.begin(), locked_keep.end()), locked_keep.end());
+
+      const std::size_t effective_capacity =
+          static_cast<std::size_t>(capacity) > spin_occupied_slots
+              ? static_cast<std::size_t>(capacity) - spin_occupied_slots
+              : 0;
+
+      TransitionSet keep = locked_keep;
+      if (keep.size() < effective_capacity && context.running != nullptr &&
+          rule.tie_mode() == petri::TieMode::Fifo) {
+        int max_remaining_priority = std::numeric_limits<int>::min();
+        bool has_remaining = false;
+        for (const std::size_t t : sorted) {
+          if (!contains(keep, t)) {
+            max_remaining_priority =
+                std::max(max_remaining_priority, rule.effective_priority(context, t));
+            has_remaining = true;
+          }
+        }
+        if (has_remaining) {
+          for (const std::size_t t : sorted) {
+            if (!contains(keep, t) && contains(*context.running, t) &&
+                rule.effective_priority(context, t) == max_remaining_priority) {
+              keep.push_back(t);
+            }
+          }
+          std::sort(keep.begin(), keep.end());
+        }
+      }
+
       std::vector<std::size_t> candidates;
-      candidates.reserve(sorted.size() - keep.size());
+      candidates.reserve(sorted.size() - std::min(sorted.size(), keep.size()));
       for (const std::size_t t : sorted) {
         if (!contains(keep, t)) {
           candidates.push_back(t);
@@ -189,9 +267,7 @@ std::vector<TransitionSet> priority_branches(const TransitionSet& struct_enabled
       }
 
       const std::size_t free_slots =
-          keep.size() >= static_cast<std::size_t>(capacity)
-              ? 0
-              : static_cast<std::size_t>(capacity) - keep.size();
+          keep.size() >= effective_capacity ? 0 : effective_capacity - keep.size();
       std::vector<TransitionSet> fills;
       if (free_slots == 0) {
         fills.emplace_back();

@@ -38,15 +38,16 @@ class ConeBuilder {
         is_entry_place_(num_places_, 0),
         is_exit_place_(num_places_, 0),
         is_task_transition_(num_transitions_, 0),
+        transition_owner_(num_transitions_, -1),
+        release_owner_(num_transitions_, -1),
+        is_lock_place_(num_places_, 0),
         consumers_(num_places_),
         producers_(num_places_) {
-    const TaskId* found = nullptr;
     const auto it = trace_.task_by_name.find(std::string(focus));
     if (it == trace_.task_by_name.end() || it->second.index() >= trace_.tasks.size()) {
       throw std::invalid_argument("project_task_cone: task '" + std::string(focus) +
                                   "' has no lowering metadata; using the full graph");
     }
-    (void)found;
     focus_ = it->second.index();
     build_adjacency();
     build_owners();
@@ -95,6 +96,17 @@ class ConeBuilder {
   }
 
   void build_owners() {
+    for (const auto& [name, lp] : trace_.lock_places) {
+      (void)name;
+      if (lp.is_valid() && lp.index() < num_places_) {
+        is_lock_place_[lp.index()] = 1;
+      }
+    }
+    for (const PlaceId cp : trace_.cpu_places) {
+      if (cp.is_valid() && cp.index() < num_places_) {
+        is_lock_place_[cp.index()] = 1;
+      }
+    }
     for (std::size_t ti = 0; ti < trace_.tasks.size(); ++ti) {
       const lower::TaskTrace& task = trace_.tasks[ti];
       if (task.entry_place.is_valid() && task.entry_place.index() < num_places_) {
@@ -102,6 +114,14 @@ class ConeBuilder {
           place_owner_[task.entry_place.index()] = static_cast<int>(ti);
         }
         is_entry_place_[task.entry_place.index()] = 1;
+      }
+      for (const PlaceId ep : task.entry_places) {
+        if (ep.is_valid() && ep.index() < num_places_) {
+          if (place_owner_[ep.index()] < 0) {
+            place_owner_[ep.index()] = static_cast<int>(ti);
+          }
+          is_entry_place_[ep.index()] = 1;
+        }
       }
       if (task.exit_place.is_valid() && task.exit_place.index() < num_places_) {
         if (place_owner_[task.exit_place.index()] < 0) {
@@ -117,6 +137,16 @@ class ConeBuilder {
       for (const TransitionId t : task.all_transitions) {
         if (t.is_valid() && t.index() < num_transitions_) {
           is_task_transition_[t.index()] = 1;
+          transition_owner_[t.index()] = static_cast<int>(ti);
+        }
+      }
+      if (task.periodic_transition.has_value() && task.periodic_transition->is_valid() &&
+          task.periodic_transition->index() < num_transitions_) {
+        release_owner_[task.periodic_transition->index()] = static_cast<int>(ti);
+      }
+      for (const TransitionId rt : task.release_transitions) {
+        if (rt.is_valid() && rt.index() < num_transitions_) {
+          release_owner_[rt.index()] = static_cast<int>(ti);
         }
       }
     }
@@ -130,57 +160,90 @@ class ConeBuilder {
     DependencyInfo info;
     const lower::TaskTrace& task = trace_.tasks[task_index];
 
-    if (task.exit_place.is_valid()) {
+    // Forward discovery from completion_transitions (for L_min direct arcs) and exit_place (legacy).
+    {
       std::vector<char> seen_place(num_places_, 0);
       std::vector<char> seen_transition(num_transitions_, 0);
       std::deque<std::size_t> queue;
-      const std::size_t start = task.exit_place.index();
-      seen_place[start] = 1;
-      queue.push_back(start);
+
+      auto handle_out_place = [&](std::size_t next_place) {
+        if (next_place >= num_places_ || is_lock_place_[next_place] || seen_place[next_place]) {
+          return;
+        }
+        seen_place[next_place] = 1;
+        const int owner = place_owner_[next_place];
+        if (owner >= 0 && static_cast<std::size_t>(owner) != task_index) {
+          info.successors.push_back(static_cast<std::size_t>(owner));
+          return;
+        }
+        if (owner < 0) {
+          info.control_places.push_back(next_place);
+          queue.push_back(next_place);
+        }
+      };
+
+      for (const TransitionId ct : task.completion_transitions) {
+        if (!ct.is_valid() || ct.index() >= num_transitions_) {
+          continue;
+        }
+        for (const petri::PlaceArc& arc : net_.post_arcs(ct)) {
+          handle_out_place(arc.place.index());
+        }
+      }
+      if (task.exit_place.is_valid() && task.exit_place.index() < num_places_) {
+        const std::size_t start = task.exit_place.index();
+        seen_place[start] = 1;
+        queue.push_back(start);
+      }
 
       while (!queue.empty()) {
         const std::size_t place = queue.front();
         queue.pop_front();
         for (const std::size_t tr : consumers_[place]) {
-          if (is_task_transition_[tr] || seen_transition[tr]) {
+          if (is_task_transition_[tr] || release_owner_[tr] >= 0 || seen_transition[tr]) {
             continue;
           }
           seen_transition[tr] = 1;
           info.control_transitions.push_back(tr);
-
           for (const petri::PlaceArc& arc : net_.post_arcs(TransitionId{tr})) {
-            const std::size_t next_place = arc.place.index();
-            if (seen_place[next_place]) {
-              continue;
-            }
-            seen_place[next_place] = 1;
-            if (is_entry_place_[next_place] || is_exit_place_[next_place]) {
-              const int owner = place_owner_[next_place];
-              if (owner >= 0) {
-                info.successors.push_back(static_cast<std::size_t>(owner));
-              }
-              continue;
-            }
-            info.control_places.push_back(next_place);
-            queue.push_back(next_place);
+            handle_out_place(arc.place.index());
           }
         }
       }
     }
 
-    if (task.entry_place.is_valid()) {
+    // Backward discovery from all entry places.
+    {
       std::vector<char> seen_place(num_places_, 0);
       std::vector<char> seen_transition(num_transitions_, 0);
       std::deque<std::size_t> queue;
-      const std::size_t start = task.entry_place.index();
-      seen_place[start] = 1;
-      queue.push_back(start);
+
+      auto seed_entry = [&](PlaceId ep) {
+        if (ep.is_valid() && ep.index() < num_places_ && !seen_place[ep.index()]) {
+          seen_place[ep.index()] = 1;
+          queue.push_back(ep.index());
+        }
+      };
+      seed_entry(task.entry_place);
+      for (const PlaceId ep : task.entry_places) {
+        seed_entry(ep);
+      }
 
       while (!queue.empty()) {
         const std::size_t place = queue.front();
         queue.pop_front();
         for (const std::size_t tr : producers_[place]) {
-          if (is_task_transition_[tr] || seen_transition[tr]) {
+          if (release_owner_[tr] == static_cast<int>(task_index)) {
+            continue;
+          }
+          if (is_task_transition_[tr]) {
+            const int owner = transition_owner_[tr];
+            if (owner >= 0 && static_cast<std::size_t>(owner) != task_index) {
+              info.predecessors.push_back(static_cast<std::size_t>(owner));
+            }
+            continue;
+          }
+          if (seen_transition[tr]) {
             continue;
           }
           seen_transition[tr] = 1;
@@ -188,13 +251,13 @@ class ConeBuilder {
 
           for (const petri::PlaceArc& arc : net_.pre_arcs(TransitionId{tr})) {
             const std::size_t prev_place = arc.place.index();
-            if (seen_place[prev_place]) {
+            if (is_lock_place_[prev_place] || seen_place[prev_place]) {
               continue;
             }
             seen_place[prev_place] = 1;
-            if (is_entry_place_[prev_place] || is_exit_place_[prev_place]) {
-              const int owner = place_owner_[prev_place];
-              if (owner >= 0) {
+            const int owner = place_owner_[prev_place];
+            if (owner >= 0) {
+              if (static_cast<std::size_t>(owner) != task_index) {
                 info.predecessors.push_back(static_cast<std::size_t>(owner));
               }
               continue;
@@ -270,12 +333,26 @@ class ConeBuilder {
     if (task.periodic_transition.has_value()) {
       keep_transition_[task.periodic_transition->index()] = 1;
     }
+    if (task.period_place.has_value()) {
+      keep_place_[task.period_place->index()] = 1;
+    }
+    for (const PlaceId rp : task.release_places) {
+      if (rp.is_valid()) {
+        keep_place_[rp.index()] = 1;
+      }
+    }
+    for (const TransitionId rt : task.release_transitions) {
+      if (rt.is_valid()) {
+        keep_transition_[rt.index()] = 1;
+      }
+    }
   }
 
   lower::LoweredSystem materialize() {
     lower::LoweredSystem out;
     out.net.set_tie_mode(net_.tie_mode());
     out.trace.policy = trace_.policy;
+    out.trace.core_policies = trace_.core_policies;
 
     std::vector<PlaceId> place_map(num_places_, kInvalidPlace);
     for (std::size_t p = 0; p < num_places_; ++p) {
@@ -346,6 +423,7 @@ class ConeBuilder {
       lower::TaskTrace dst = src;
       dst.entry_place =
           src.entry_place.is_valid() ? place_map[src.entry_place.index()] : kInvalidPlace;
+      dst.entry_places = remap_places(src.entry_places);
       dst.exit_place =
           src.exit_place.is_valid() ? place_map[src.exit_place.index()] : kInvalidPlace;
       if (src.periodic_transition.has_value() &&
@@ -359,6 +437,8 @@ class ConeBuilder {
       } else {
         dst.period_place.reset();
       }
+      dst.release_places = remap_places(src.release_places);
+      dst.release_transitions = remap_transitions(src.release_transitions);
       dst.all_places = remap_places(src.all_places);
       dst.in_flight_places = remap_places(src.in_flight_places);
       dst.admitted_places = remap_places(src.admitted_places);
@@ -433,6 +513,9 @@ class ConeBuilder {
   std::vector<char> is_entry_place_;
   std::vector<char> is_exit_place_;
   std::vector<char> is_task_transition_;
+  std::vector<int> transition_owner_;
+  std::vector<int> release_owner_;
+  std::vector<char> is_lock_place_;
   std::vector<std::vector<std::size_t>> consumers_;
   std::vector<std::vector<std::size_t>> producers_;
 

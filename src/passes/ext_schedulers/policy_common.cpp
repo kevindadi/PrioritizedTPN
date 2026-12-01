@@ -119,8 +119,7 @@ ReleaseTaskIndex build_release_task_index(const petri::Net& net,
       throw std::invalid_argument(name + " requires a positive absolute deadline for task '" +
                                   task.name + "'");
     }
-    if (!task.entry_place.is_valid() || !task.exit_place.is_valid() ||
-        task.all_transitions.empty()) {
+    if (!task.entry_place.is_valid() || task.all_transitions.empty()) {
       throw std::invalid_argument(name + " task '" + task.name + "' has incomplete trace metadata");
     }
 
@@ -203,10 +202,9 @@ ReleaseTaskIndex build_release_task_index(const petri::Net& net,
                                     std::to_string(release.core));
       }
       if (release.time_interval.left_open || release.time_interval.right_open ||
-          release.time_interval.earliest != release.time_interval.latest ||
-          release.time_interval.latest <= 0) {
+          release.time_interval.effective_earliest() <= 0) {
         throw std::invalid_argument(
-            name + " supported class requires an exact positive release period for task '" +
+            name + " supported class requires a positive release period for task '" +
             task.name + "'");
       }
       if (task.period <= 0) {
@@ -240,9 +238,24 @@ ReleaseTaskIndex build_release_task_index(const petri::Net& net,
     }
   }
 
+  std::vector<int> covered_cores;
+  for (const lower::TaskTrace& task : index.tasks) {
+    if (task.core >= 0 &&
+        std::find(covered_cores.begin(), covered_cores.end(), task.core) == covered_cores.end()) {
+      covered_cores.push_back(task.core);
+    }
+  }
+
   for (std::size_t t = 0; t < net.num_transitions(); ++t) {
     const int core = net.transition(TransitionId{t}).core;
-    if (core >= 0 && index.task_of_transition[t] < 0) {
+    if (core < 0) {
+      continue;
+    }
+    if (!trace.core_policies.empty() &&
+        std::find(covered_cores.begin(), covered_cores.end(), core) == covered_cores.end()) {
+      continue;
+    }
+    if (index.task_of_transition[t] < 0) {
       throw std::invalid_argument(name + " supported class does not include real-core transition T" +
                                   std::to_string(t) + " outside a task chain");
     }

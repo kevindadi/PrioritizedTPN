@@ -187,14 +187,36 @@ void StateClassExplorer::set_response_dominance(std::size_t probe_ordinal) {
   }
   config_.response_dominance_task = probe_ordinal;
   set_completion_observation(true, /*saturate=*/false);
+  response_upstream_places_.assign(net_.num_places(), 0);
+  const auto& focus_probe = probes_[probe_ordinal];
+  std::vector<std::size_t> queue;
+  for (const PlaceId p : focus_probe.in_flight_places) {
+    if (p.is_valid() && p.index() < net_.num_places() && !response_upstream_places_[p.index()]) {
+      response_upstream_places_[p.index()] = 1;
+      queue.push_back(p.index());
+    }
+  }
+  for (std::size_t head = 0; head < queue.size(); ++head) {
+    const std::size_t p = queue[head];
+    for (std::size_t t = 0; t < net_.num_transitions(); ++t) {
+      if (net_.post_weight(TransitionId{t}, PlaceId{p}) <= 0) {
+        continue;
+      }
+      for (const petri::PlaceArc& arc : net_.pre_arcs(TransitionId{t})) {
+        if (!response_upstream_places_[arc.place.index()]) {
+          response_upstream_places_[arc.place.index()] = 1;
+          queue.push_back(arc.place.index());
+        }
+      }
+    }
+  }
 }
 
 void StateClassExplorer::set_response_dominance_by_name(std::string_view task_name) {
   validate_response_net_structure(net_, *firing_rule_);
   for (std::size_t i = 0; i < probes_.size(); ++i) {
     if (probes_[i].name == task_name) {
-      config_.response_dominance_task = i;
-      set_completion_observation(true, /*saturate=*/false);
+      set_response_dominance(i);
       return;
     }
   }
@@ -309,11 +331,19 @@ int StateClassExplorer::observe_completion(const StateClass& elapsed, std::size_
       continue;
     }
     const JobClockProbe& probe = probes_[ordinal];
-    if (!probe.exit_place.is_valid() || probe.exit_place.index() >= target_marking.size() ||
-        probe.exit_place.index() >= elapsed.marking.size()) {
-      continue;
+    bool completes = false;
+    if (!probe.completion_transitions.empty()) {
+      for (const TransitionId tid : probe.completion_transitions) {
+        if (tid.index() == transition) {
+          completes = true;
+          break;
+        }
+      }
+    } else if (probe.exit_place.is_valid() && probe.exit_place.index() < target_marking.size() &&
+               probe.exit_place.index() < elapsed.marking.size()) {
+      completes = target_marking[probe.exit_place.index()] > elapsed.marking[probe.exit_place.index()];
     }
-    if (target_marking[probe.exit_place.index()] <= elapsed.marking[probe.exit_place.index()]) {
+    if (!completes) {
       continue;
     }
     const int release = elapsed.release_index(ordinal);
@@ -348,7 +378,8 @@ bool StateClassExplorer::resource_budget_exhausted() {
       return true;
     }
   }
-  if (config_.budget.max_memory_mb.has_value() && budget_check_counter_ % 64 == 0) {
+  if (config_.budget.max_memory_mb.has_value() &&
+      (budget_check_counter_ == 1 || budget_check_counter_ % 64 == 0)) {
     const std::size_t rss = get_memory_usage_mb();
     if (rss != 0 && rss > *config_.budget.max_memory_mb) {
       stats_.budget_exhausted = true;
@@ -578,6 +609,8 @@ void StateClassExplorer::build_successor_zone(StateClass& successor, const DBM& 
   const std::size_t n = successor.clock_vars.size();
   DBM zone(n);
 
+  const bool restart_mode = firing_rule_->preemption_mode() == PreemptionMode::Restart;
+
   std::vector<int> source_index(n, -1);
   source_index[0] = 0;
   for (std::size_t i = 1; i < n; ++i) {
@@ -589,7 +622,11 @@ void StateClassExplorer::build_successor_zone(StateClass& successor, const DBM& 
       source_index[i] = source.laxity_index(var.task);
     } else if (var.kind == ClockKind::Execution) {
       if (t != fired_transition && source.has_exec_clock(t)) {
-        source_index[i] = source.exec_index(t);
+        const bool preempted_restart = restart_mode && net_.transition(TransitionId{t}).suspendable &&
+                                       !contains(successor.priority_enabled, t);
+        if (!preempted_restart) {
+          source_index[i] = source.exec_index(t);
+        }
       }
     } else {
       if (t != fired_transition && source.has_susp_clock(t)) {
@@ -670,14 +707,24 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass& elapsed,
   const petri::Marking marking = net_.fire(elapsed.marking, TransitionId{t}, &overflow_scratch_);
   const TransitionSet struct_enabled = structural_enabled(net_, marking);
 
+  TransitionSet continuing_running;
+  continuing_running.reserve(elapsed.priority_enabled.size());
+  for (const std::size_t u : elapsed.priority_enabled) {
+    if (u != t && contains(struct_enabled, u)) {
+      continuing_running.push_back(u);
+    }
+  }
+
   StateClass prepared;
   prepared.marking = marking;
-  if (firing_rule_->uses_job_clocks()) {
+  if (firing_rule_->uses_job_clocks() || !probes_.empty()) {
     recompute_sets(prepared, struct_enabled);
-    build_layout(prepared);
-    build_successor_zone(prepared, fired, elapsed, t);
+    if (firing_rule_->uses_job_clocks()) {
+      build_layout(prepared);
+      build_successor_zone(prepared, fired, elapsed, t);
+    }
   }
-  const PolicyContext context{net_, &prepared, &elapsed.priority_enabled, probes_};
+  const PolicyContext context{net_, &prepared, &continuing_running, probes_, &elapsed};
   const std::vector<PolicyBranch> branches = firing_rule_->branches(struct_enabled, net_, context);
 
   const int h_lower = -elapsed.zone.get_constraint(0, idx);
@@ -754,33 +801,183 @@ void StateClassExplorer::record_task_overlap(std::span<const int> marking) {
   }
 }
 
-bool StateClassExplorer::check_stop_on_miss_edge(const StateClass& source, std::size_t /*transition*/,
+bool StateClassExplorer::response_focus_reachable(const StateClass& state) const {
+  if (config_.response_dominance_task == NO_TASK || response_upstream_places_.empty()) {
+    return true;
+  }
+  const std::size_t limit = std::min(state.marking.size(), response_upstream_places_.size());
+  for (std::size_t p = 0; p < limit; ++p) {
+    if (response_upstream_places_[p] != 0 && state.marking[p] > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const StateClass& source,
+                                                 std::size_t transition,
                                                  std::span<const int> target_marking,
                                                  int observed_response) const {
-  if (!config_.stop_on_miss || !observation_active() ||
+  if (!config_.stop_on_miss ||
       config_.canonicalization != CanonicalizationMode::Equality ||
       config_.reduction != ReductionMode::None || config_.extrapolation) {
     return false;
   }
+  if (observation_active()) {
+    for (std::size_t ordinal = 0; ordinal < probes_.size(); ++ordinal) {
+      const JobClockProbe& probe = probes_[ordinal];
+      if (probe.deadline <= 0) {
+        continue;
+      }
+      bool completes = false;
+      if (!probe.completion_transitions.empty()) {
+        for (const TransitionId tid : probe.completion_transitions) {
+          if (tid.index() == transition) {
+            completes = true;
+            break;
+          }
+        }
+      } else if (probe.exit_place.is_valid() && probe.exit_place.index() < target_marking.size() &&
+                 probe.exit_place.index() < source.marking.size()) {
+        completes = target_marking[probe.exit_place.index()] > source.marking[probe.exit_place.index()];
+      }
+      if (!completes) {
+        continue;
+      }
+      if (ordinal < task_overlapped_.size() && task_overlapped_[ordinal] != 0) {
+        continue;
+      }
+      const int cap = observation_cap(ordinal);
+      if (observed_response == INF_TIME) {
+        if (cap != INF_TIME) {
+          return true;
+        }
+        continue;
+      }
+      if (observed_response > probe.deadline || (cap != INF_TIME && observed_response >= cap)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   for (std::size_t ordinal = 0; ordinal < probes_.size(); ++ordinal) {
     const JobClockProbe& probe = probes_[ordinal];
-    if (probe.deadline <= 0 || !probe.exit_place.is_valid() ||
-        probe.exit_place.index() >= target_marking.size() ||
-        probe.exit_place.index() >= source.marking.size()) {
+    if (probe.deadline <= 0) {
       continue;
     }
-    if (target_marking[probe.exit_place.index()] <= source.marking[probe.exit_place.index()]) {
+    bool completes = false;
+    if (!probe.completion_transitions.empty()) {
+      for (const TransitionId tid : probe.completion_transitions) {
+        if (tid.index() == transition) {
+          completes = true;
+          break;
+        }
+      }
+    } else if (probe.exit_place.is_valid() && probe.exit_place.index() < target_marking.size() &&
+               probe.exit_place.index() < source.marking.size()) {
+      completes = target_marking[probe.exit_place.index()] > source.marking[probe.exit_place.index()];
+    }
+    if (!completes) {
       continue;
     }
     if (ordinal < task_overlapped_.size() && task_overlapped_[ordinal] != 0) {
       continue;
     }
-    const int cap = observation_cap(ordinal);
-    if (observed_response == INF_TIME) {
-      return cap != INF_TIME;
+    // Walk BFS parent chain back to root and simulate greedy max-delay schedule
+    // to obtain a certified feasible lower bound on response time.
+    std::vector<SCVertex> chain_vertices;
+    std::vector<std::size_t> chain_transitions;
+    chain_transitions.push_back(transition);
+    SCVertex cur = source_vertex;
+    while (cur < bfs_parent_vertex_.size() && bfs_parent_vertex_[cur] != cur) {
+      chain_vertices.push_back(cur);
+      chain_transitions.push_back(bfs_parent_transition_[cur]);
+      cur = bfs_parent_vertex_[cur];
     }
-    if (observed_response > probe.deadline || (cap != INF_TIME && observed_response >= cap)) {
-      return true;
+    chain_vertices.push_back(cur);
+    std::reverse(chain_vertices.begin(), chain_vertices.end());
+    std::reverse(chain_transitions.begin(), chain_transitions.end());
+
+    const std::size_t nt = net_.num_transitions();
+    std::vector<long long> clocks(nt, 0);
+    std::vector<long long> release_start;
+    const auto is_probe_ready = [&](std::span<const int> m) {
+      if (!probe.entry_places.empty()) {
+        for (const PlaceId ep : probe.entry_places) {
+          if (!ep.is_valid() || ep.index() >= m.size() || m[ep.index()] <= 0) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return probe.entry_place.is_valid() && probe.entry_place.index() < m.size() &&
+             m[probe.entry_place.index()] > 0;
+    };
+
+    long long elapsed_total = 0;
+    if (is_probe_ready(graph_.discrete(chain_vertices.front()).marking)) {
+      release_start.push_back(0);
+    }
+    bool feasible = true;
+    const bool restart_mode = firing_rule_->preemption_mode() == PreemptionMode::Restart;
+    for (std::size_t step = 0; step < chain_transitions.size(); ++step) {
+      const SCVertex v = chain_vertices[step];
+      const std::size_t fired_t = chain_transitions[step];
+      const auto& disc = graph_.discrete(v);
+      long long max_delta = INF_TIME;
+      for (const std::size_t act : disc.priority_enabled) {
+        const int up = effective_latest(act);
+        if (up != INF_TIME) {
+          const long long rem = static_cast<long long>(up) - clocks[act];
+          if (rem < 0) {
+            feasible = false;
+            break;
+          }
+          max_delta = (max_delta == INF_TIME) ? rem : std::min(max_delta, rem);
+        }
+      }
+      if (!feasible) {
+        break;
+      }
+      const long long min_delta =
+          std::max<long long>(0, static_cast<long long>(effective_earliest(fired_t)) - clocks[fired_t]);
+      if (max_delta != INF_TIME && min_delta > max_delta) {
+        feasible = false;
+        break;
+      }
+      const long long delta = (max_delta == INF_TIME) ? min_delta : max_delta;
+      elapsed_total += delta;
+      for (const std::size_t act : disc.priority_enabled) {
+        clocks[act] += delta;
+      }
+      clocks[fired_t] = 0;
+      const auto& next_m = (step + 1 < chain_vertices.size())
+                               ? graph_.discrete(chain_vertices[step + 1]).marking
+                               : std::vector<int>(target_marking.begin(), target_marking.end());
+      const TransitionSet next_struct = structural_enabled(net_, next_m);
+      for (std::size_t u = 0; u < nt; ++u) {
+        if (u != fired_t && !contains(next_struct, u)) {
+          clocks[u] = 0;
+        }
+      }
+      if (restart_mode && step + 1 < chain_vertices.size()) {
+        const auto& next_act = graph_.discrete(chain_vertices[step + 1]).priority_enabled;
+        for (std::size_t u = 0; u < nt; ++u) {
+          if (net_.transition(TransitionId{u}).suspendable && !contains(next_act, u)) {
+            clocks[u] = 0;
+          }
+        }
+      }
+      if (step + 1 < chain_vertices.size() && !is_probe_ready(disc.marking) && is_probe_ready(next_m)) {
+        release_start.push_back(elapsed_total);
+      }
+    }
+    if (feasible && !release_start.empty()) {
+      const long long resp = elapsed_total - release_start.front();
+      if (resp > probe.deadline) {
+        return true;
+      }
     }
   }
   return false;
@@ -951,6 +1148,9 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
   StateClass elapsed;
   {
     const StateClass current = graph_.vertex(u);
+    if (!response_focus_reachable(current)) {
+      return records;
+    }
     elapsed = time_elapse(current);
     enabled.assign(current.priority_enabled.begin(), current.priority_enabled.end());
     entry_bounds.resize(enabled.size());
@@ -995,6 +1195,9 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
     edge.dwell_max = dwell_max;
 
     std::vector<StateClass> successors = fire_all(elapsed, t);
+    if (!successors.empty()) {
+      firing_rule_->on_transition_fired(elapsed, t, net_);
+    }
     if (observation_active() && !successors.empty()) {
       edge.observed_response = observe_completion(elapsed, t, successors.front().marking);
     }
@@ -1022,7 +1225,7 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
         graph_.add_edge(u, v, edge);
         stats_.total_transitions++;
         records.push_back({v, edge, false});
-        if (check_stop_on_miss_edge(elapsed, t, graph_.discrete(v).marking,
+        if (check_stop_on_miss_edge(u, elapsed, t, graph_.discrete(v).marking,
                                     edge.observed_response)) {
           stats_.stopped_on_miss = true;
           stats_.truncated = true;
@@ -1042,11 +1245,17 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
       }
 
       v = add_state(std::move(successor), lid, zhash);
+      if (bfs_parent_vertex_.size() <= v) {
+        bfs_parent_vertex_.resize(v + 1, v);
+        bfs_parent_transition_.resize(v + 1, NO_TRANSITION);
+      }
+      bfs_parent_vertex_[v] = u;
+      bfs_parent_transition_[v] = t;
       stats_.total_states++;
       graph_.add_edge(u, v, edge);
       stats_.total_transitions++;
       records.push_back({v, edge, true});
-      if (check_stop_on_miss_edge(elapsed, t, graph_.discrete(v).marking,
+      if (check_stop_on_miss_edge(u, elapsed, t, graph_.discrete(v).marking,
                                   edge.observed_response)) {
         stats_.stopped_on_miss = true;
         stats_.truncated = true;
@@ -1087,6 +1296,8 @@ std::size_t StateClassExplorer::build(std::size_t max_states) {
   merge_targets_.clear();
   task_overlapped_.clear();
   overflow_scratch_.clear();
+  bfs_parent_vertex_.clear();
+  bfs_parent_transition_.clear();
   stats_ = Statistics{};
   next_id_ = 0;
   initial_vertex_ = 0;
@@ -1118,11 +1329,21 @@ std::size_t StateClassExplorer::build(std::size_t max_states) {
         continue;
       }
       const SCVertex v = add_state(std::move(initial), lid, zhash);
+      if (bfs_parent_vertex_.size() <= v) {
+        bfs_parent_vertex_.resize(v + 1, v);
+        bfs_parent_transition_.resize(v + 1, NO_TRANSITION);
+      }
+      bfs_parent_vertex_[v] = v;
       initial_vertices_.push_back(v);
       stats_.total_states++;
       continue;
     }
     const SCVertex v = add_state(std::move(initial));
+    if (bfs_parent_vertex_.size() <= v) {
+      bfs_parent_vertex_.resize(v + 1, v);
+      bfs_parent_transition_.resize(v + 1, NO_TRANSITION);
+    }
+    bfs_parent_vertex_[v] = v;
     initial_vertices_.push_back(v);
     stats_.total_states++;
   }

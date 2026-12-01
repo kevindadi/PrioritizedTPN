@@ -182,6 +182,9 @@ class StateClassExplorer {
   mutable std::vector<int> execution_task_of_transition_;
   mutable bool execution_task_valid_ = false;
   mutable std::vector<PlaceId> overflow_scratch_;
+  std::vector<char> response_upstream_places_;
+  std::vector<SCVertex> bfs_parent_vertex_;
+  std::vector<std::size_t> bfs_parent_transition_;
 
   ankerl::unordered_dense::map<std::uint32_t, std::vector<SCVertex>> vertices_by_marking_;
   ankerl::unordered_dense::map<std::size_t, std::vector<SCVertex>> vertices_by_hash_;
@@ -215,9 +218,11 @@ class StateClassExplorer {
   [[nodiscard]] std::size_t hash_state_with_layout(std::uint32_t layout_id,
                                                    const DBM& zone) const noexcept;
   void record_task_overlap(std::span<const int> marking);
-  [[nodiscard]] bool check_stop_on_miss_edge(const StateClass& source, std::size_t transition,
+  [[nodiscard]] bool check_stop_on_miss_edge(SCVertex source_vertex, const StateClass& source,
+                                             std::size_t transition,
                                              std::span<const int> target_marking,
                                              int observed_response) const;
+  [[nodiscard]] bool response_focus_reachable(const StateClass& state) const;
   [[nodiscard]] bool has_work_remaining(SCVertex v) const;
 
   struct ExpansionRecord {

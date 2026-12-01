@@ -60,11 +60,15 @@ struct JobClockProbe {
   int period = 0;
   int wcet = 0;
   PlaceId entry_place = kInvalidPlace;
+  std::vector<PlaceId> entry_places;
   PlaceId exit_place = kInvalidPlace;
   std::vector<PlaceId> in_flight_places;
   std::vector<PlaceId> admitted_places;
   std::vector<TransitionId> probe_transitions;
   std::vector<TransitionId> exec_transitions;
+  std::vector<TransitionId> completion_transitions;
+  std::vector<PlaceId> spin_wait_places;
+  std::vector<TransitionId> spin_acquire_transitions;
 };
 
 [[nodiscard]] bool probe_in_flight(const JobClockProbe& probe, std::span<const int> marking);

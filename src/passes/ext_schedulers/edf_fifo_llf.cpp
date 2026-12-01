@@ -14,6 +14,22 @@ namespace ptpn::passes::ext {
 
 namespace {
 
+void check_periodic_overlap(const char* label, const std::vector<lower::TaskTrace>& tasks,
+                            const std::vector<int>& task_of_periodic_transition,
+                            const engine::StateClass& source, std::size_t transition) {
+  const int pt = transition < task_of_periodic_transition.size()
+                     ? task_of_periodic_transition[transition]
+                     : -1;
+  if (pt >= 0 && pt < static_cast<int>(tasks.size()) &&
+      task_is_in_flight(tasks[static_cast<std::size_t>(pt)], source.marking)) {
+    throw UnsupportedClassError(
+        std::string(label) + " job layout is ambiguous: task '" +
+            tasks[static_cast<std::size_t>(pt)].name +
+            "' released a new periodic job while the previous job was still in flight",
+        "task:" + tasks[static_cast<std::size_t>(pt)].name);
+  }
+}
+
 void partition_enabled_transitions(const engine::TransitionSet& struct_enabled,
                                    const petri::Net& net,
                                    const std::vector<lower::TaskTrace>& tasks,
@@ -68,6 +84,11 @@ int EdfRule::effective_priority(const engine::PolicyContext& /*context*/,
       "release clocks and deadline-order branches");
 }
 
+void EdfRule::on_transition_fired(const engine::StateClass& source, std::size_t transition,
+                                  const petri::Net& /*net*/) const {
+  check_periodic_overlap("EDF", tasks_, task_of_periodic_transition_, source, transition);
+}
+
 std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet& struct_enabled,
                                                     const petri::Net& net,
                                                     const engine::PolicyContext& context) const {
@@ -79,8 +100,23 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet&
   if (state.marking.size() != net.num_places()) {
     throw std::invalid_argument("EDF state marking does not match the net");
   }
-  if (state.release_clock_of_task.size() != tasks_.size()) {
+  if (state.release_clock_of_task.size() < tasks_.size()) {
     throw std::invalid_argument("EDF state does not carry the release-clock layout for every task");
+  }
+
+  // Map local task ordinal -> global probe ordinal (equal when un-sliced, matched by name when sliced).
+  std::vector<std::size_t> probe_ordinal(tasks_.size());
+  for (std::size_t i = 0; i < tasks_.size(); ++i) {
+    probe_ordinal[i] = i;
+    if (!context.probes.empty() &&
+        (i >= context.probes.size() || context.probes[i].name != tasks_[i].name)) {
+      for (std::size_t p = 0; p < context.probes.size(); ++p) {
+        if (context.probes[p].name == tasks_[i].name) {
+          probe_ordinal[i] = p;
+          break;
+        }
+      }
+    }
   }
 
   engine::TransitionSet control;
@@ -90,6 +126,7 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet&
                                 enabled_per_task);
 
   std::map<int, std::vector<std::size_t>> candidates_by_core;
+  std::map<int, std::size_t> locked_by_core;
   for (std::size_t ordinal = 0; ordinal < tasks_.size(); ++ordinal) {
     const std::size_t chain_tokens = count_task_tokens(tasks_[ordinal], state.marking);
     if (chain_tokens > 1) {
@@ -114,6 +151,15 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet&
     }
     if (in_flight) {
       candidates_by_core[tasks_[ordinal].core].push_back(ordinal);
+      if (context.running != nullptr) {
+        for (const std::size_t t : enabled_per_task[ordinal]) {
+          if (engine::contains(*context.running, t) &&
+              !net.transition(TransitionId{t}).suspendable) {
+            locked_by_core[tasks_[ordinal].core] = ordinal;
+            break;
+          }
+        }
+      }
     }
   }
 
@@ -124,10 +170,18 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet&
 
   std::map<int, std::vector<engine::CoreChoice>> choices_by_core;
   for (const auto& [core, candidates] : candidates_by_core) {
+    if (const auto lock_it = locked_by_core.find(core); lock_it != locked_by_core.end()) {
+      engine::CoreChoice choice;
+      choice.active = enabled_per_task[lock_it->second];
+      std::sort(choice.active.begin(), choice.active.end());
+      choices_by_core[core].push_back(std::move(choice));
+      continue;
+    }
     std::vector<engine::CoreChoice> choices;
     choices.reserve(candidates.size());
     for (const std::size_t candidate : candidates) {
-      const int candidate_clock = state.release_index(candidate);
+      const std::size_t cand_probe = probe_ordinal[candidate];
+      const int candidate_clock = state.release_index(cand_probe);
       if (candidate_clock <= 0) {
         throw std::invalid_argument("EDF state is missing the release clock of in-flight task '" +
                                     task_name_or_ordinal(tasks_, candidate) + "'");
@@ -140,7 +194,8 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet&
         if (other == candidate) {
           continue;
         }
-        const int other_clock = state.release_index(other);
+        const std::size_t other_probe = probe_ordinal[other];
+        const int other_clock = state.release_index(other_probe);
         if (other_clock <= 0) {
           throw std::invalid_argument("EDF state is missing the release clock of in-flight task '" +
                                       task_name_or_ordinal(tasks_, other) + "'");
@@ -155,7 +210,8 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet&
           feasible = false;
           break;
         }
-        constraints.push_back(engine::BranchConstraint{candidate, other, static_cast<int>(bound)});
+        constraints.push_back(
+            engine::BranchConstraint{cand_probe, other_probe, static_cast<int>(bound)});
       }
       if (!feasible) {
         continue;
@@ -196,6 +252,11 @@ int FifoRule::effective_priority(const engine::PolicyContext& /*context*/,
       "release clocks and arrival-order branches");
 }
 
+void FifoRule::on_transition_fired(const engine::StateClass& source, std::size_t transition,
+                                   const petri::Net& /*net*/) const {
+  check_periodic_overlap("FIFO", tasks_, task_of_periodic_transition_, source, transition);
+}
+
 std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet& struct_enabled,
                                                      const petri::Net& net,
                                                      const engine::PolicyContext& context) const {
@@ -207,9 +268,23 @@ std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet
   if (state.marking.size() != net.num_places()) {
     throw std::invalid_argument("FIFO state marking does not match the net");
   }
-  if (state.release_clock_of_task.size() != tasks_.size()) {
+  if (state.release_clock_of_task.size() < tasks_.size()) {
     throw std::invalid_argument(
         "FIFO state does not carry the release-clock layout for every task");
+  }
+
+  std::vector<std::size_t> probe_ordinal(tasks_.size());
+  for (std::size_t i = 0; i < tasks_.size(); ++i) {
+    probe_ordinal[i] = i;
+    if (!context.probes.empty() &&
+        (i >= context.probes.size() || context.probes[i].name != tasks_[i].name)) {
+      for (std::size_t p = 0; p < context.probes.size(); ++p) {
+        if (context.probes[p].name == tasks_[i].name) {
+          probe_ordinal[i] = p;
+          break;
+        }
+      }
+    }
   }
 
   engine::TransitionSet control;
@@ -246,7 +321,16 @@ std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet
     const bool at_entry = task.entry_place.is_valid() &&
                           task.entry_place.index() < state.marking.size() &&
                           state.marking[task.entry_place.index()] > 0;
-    if (at_entry) {
+    bool continuing = false;
+    if (context.running != nullptr) {
+      for (const std::size_t t : enabled_per_task[ordinal]) {
+        if (engine::contains(*context.running, t)) {
+          continuing = true;
+          break;
+        }
+      }
+    }
+    if (at_entry && !continuing) {
       pending_by_core[task.core].push_back(ordinal);
       continue;
     }
@@ -289,7 +373,8 @@ std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet
     std::vector<engine::CoreChoice> choices;
     choices.reserve(pending.size());
     for (const std::size_t candidate : pending) {
-      const int candidate_clock = state.release_index(candidate);
+      const std::size_t cand_probe = probe_ordinal[candidate];
+      const int candidate_clock = state.release_index(cand_probe);
       if (candidate_clock <= 0) {
         throw std::invalid_argument("FIFO state is missing the release clock of pending task '" +
                                     task_name_or_ordinal(tasks_, candidate) + "'");
@@ -302,7 +387,8 @@ std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet
         if (other == candidate) {
           continue;
         }
-        const int other_clock = state.release_index(other);
+        const std::size_t other_probe = probe_ordinal[other];
+        const int other_clock = state.release_index(other_probe);
         if (other_clock <= 0) {
           throw std::invalid_argument("FIFO state is missing the release clock of pending task '" +
                                       task_name_or_ordinal(tasks_, other) + "'");
@@ -312,7 +398,7 @@ std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet
           feasible = false;
           break;
         }
-        constraints.push_back(engine::BranchConstraint{candidate, other, 0});
+        constraints.push_back(engine::BranchConstraint{cand_probe, other_probe, 0});
       }
       if (!feasible) {
         continue;
@@ -354,6 +440,11 @@ int LlfRule::effective_priority(const engine::PolicyContext& /*context*/,
       "represented by laxity clocks and maximum-chi branches");
 }
 
+void LlfRule::on_transition_fired(const engine::StateClass& source, std::size_t transition,
+                                  const petri::Net& /*net*/) const {
+  check_periodic_overlap("LLF", tasks_, task_of_periodic_transition_, source, transition);
+}
+
 std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet& struct_enabled,
                                                     const petri::Net& net,
                                                     const engine::PolicyContext& context) const {
@@ -365,8 +456,22 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet&
   if (state.marking.size() != net.num_places()) {
     throw std::invalid_argument("LLF state marking does not match the net");
   }
-  if (state.laxity_clock_of_task.size() != tasks_.size()) {
+  if (state.laxity_clock_of_task.size() < tasks_.size()) {
     throw std::invalid_argument("LLF state does not carry the laxity-clock layout for every task");
+  }
+
+  std::vector<std::size_t> probe_ordinal(tasks_.size());
+  for (std::size_t i = 0; i < tasks_.size(); ++i) {
+    probe_ordinal[i] = i;
+    if (!context.probes.empty() &&
+        (i >= context.probes.size() || context.probes[i].name != tasks_[i].name)) {
+      for (std::size_t p = 0; p < context.probes.size(); ++p) {
+        if (context.probes[p].name == tasks_[i].name) {
+          probe_ordinal[i] = p;
+          break;
+        }
+      }
+    }
   }
 
   engine::TransitionSet control;
@@ -376,6 +481,7 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet&
                                 enabled_per_task);
 
   std::map<int, std::vector<std::size_t>> candidates_by_core;
+  std::map<int, std::size_t> locked_by_core;
   for (std::size_t ordinal = 0; ordinal < tasks_.size(); ++ordinal) {
     const std::size_t chain_tokens = count_task_tokens(tasks_[ordinal], state.marking);
     if (chain_tokens > 1) {
@@ -401,15 +507,32 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet&
     }
     if (in_flight) {
       candidates_by_core[tasks_[ordinal].core].push_back(ordinal);
+      if (context.running != nullptr) {
+        for (const std::size_t t : enabled_per_task[ordinal]) {
+          if (engine::contains(*context.running, t) &&
+              !net.transition(TransitionId{t}).suspendable) {
+            locked_by_core[tasks_[ordinal].core] = ordinal;
+            break;
+          }
+        }
+      }
     }
   }
 
   std::map<int, std::vector<engine::CoreChoice>> choices_by_core;
   for (const auto& [core, candidates] : candidates_by_core) {
+    if (const auto lock_it = locked_by_core.find(core); lock_it != locked_by_core.end()) {
+      engine::CoreChoice choice;
+      choice.active = enabled_per_task[lock_it->second];
+      std::sort(choice.active.begin(), choice.active.end());
+      choices_by_core[core].push_back(std::move(choice));
+      continue;
+    }
     std::vector<engine::CoreChoice> choices;
     choices.reserve(candidates.size());
     for (const std::size_t candidate : candidates) {
-      const int candidate_clock = state.laxity_index(candidate);
+      const std::size_t cand_probe = probe_ordinal[candidate];
+      const int candidate_clock = state.laxity_index(cand_probe);
       if (candidate_clock <= 0) {
         throw std::invalid_argument("LLF state is missing the laxity clock of in-flight task '" +
                                     task_name_or_ordinal(tasks_, candidate) + "'");
@@ -422,7 +545,8 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet&
         if (other == candidate) {
           continue;
         }
-        const int other_clock = state.laxity_index(other);
+        const std::size_t other_probe = probe_ordinal[other];
+        const int other_clock = state.laxity_index(other_probe);
         if (other_clock <= 0) {
           throw std::invalid_argument("LLF state is missing the laxity clock of in-flight task '" +
                                       task_name_or_ordinal(tasks_, other) + "'");
@@ -433,7 +557,7 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet&
           break;
         }
         constraints.push_back(
-            engine::BranchConstraint{candidate, other, 0, engine::ClockKind::Laxity});
+            engine::BranchConstraint{cand_probe, other_probe, 0, engine::ClockKind::Laxity});
       }
       if (!feasible) {
         continue;

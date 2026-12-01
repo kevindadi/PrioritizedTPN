@@ -16,6 +16,24 @@ void hash_combine(std::size_t& seed, std::size_t value) noexcept {
 }  // namespace
 
 bool probe_in_flight(const JobClockProbe& probe, std::span<const int> marking) {
+  if (probe.entry_places.size() > 1) {
+    bool all_entries = true;
+    for (const PlaceId p : probe.entry_places) {
+      if (!p.is_valid() || p.index() >= marking.size() || marking[p.index()] <= 0) {
+        all_entries = false;
+        break;
+      }
+    }
+    if (all_entries) {
+      return true;
+    }
+    for (const PlaceId p : probe.admitted_places) {
+      if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
   for (const PlaceId p : probe.in_flight_places) {
     if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0) {
       return true;

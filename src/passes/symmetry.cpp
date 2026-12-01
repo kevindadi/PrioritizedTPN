@@ -136,9 +136,10 @@ std::string external_place_text(const NetContext& context, const std::vector<Tas
   if (owner >= 0 && static_cast<std::size_t>(owner) != task_index) {
     const TaskDescriptor& owner_task = tasks[static_cast<std::size_t>(owner)];
     std::string role = "chain";
-    if (owner_task.trace->entry_place.index() == place) {
+    if (owner_task.trace->entry_place.is_valid() && owner_task.trace->entry_place.index() == place) {
       role = "entry";
-    } else if (owner_task.trace->exit_place.index() == place) {
+    } else if (owner_task.trace->exit_place.is_valid() &&
+               owner_task.trace->exit_place.index() == place) {
       role = "exit";
     }
     return "taskplace(" + role + "," + owner_task.chain_signature + ")";
@@ -685,12 +686,20 @@ class SwapBuilder {
       sigma[core] = image_core;
     }
     for (const lower::TaskTrace& task : trace.tasks) {
-      if (!task.periodic_transition.has_value()) {
-        continue;
+      if (task.periodic_transition.has_value()) {
+        const std::size_t idx = task.periodic_transition->index();
+        if (idx >= nt || perm.transitions[idx] != idx) {
+          return false;
+        }
       }
-      const std::size_t idx = task.periodic_transition->index();
-      if (idx >= nt || perm.transitions[idx] != idx) {
-        return false;
+      for (const TransitionId rt : task.release_transitions) {
+        if (!rt.is_valid()) {
+          continue;
+        }
+        const std::size_t idx = rt.index();
+        if (idx >= nt || perm.transitions[idx] != idx) {
+          return false;
+        }
       }
     }
 
