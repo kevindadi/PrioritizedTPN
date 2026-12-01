@@ -287,11 +287,17 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport& report) {
       };
       for (std::size_t t = 0; t < net_.num_transitions(); ++t) {
         const auto post = net_.post_arcs(TransitionId{t});
-        const bool replaces_job = std::any_of(post.begin(), post.end(), [&](const petri::PlaceArc& arc) {
+        const bool completes_task =
+            std::find(task.completion_transitions.begin(), task.completion_transitions.end(), t) !=
+            task.completion_transitions.end();
+        const bool enters_task = std::any_of(post.begin(), post.end(), [&](const petri::PlaceArc& arc) {
           const std::size_t p = arc.place.index();
           return (task.has_entry && p == task.entry_place) ||
+                 std::find(task.entry_places.begin(), task.entry_places.end(), p) !=
+                     task.entry_places.end() ||
                  (task.has_end && p == task.end_place);
         });
+        const bool replaces_job = completes_task || enters_task;
         const bool inside =
             std::find(task.all_transitions.begin(), task.all_transitions.end(), t) !=
             task.all_transitions.end();
@@ -312,9 +318,18 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport& report) {
       pending[v] = task_pending(task, v) ? 1 : 0;
       if (pending[v] && periodic_certification_) {
         long long jobs = 0;
-        for (std::size_t place : task.all_places) {
-          if (place < discrete_of_[v]->marking.size()) {
-            jobs += discrete_of_[v]->marking[place];
+        if (task.entry_places.size() > 1) {
+          jobs += task_at_entry(task, v) ? 1 : 0;
+          for (std::size_t place : task.admitted_places) {
+            if (place < discrete_of_[v]->marking.size()) {
+              jobs += discrete_of_[v]->marking[place];
+            }
+          }
+        } else {
+          for (std::size_t place : task.in_flight_places) {
+            if (place < discrete_of_[v]->marking.size()) {
+              jobs += discrete_of_[v]->marking[place];
+            }
           }
         }
         const int end_tokens = (task.has_end && task.end_place < discrete_of_[v]->marking.size())

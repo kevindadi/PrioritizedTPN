@@ -5,6 +5,8 @@
 #include <optional>
 #include <vector>
 
+#include "engine/zone_graph.h"
+#include "lower/trace.h"
 #include "model/ptpn/net.h"
 
 namespace ptpn::verify {
@@ -19,6 +21,12 @@ struct PathTimingResult {
   std::vector<double> step_durations;
 };
 
+struct ScgPathStep {
+  std::size_t source_compact_id = 0;
+  std::size_t target_compact_id = 0;
+  std::size_t transition_id = 0;
+};
+
 // Solves the exact continuous path timing linear program for a transition
 // firing sequence under fixed-priority resume/non-preemptive execution clock
 // accumulation (stopwatch semantics). Computes [min_response, max_response]
@@ -28,6 +36,19 @@ PathTimingResult verify_path_timing_lp(
     const petri::Net& net, const std::vector<std::size_t>& firing_sequence,
     std::optional<std::size_t> release_step = std::nullopt,
     std::optional<std::size_t> completion_step = std::nullopt);
+
+// Solves the exact continuous path timing LP over a symbolic ZoneGraph path
+// starting at `start_compact_id` (carrying entry DBM zone constraints) and
+// honoring exact per-step `priority_enabled` active sets, T_S / T_NS preemption
+// persistence, Resume vs Restart resets, and dynamic EDF/FIFO/LLF guards.
+// When `step_weights` is non-empty, its length must match `steps.size()` and
+// gives the objective weight on each step duration; otherwise sums steps in
+// `[window_start, steps.size())`.
+PathTimingResult solve_scg_window_lp(
+    const petri::Net& net, const engine::ZoneGraph& graph, const lower::LoweringTrace* trace,
+    std::size_t start_compact_id, const std::vector<ScgPathStep>& steps,
+    std::size_t window_start = 0, const std::vector<double>& step_weights = {},
+    bool solve_min = true, bool solve_max = true);
 
 }  // namespace ptpn::verify
 

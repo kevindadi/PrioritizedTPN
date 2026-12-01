@@ -67,7 +67,7 @@ void add_hyperperiod_and_cores(const lower::LoweringTrace& trace, MetricsReport&
 
 bool run_cone_mode(const lower::LoweredSystem& system, const AnalysisOptions& options,
                    AnalysisWorkflowResult& out) {
-  if (system.trace.tasks.empty()) {
+  if (system.trace.tasks.empty() || !system.trace.chains.empty()) {
     return false;
   }
 
@@ -94,10 +94,7 @@ bool run_cone_mode(const lower::LoweredSystem& system, const AnalysisOptions& op
     cfg.canonicalization = options.canonicalization;
     cfg.extrapolation = options.extrapolation;
     cfg.project_suspension_clocks = options.project_suspension_clocks;
-    cfg.completion_observation =
-        (options.canonicalization == engine::CanonicalizationMode::Equality &&
-         !options.extrapolation && options.tie_mode != petri::TieMode::Arbitrary &&
-         options.completion_observation);
+    cfg.completion_observation = false;
     cfg.max_states = options.max_states;
 
     engine::StateClassExplorer explorer(
@@ -117,6 +114,7 @@ bool run_cone_mode(const lower::LoweredSystem& system, const AnalysisOptions& op
     MetricsAnalyzer analyzer(explorer.graph(), cone.net, explorer.initial_vertices(), &cone.trace,
                              cone_exact, /*wcrt_lb_valid=*/true);
     analyzer.set_completion_observation(explorer.observation_active());
+    analyzer.set_exact_wcrt(options.completion_observation);
     analyzer.set_graph_truncated(stats.truncated);
     analyzer.set_overflowed_places(stats.overflowed_places);
     MetricsReport cone_report = analyzer.analyze();
@@ -173,7 +171,7 @@ bool run_cone_mode(const lower::LoweredSystem& system, const AnalysisOptions& op
 
 bool run_screen_mode(const lower::LoweredSystem& system, const AnalysisOptions& options,
                      AnalysisWorkflowResult& out) {
-  if (system.trace.tasks.empty()) {
+  if (system.trace.tasks.empty() || !system.trace.chains.empty()) {
     return false;
   }
 
@@ -196,6 +194,7 @@ bool run_screen_mode(const lower::LoweredSystem& system, const AnalysisOptions& 
   MetricsAnalyzer stage1_analyzer(stage1.graph(), system.net, stage1.initial_vertices(),
                                   &system.trace, /*exact=*/false, /*wcrt_lb_valid=*/false);
   stage1_analyzer.set_completion_observation(false);
+  stage1_analyzer.set_exact_wcrt(false);
   stage1_analyzer.set_graph_truncated(stage1_stats.truncated);
   stage1_analyzer.set_certified_deadlock_vertex(stage1_stats.certified_deadlock_vertex);
   stage1_analyzer.set_overflowed_places(stage1_stats.overflowed_places);
@@ -223,10 +222,7 @@ bool run_screen_mode(const lower::LoweredSystem& system, const AnalysisOptions& 
     cone_cfg.canonicalization = options.canonicalization;
     cone_cfg.project_suspension_clocks = options.project_suspension_clocks;
     cone_cfg.extrapolation = options.extrapolation;
-    cone_cfg.completion_observation =
-        (options.canonicalization == engine::CanonicalizationMode::Equality &&
-         !options.extrapolation && options.tie_mode != petri::TieMode::Arbitrary &&
-         options.completion_observation);
+    cone_cfg.completion_observation = false;
     cone_cfg.max_states = options.max_states;
 
     engine::StateClassExplorer cone_explorer(
@@ -245,6 +241,7 @@ bool run_screen_mode(const lower::LoweredSystem& system, const AnalysisOptions& 
     MetricsAnalyzer cone_analyzer(cone_explorer.graph(), cone.net, cone_explorer.initial_vertices(),
                                   &cone.trace, cone_exact, /*wcrt_lb_valid=*/true);
     cone_analyzer.set_completion_observation(cone_explorer.observation_active());
+    cone_analyzer.set_exact_wcrt(options.completion_observation);
     cone_analyzer.set_graph_truncated(cone_stats.truncated);
     cone_analyzer.set_overflowed_places(cone_stats.overflowed_places);
     MetricsReport cone_report = cone_analyzer.analyze();
@@ -392,7 +389,8 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
     cfg.extrapolation = options.extrapolation;
     cfg.project_suspension_clocks = options.project_suspension_clocks;
     cfg.time_horizon = options.time_horizon;
-    cfg.completion_observation = need_metrics && observation_exact_graph && has_trace;
+    cfg.completion_observation =
+        need_metrics && observation_exact_graph && has_trace && response_dominance;
     cfg.saturate_observation = !focused_response;
     cfg.stop_on_miss = options.stop_on_miss;
     cfg.max_states = options.max_states;
@@ -433,6 +431,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
                                result.exact, /*wcrt_lb_valid=*/!upper_bound_merging);
       analyzer.set_completion_observation(explorer.observation_active(),
                                           /*saturate=*/!focused_response);
+      analyzer.set_exact_wcrt(options.completion_observation);
       analyzer.set_graph_truncated(stats.truncated);
       analyzer.set_certified_deadlock_vertex(stats.certified_deadlock_vertex);
       analyzer.set_periodic_certification(options.certify_periodic);
@@ -604,6 +603,21 @@ void record_analysis_diagnostics(Diagnostics* diagnostics, const MetricsReport& 
                            std::to_string(task.deadline) + ": " + evidence,
                        "task:" + task.name, std::nullopt,
                        "adjust priorities, cores, or periods so the task can meet its deadline");
+    }
+  }
+  for (const auto& chain : report.chains) {
+    if (chain.observed && chain.has_deadline && chain.verdict == DeadlineVerdict::Misses) {
+      any_deadline_miss = true;
+      const std::string evidence =
+          chain.wcrt_lb.infinite
+              ? "the chain provably never completes"
+              : "a certified worst-case end-to-end latency of at least " +
+                    std::to_string(chain.wcrt_lb.value);
+      diagnostics->add("R-ANA-002",
+                       "chain '" + chain.id + "' misses its deadline " +
+                           std::to_string(chain.deadline) + ": " + evidence,
+                       "chain:" + chain.id, std::nullopt,
+                       "adjust priorities, cores, or periods so the chain can meet its deadline");
     }
   }
 

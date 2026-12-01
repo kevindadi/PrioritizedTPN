@@ -119,6 +119,24 @@ struct HorizonInfo {
   std::size_t pruned_states = 0;
 };
 
+struct ChainMetrics {
+  std::string id;
+  std::vector<std::string> tasks;
+  int deadline = 0;
+  bool has_deadline = false;
+  bool observed = false;
+  TimeValue bcrt;
+  TimeValue wcrt;
+  TimeValue wcrt_lb;
+  TimeValue jitter;
+  TimeValue slack;
+  bool wcrt_exact = false;
+  bool wcrt_interval_tight = false;
+  DeadlineVerdict verdict = DeadlineVerdict::Unknown;
+  bool deadline_missed = false;
+  std::vector<std::string> worst_case_path;
+};
+
 struct MetricsReport {
   bool periodic_certification = false;
   std::string response_task;
@@ -143,6 +161,7 @@ struct MetricsReport {
   Schedulability schedulability = Schedulability::Schedulable;
 
   std::vector<TaskMetrics> tasks;
+  std::vector<ChainMetrics> chains;
   std::vector<LockMetrics> locks;
   std::vector<CoreMetrics> cores;
 
@@ -195,6 +214,7 @@ class MetricsAnalyzer {
 
   void set_horizon_info(HorizonInfo info);
   void set_completion_observation(bool enabled, bool saturate = true);
+  void set_exact_wcrt(bool enabled);
   void set_graph_truncated(bool truncated);
   void set_certified_deadlock_vertex(std::optional<engine::SCVertex> vertex);
   void set_periodic_certification(bool enabled);
@@ -213,10 +233,14 @@ class MetricsAnalyzer {
     int period = 0;
     int deadline = 0;
     std::vector<std::string> locks;
+    std::vector<std::size_t> lock_places;
     std::vector<std::size_t> all_places;
     std::vector<std::size_t> in_flight_places;
+    std::vector<std::size_t> admitted_places;
+    std::vector<std::size_t> entry_places;
     std::vector<std::size_t> all_transitions;
     std::vector<std::size_t> exec_transitions;
+    std::vector<std::size_t> completion_transitions;
     std::size_t entry_place = 0;
     std::size_t end_place = 0;
     bool has_entry = false;
@@ -247,6 +271,7 @@ class MetricsAnalyzer {
   std::vector<engine::SCVertex> initial_vertices_;
   bool exact_ = true;
   bool wcrt_lb_valid_ = true;
+  bool exact_wcrt_ = true;
   HorizonInfo horizon_;
   bool observation_ = false;
   bool saturate_observation_ = true;
@@ -260,6 +285,7 @@ class MetricsAnalyzer {
   std::size_t num_vertices_ = 0;
   std::vector<std::vector<Edge>> out_edges_;
   std::vector<const engine::DiscreteLayout*> discrete_of_;
+  std::vector<std::size_t> scvertex_of_;
   std::vector<TaskTopology> tasks_;
   std::vector<int> transition_task_;
   std::vector<bool> transition_is_exec_;
@@ -271,6 +297,11 @@ class MetricsAnalyzer {
   void flatten_graph();
   void build_topology();
 
+  [[nodiscard]] bool task_at_entry(const TaskTopology& task, std::size_t v) const;
+  [[nodiscard]] bool edge_releases_task(const TaskTopology& task, std::size_t v,
+                                        const Edge& e) const;
+  [[nodiscard]] bool edge_completes_task(const TaskTopology& task, std::size_t v,
+                                         const Edge& e) const;
   [[nodiscard]] bool task_in_flight(const TaskTopology& task, std::size_t v) const;
   [[nodiscard]] bool task_pending(const TaskTopology& task, std::size_t v) const;
   [[nodiscard]] bool task_active(const TaskTopology& task, std::size_t v) const;
@@ -281,6 +312,7 @@ class MetricsAnalyzer {
   void compute_structural(MetricsReport& report);
   void compute_schedulability(MetricsReport& report);
   void compute_task_timing(MetricsReport& report);
+  void compute_chain_timing(MetricsReport& report);
   void apply_symmetry_groups(MetricsReport& report);
   void compute_local_deadlocks(MetricsReport& report);
   void compute_locks(MetricsReport& report);

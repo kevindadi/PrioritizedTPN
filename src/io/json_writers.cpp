@@ -385,6 +385,56 @@ std::string format_metrics_json(const verify::MetricsReport& report) {
   }
   out << "  ],\n";
 
+  if (!report.chains.empty()) {
+    out << "  \"chains\": [\n";
+    for (std::size_t i = 0; i < report.chains.size(); ++i) {
+      const verify::ChainMetrics& c = report.chains[i];
+      out << "    {\n";
+      out << "      \"id\": \"" << json_escape(c.id) << "\",\n";
+      out << "      \"tasks\": [";
+      for (std::size_t t = 0; t < c.tasks.size(); ++t) {
+        if (t > 0) {
+          out << ", ";
+        }
+        out << "\"" << json_escape(c.tasks[t]) << "\"";
+      }
+      out << "],\n";
+      out << "      \"observed\": " << (c.observed ? "true" : "false") << ",\n";
+      out << "      \"deadline\": " << (c.has_deadline ? std::to_string(c.deadline) : "null")
+          << ",\n";
+      out << "      \"wcrt\": " << time_json(c.wcrt) << ",\n";
+      if (report.wcrt_lb_valid) {
+        out << "      \"wcrt_lb\": " << time_json(c.wcrt_lb) << ",\n";
+      }
+      out << "      \"wcrt_exact\": " << (c.wcrt_exact ? "true" : "false") << ",\n";
+      out << "      \"bcrt\": " << time_json(c.bcrt) << ",\n";
+      out << "      \"jitter\": " << time_json(c.jitter) << ",\n";
+      out << "      \"slack\": " << (c.has_deadline ? time_json(c.slack) : std::string("null"))
+          << ",\n";
+      out << "      \"deadline_missed\": " << (c.deadline_missed ? "true" : "false");
+      if (c.has_deadline || !c.worst_case_path.empty()) {
+        out << ",";
+      }
+      out << "\n";
+      if (c.has_deadline) {
+        out << "      \"verdict\": \"" << verify::deadline_verdict_to_string(c.verdict) << "\""
+            << (!c.worst_case_path.empty() ? "," : "") << "\n";
+      }
+      if (!c.worst_case_path.empty()) {
+        out << "      \"worst_case_path\": [";
+        for (std::size_t step = 0; step < c.worst_case_path.size(); ++step) {
+          if (step > 0) {
+            out << ", ";
+          }
+          out << "\"" << json_escape(c.worst_case_path[step]) << "\"";
+        }
+        out << "]\n";
+      }
+      out << "    }" << (i + 1 < report.chains.size() ? "," : "") << "\n";
+    }
+    out << "  ],\n";
+  }
+
   out << "  \"locks\": [\n";
   for (std::size_t i = 0; i < report.locks.size(); ++i) {
     const verify::LockMetrics& l = report.locks[i];
@@ -465,12 +515,30 @@ std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& v
                                                      : std::string(policy_override);
   out << "model: " << graph.platform.num_cpus << " core(s), cores_per_cpu "
       << graph.platform.cores_per_cpu << ", policy " << policy << ", tie " << tie_mode << "\n";
+  if (!graph.core_policies.empty()) {
+    std::vector<std::pair<int, tdg::SchedulePolicy>> sorted_cp(graph.core_policies.begin(),
+                                                               graph.core_policies.end());
+    std::sort(sorted_cp.begin(), sorted_cp.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    out << "  per-core policies:";
+    for (const auto& [c, p] : sorted_cp) {
+      out << " core " << c << "=" << tdg::to_string(p);
+    }
+    out << "\n";
+  }
   out << "  priority semantics: higher value = higher priority; tasks without an explicit "
          "priority use 100\n";
   out << "  deadline semantics: relative to each job's release (a response-time budget)\n";
 
   std::unordered_map<std::string, int> computed;
-  if (graph.policy == tdg::SchedulePolicy::Rm || graph.policy == tdg::SchedulePolicy::Dm) {
+  bool any_rm_dm = graph.policy == tdg::SchedulePolicy::Rm || graph.policy == tdg::SchedulePolicy::Dm;
+  for (const auto& [c, p] : graph.core_policies) {
+    (void)c;
+    if (p == tdg::SchedulePolicy::Rm || p == tdg::SchedulePolicy::Dm) {
+      any_rm_dm = true;
+    }
+  }
+  if (any_rm_dm) {
     computed = lower::compute_effective_priorities(graph);
   }
 
@@ -493,8 +561,10 @@ std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& v
 
   out << "\ntasks\n";
   for (const tdg::TaskSpec* task : tasks) {
-    const std::string kind =
-        periodic_of(task->id) != nullptr ? "periodic" : "normal (one-shot)";
+    const tdg::PeriodicBinding* per = periodic_of(task->id);
+    const std::string kind = per != nullptr
+                                 ? (per->sporadic ? "sporadic" : "periodic")
+                                 : "normal (one-shot)";
     out << "  " << task->id << ": " << kind << ", core " << task->core;
     if (task->allowed_cores.size() > 1) {
       std::vector<std::string> allowed;
@@ -505,11 +575,16 @@ std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& v
       out << " (allowed {" << join_strings(allowed, ", ") << "})";
     }
     const auto computed_it = computed.find(task->id);
-    if (computed_it != computed.end()) {
-      out << ", priority " << task->priority << " (the " << policy << " policy computes "
-          << computed_it->second << " during lowering)";
+    const tdg::SchedulePolicy eff_pol = graph.policy_for_core(task->core);
+    if (computed_it != computed.end() &&
+        (eff_pol == tdg::SchedulePolicy::Rm || eff_pol == tdg::SchedulePolicy::Dm)) {
+      out << ", priority " << task->priority << " (the " << tdg::to_string(eff_pol)
+          << " policy computes " << computed_it->second << " during lowering)";
     } else {
       out << ", priority " << task->priority;
+    }
+    if (task->preemptible.has_value()) {
+      out << ", preemptible=" << (*task->preemptible ? "true" : "false");
     }
     out << "\n";
     if (task->deadline > 0) {
@@ -526,9 +601,18 @@ std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& v
       sources.push_back("t=0 (start binding)");
     }
     if (const tdg::PeriodicBinding* periodic = periodic_of(task->id)) {
-      sources.push_back("every " + std::to_string(periodic->period) +
-                        " engine ticks (first release at " + std::to_string(periodic->period) +
-                        (is_started(task->id) ? "; the start binding adds t=0)" : ")"));
+      std::string desc = (periodic->sporadic ? "sporadic min_inter_arrival " : "every ") +
+                         std::to_string(periodic->period) + " engine ticks";
+      if (!periodic->sporadic) {
+        desc += " (first release at " + std::to_string(periodic->offset > 0 ? periodic->offset : periodic->period);
+        if (periodic->jitter > 0) {
+          desc += ", jitter [0, " + std::to_string(periodic->jitter) + "]";
+        }
+        desc += is_started(task->id) ? "; the start binding adds t=0)" : ")";
+      } else if (periodic->offset > 0) {
+        desc += " (offset " + std::to_string(periodic->offset) + ")";
+      }
+      sources.push_back(std::move(desc));
     }
     for (const tdg::EdgeSpec& edge : graph.edges) {
       if (edge.target != task->id || edge.source == task->id) {
@@ -555,9 +639,11 @@ std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& v
   out << "\ndependencies\n";
   std::vector<std::string> plain;
   std::set<std::string> reported_sync;
-  std::unordered_map<std::string, std::vector<std::string>> plain_targets_by_source;
+  std::unordered_map<std::string, std::vector<std::string>> broadcast_targets_by_source;
+  std::unordered_map<std::string, std::vector<std::string>> branch_targets_by_source;
   std::unordered_map<std::string, std::vector<std::string>> plain_sources_by_target;
-  std::vector<std::string> source_order;
+  std::vector<std::string> broadcast_order;
+  std::vector<std::string> branch_order;
   std::vector<std::string> target_order;
 
   for (const tdg::EdgeSpec& edge : graph.edges) {
@@ -583,12 +669,25 @@ std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& v
           << ": self-loop annotation (no release)\n";
       continue;
     }
-    plain.push_back("  " + edge.source + " -> " + edge.target +
-                    (edge.label.empty() ? std::string() : " (label " + edge.label + ")"));
-    if (!plain_targets_by_source.contains(edge.source)) {
-      source_order.push_back(edge.source);
+    std::string line = "  " + edge.source + " -> " + edge.target;
+    if (edge.kind == tdg::EdgeKind::Branch) {
+      line += " [branch]";
     }
-    plain_targets_by_source[edge.source].push_back(edge.target);
+    if (!edge.label.empty()) {
+      line += " (label " + edge.label + ")";
+    }
+    plain.push_back(std::move(line));
+    if (edge.kind == tdg::EdgeKind::Branch) {
+      if (!branch_targets_by_source.contains(edge.source)) {
+        branch_order.push_back(edge.source);
+      }
+      branch_targets_by_source[edge.source].push_back(edge.target);
+    } else {
+      if (!broadcast_targets_by_source.contains(edge.source)) {
+        broadcast_order.push_back(edge.source);
+      }
+      broadcast_targets_by_source[edge.source].push_back(edge.target);
+    }
     if (!plain_sources_by_target.contains(edge.target)) {
       target_order.push_back(edge.target);
     }
@@ -597,20 +696,42 @@ std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& v
   for (const std::string& line : plain) {
     out << line << "\n";
   }
-  for (const std::string& source : source_order) {
-    const auto& targets = plain_targets_by_source.at(source);
+  for (const std::string& source : broadcast_order) {
+    const auto& targets = broadcast_targets_by_source.at(source);
+    if (targets.size() >= 2) {
+      out << "  broadcast: " << source << " -> " << join_strings(targets, ", ")
+          << ": AND broadcast: every target is released per completion\n";
+    }
+  }
+  for (const std::string& source : branch_order) {
+    const auto& targets = branch_targets_by_source.at(source);
     if (targets.size() >= 2) {
       out << "  choice: " << source << " -> " << join_strings(targets, " | ")
-          << ": token-consuming alternative, not an AND fork: only one target is released per "
-             "completion\n";
+          << ": conditional branch (XOR): only one target is released per completion\n";
     }
   }
   for (const std::string& target : target_order) {
     const auto& sources = plain_sources_by_target.at(target);
     if (sources.size() >= 2) {
-      out << "  choice: " << join_strings(sources, " | ") << " -> " << target
-          << ": token-consuming alternative, not an AND join: the target is released by whichever "
-             "source completes first\n";
+      const tdg::TaskSpec* dst_task = graph.find_task(target);
+      if (dst_task != nullptr && dst_task->join_policy == tdg::JoinPolicy::And) {
+        out << "  join: {" << join_strings(sources, ", ") << "} -> " << target
+            << ": AND join: the target waits for every source\n";
+      } else {
+        out << "  choice: " << join_strings(sources, " | ") << " -> " << target
+            << ": OR trigger: the target is released by whichever source completes\n";
+      }
+    }
+  }
+
+  if (!graph.chains.empty()) {
+    out << "\nchains\n";
+    for (const tdg::EndToEndChain& chain : graph.chains) {
+      out << "  " << chain.id << ": " << join_strings(chain.tasks, " -> ");
+      if (chain.has_deadline) {
+        out << " (deadline " << chain.deadline << ")";
+      }
+      out << "\n";
     }
   }
 
@@ -714,6 +835,7 @@ void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
   std::vector<std::string> local_deadlocks;
   nlohmann::json deadline_misses = nlohmann::json::array();
   nlohmann::json task_results = nlohmann::json::array();
+  nlohmann::json chain_results = nlohmann::json::array();
 
   for (const auto& task : report.tasks) {
     if (report.deadlock_analysis_certified && task.local_deadlock) {
@@ -743,7 +865,9 @@ void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
       entry["slack"] =
           task.slack.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.slack.value);
     }
-    if (report.response_task.empty() && !task.worst_case_path.empty()) {
+    if (report.response_task.empty() && !task.worst_case_path.empty() &&
+        (!task.has_deadline || task.wcrt_capped ||
+         task.verdict == verify::DeadlineVerdict::Misses)) {
       entry["witness"] = task.worst_case_path;
     }
     task_results.push_back(std::move(entry));
@@ -760,6 +884,48 @@ void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
       }
       if (report.response_task.empty() && !task.worst_case_path.empty()) {
         miss["witness"] = task.worst_case_path;
+      }
+      deadline_misses.push_back(std::move(miss));
+    }
+  }
+
+  for (const auto& chain : report.chains) {
+    nlohmann::json centry;
+    centry["id"] = chain.id;
+    centry["tasks"] = chain.tasks;
+    centry["observed"] = chain.observed;
+    if (chain.observed) {
+      centry["wcrt"] =
+          chain.wcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.wcrt.value);
+      if (report.wcrt_lb_valid && !chain.wcrt_lb.infinite) {
+        centry["wcrt_lb"] = chain.wcrt_lb.value;
+      }
+      centry["wcrt_exact"] = chain.wcrt_exact;
+      centry["bcrt"] =
+          chain.bcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.bcrt.value);
+      centry["jitter"] =
+          chain.jitter.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.jitter.value);
+      if (chain.has_deadline) {
+        centry["deadline"] = chain.deadline;
+        centry["verdict"] = verify::deadline_verdict_to_string(chain.verdict);
+        centry["slack"] =
+            chain.slack.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.slack.value);
+      }
+      if (!chain.worst_case_path.empty()) {
+        centry["witness"] = chain.worst_case_path;
+      }
+    }
+    chain_results.push_back(std::move(centry));
+
+    if (chain.observed && chain.has_deadline && chain.verdict == verify::DeadlineVerdict::Misses) {
+      nlohmann::json miss;
+      miss["chain"] = chain.id;
+      miss["deadline"] = chain.deadline;
+      if (!chain.wcrt_lb.infinite) {
+        miss["wcrt_lb"] = chain.wcrt_lb.value;
+      }
+      if (!chain.worst_case_path.empty()) {
+        miss["witness"] = chain.worst_case_path;
       }
       deadline_misses.push_back(std::move(miss));
     }
@@ -811,6 +977,9 @@ void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
       report.response_task.empty() ? nlohmann::json(local_deadlocks) : nlohmann::json(nullptr);
   analysis["deadline_misses"] = std::move(deadline_misses);
   analysis["tasks"] = std::move(task_results);
+  if (!chain_results.empty()) {
+    analysis["chains"] = std::move(chain_results);
+  }
   analysis["counterexample"] =
       counterexample_kind.empty() ? nlohmann::json(nullptr) : nlohmann::json(counterexample_kind);
   diagnostics.set_result_json(nlohmann::json{{"analysis", std::move(analysis)}}.dump());

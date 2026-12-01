@@ -71,6 +71,10 @@ void MetricsAnalyzer::set_completion_observation(bool enabled, bool saturate) {
   saturate_observation_ = saturate;
 }
 
+void MetricsAnalyzer::set_exact_wcrt(bool enabled) {
+  exact_wcrt_ = enabled;
+}
+
 void MetricsAnalyzer::set_graph_truncated(bool truncated) {
   graph_truncated_ = truncated;
 }
@@ -95,10 +99,12 @@ void MetricsAnalyzer::flatten_graph() {
   num_vertices_ = graph_.num_vertices();
   out_edges_.assign(num_vertices_, {});
   discrete_of_.assign(num_vertices_, nullptr);
+  scvertex_of_.assign(num_vertices_, 0);
 
   for (std::size_t v = 0; v < num_vertices_; ++v) {
     const std::size_t sid = graph_.compact_vertex(v).id;
     discrete_of_[sid] = &graph_.discrete(v);
+    scvertex_of_[sid] = v;
   }
 
   for (std::size_t v = 0; v < num_vertices_; ++v) {
@@ -137,6 +143,12 @@ void MetricsAnalyzer::build_topology() {
     topo.period = src.period;
     topo.deadline = src.deadline;
     topo.locks = src.locks;
+    for (const std::string& lock_name : src.locks) {
+      const auto lock_it = trace_->lock_places.find(lock_name);
+      if (lock_it != trace_->lock_places.end() && lock_it->second.is_valid()) {
+        topo.lock_places.push_back(lock_it->second.index());
+      }
+    }
 
     const int task_index = static_cast<int>(tasks_.size());
     for (PlaceId p : src.all_places) {
@@ -147,6 +159,16 @@ void MetricsAnalyzer::build_topology() {
     for (PlaceId p : src.in_flight_places) {
       if (p.is_valid()) {
         topo.in_flight_places.push_back(p.index());
+      }
+    }
+    for (PlaceId p : src.admitted_places) {
+      if (p.is_valid()) {
+        topo.admitted_places.push_back(p.index());
+      }
+    }
+    for (PlaceId p : src.entry_places) {
+      if (p.is_valid()) {
+        topo.entry_places.push_back(p.index());
       }
     }
     if (topo.in_flight_places.empty()) {
@@ -176,9 +198,17 @@ void MetricsAnalyzer::build_topology() {
         transition_is_exec_[t] = true;
       }
     }
+    for (TransitionId tid : src.completion_transitions) {
+      if (tid.is_valid()) {
+        topo.completion_transitions.push_back(tid.index());
+      }
+    }
 
     if (src.entry_place.is_valid()) {
       topo.entry_place = src.entry_place.index();
+      topo.has_entry = true;
+    } else if (!topo.entry_places.empty()) {
+      topo.entry_place = topo.entry_places.front();
       topo.has_entry = true;
     } else if (!topo.all_places.empty()) {
       topo.entry_place = topo.all_places.front();
@@ -187,9 +217,6 @@ void MetricsAnalyzer::build_topology() {
 
     if (src.exit_place.is_valid()) {
       topo.end_place = src.exit_place.index();
-      topo.has_end = true;
-    } else if (!topo.all_places.empty()) {
-      topo.end_place = topo.all_places.back();
       topo.has_end = true;
     }
 
@@ -201,8 +228,59 @@ void MetricsAnalyzer::build_topology() {
   }
 }
 
+bool MetricsAnalyzer::task_at_entry(const TaskTopology& task, std::size_t v) const {
+  const std::vector<int>& m = discrete_of_[v]->marking;
+  if (!task.entry_places.empty()) {
+    for (std::size_t p : task.entry_places) {
+      if (p >= m.size() || m[p] <= 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return task.has_entry && task.entry_place < m.size() && m[task.entry_place] > 0;
+}
+
+bool MetricsAnalyzer::edge_releases_task(const TaskTopology& task, std::size_t v,
+                                           const Edge& e) const {
+  if (task.entry_places.size() > 1) {
+    return !task_at_entry(task, v) && task_at_entry(task, e.target);
+  }
+  if (!task.has_entry) {
+    return false;
+  }
+  const std::vector<int>& mv = discrete_of_[v]->marking;
+  const std::vector<int>& mt = discrete_of_[e.target]->marking;
+  return task.entry_place < mt.size() && task.entry_place < mv.size() &&
+         mt[task.entry_place] > mv[task.entry_place];
+}
+
+bool MetricsAnalyzer::edge_completes_task(const TaskTopology& task, std::size_t v,
+                                            const Edge& e) const {
+  if (!task.completion_transitions.empty()) {
+    const std::size_t tid = static_cast<std::size_t>(e.transition_id);
+    return std::find(task.completion_transitions.begin(), task.completion_transitions.end(), tid) !=
+           task.completion_transitions.end();
+  }
+  return task.has_end && task.end_place < discrete_of_[e.target]->marking.size() &&
+         task.end_place < discrete_of_[v]->marking.size() &&
+         discrete_of_[e.target]->marking[task.end_place] >
+             discrete_of_[v]->marking[task.end_place];
+}
+
 bool MetricsAnalyzer::task_in_flight(const TaskTopology& task, std::size_t v) const {
   const std::vector<int>& m = discrete_of_[v]->marking;
+  if (task.entry_places.size() > 1) {
+    if (task_at_entry(task, v)) {
+      return true;
+    }
+    for (std::size_t p : task.admitted_places) {
+      if (p < m.size() && m[p] > 0) {
+        return true;
+      }
+    }
+    return task.has_end && task.end_place < m.size() && m[task.end_place] > 0;
+  }
   for (std::size_t p : task.all_places) {
     if (p < m.size() && m[p] > 0) {
       return true;
@@ -213,6 +291,17 @@ bool MetricsAnalyzer::task_in_flight(const TaskTopology& task, std::size_t v) co
 
 bool MetricsAnalyzer::task_pending(const TaskTopology& task, std::size_t v) const {
   const std::vector<int>& m = discrete_of_[v]->marking;
+  if (task.entry_places.size() > 1) {
+    if (task_at_entry(task, v)) {
+      return true;
+    }
+    for (std::size_t p : task.admitted_places) {
+      if (p < m.size() && m[p] > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
   for (std::size_t p : task.in_flight_places) {
     if (p < m.size() && m[p] > 0) {
       return true;
@@ -258,18 +347,31 @@ bool MetricsAnalyzer::task_blocked_by_lower(const TaskTopology& task, std::size_
   if (task.core < 0) {
     return false;
   }
-  if (!task_in_flight(task, v) || task_active(task, v)) {
+  if (!task_pending(task, v) || task_active(task, v)) {
     return false;
   }
+  bool higher_on_core = false;
   for (std::size_t t : discrete_of_[v]->priority_enabled) {
     if (t >= transition_is_exec_.size() || !transition_is_exec_[t]) {
       continue;
     }
-    if (net_.transition(TransitionId{t}).core != task.core) {
+    const auto& tr = net_.transition(TransitionId{t});
+    if (tr.core != task.core) {
       continue;
     }
-    if (net_.transition(TransitionId{t}).priority < task.priority) {
+    if (tr.priority < task.priority) {
       return true;
+    }
+    if (tr.priority > task.priority) {
+      higher_on_core = true;
+    }
+  }
+  if (!higher_on_core) {
+    const std::vector<int>& m = discrete_of_[v]->marking;
+    for (std::size_t lp : task.lock_places) {
+      if (lp < m.size() && m[lp] == 0) {
+        return true;
+      }
     }
   }
   return false;
@@ -347,6 +449,21 @@ void MetricsAnalyzer::compute_schedulability(MetricsReport& report) {
       continue;
     }
     switch (task.verdict) {
+      case DeadlineVerdict::Misses:
+        unschedulable = true;
+        break;
+      case DeadlineVerdict::Unknown:
+        unknown = true;
+        break;
+      case DeadlineVerdict::Meets:
+        break;
+    }
+  }
+  for (const auto& chain : report.chains) {
+    if (!chain.observed || !chain.has_deadline) {
+      continue;
+    }
+    switch (chain.verdict) {
       case DeadlineVerdict::Misses:
         unschedulable = true;
         break;
@@ -669,6 +786,7 @@ MetricsReport MetricsAnalyzer::analyze() {
     compute_local_deadlocks(report);
   }
   apply_symmetry_groups(report);
+  compute_chain_timing(report);
   if (periodic_certification_) {
     for (auto& task : report.tasks) {
       if (!task.has_deadline || !task.observed) {
@@ -690,6 +808,14 @@ MetricsReport MetricsAnalyzer::analyze() {
     if (task.observed && !task.wcrt_exact) {
       report.wcrt_exact = false;
       break;
+    }
+  }
+  if (report.wcrt_exact) {
+    for (const auto& chain : report.chains) {
+      if (chain.observed && !chain.wcrt_exact) {
+        report.wcrt_exact = false;
+        break;
+      }
     }
   }
   compute_locks(report);
