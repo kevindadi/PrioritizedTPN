@@ -1,77 +1,108 @@
-# PrioritizedTPN 与主流时间 Petri 网/时间自动机模型对比评估
+# Formal Model & Experimental Comparison: PrioritizedTPN vs. External Verification Tools
 
-本文基于 `hw.json` 及其 4 个定向扰动用例（共 5 组同语义算例），在 **6 个对比工具**（`PrioritizedTPN`、`UPPAAL 5.0.0`、`Oris / Sirio 2.0.5`、`Romeo 3.10.13 CLI`、`PToPNer`、`Tina 4.0.0 Linux Docker`，已按约定排除 GUI-only 的 `CPN Tools`）上开展对比分析。本文重点对比**形式化模型本身的表达力、语义精确性与状态空间特性**，并在末尾简要对比工具与工程实现层面的差异。
+This document evaluates **PrioritizedTPN** against five mainstream timed formal verification and Petri-net analyzers—**UPPAAL 5.0.0**, **Oris / Sirio 2.0.5**, **Roméo 3.10.13 (CLI)**, **PToPNer**, and **TINA 4.0.0** (Linux polyhedral/DBM builds running in Docker container `ubuntu-test`; GUI-only CPN Tools is excluded)—across `hw.json` and five targeted perturbation cases.
+
+In accordance with benchmark design goals, Sections 1–4 focus primarily on **formal model semantics, exactness guarantees, and mathematical tradeoffs**, while Section 5 concisely summarizes **tooling and engineering ergonomics**.
 
 ---
 
-## 一、核心语义澄清：究竟谁在“重置时钟（Reset）”，谁在“继续计时（Resume）”？
+## 1. Preemption Clock Taxonomy: Reset vs. Stopwatch Freeze-and-Resume
 
-**并非所有对比工具都采用了 Reset 时钟。** 必须严格区分各工具底层数学模型的抢占时钟语义：
+A common misconception is that all competing Petri-net / timed-automata tools reset task clocks on preemption. In fact, the five external formalisms split cleanly into **Reset** models and **Stopwatch Freeze-and-Resume** models, each with distinct expressive limitations:
 
-| 形式化模型类别 | 代表工具 | 变迁/任务被高优先级打断并恢复时的时钟行为 | 语义代价与根因 |
+| Formalism | Representative Tool | Behavior of Lower-Priority Clocks When Preempted | Semantic Tradeoff / Limitation |
 | :--- | :--- | :--- | :--- |
-| **标准时间 Petri 网（Reset 模型）** | **Oris / Sirio 2.0.5**（抑制弧+优先级 TPN）、**Romeo CLI `.cts`**（`when` 守卫 TPN） | **重置时钟（Reset / Newly-Enabled）**：高优先级抑制或守卫失效时，当前变迁时钟被丢弃；恢复使能后从 `[eft, lft]` 重新计时 | 无法保留“抢占前已执行的进度”，在多阶段/多任务交错中会产生**响应时间高估漂移**乃至**伪饥饿**。（注：Romeo 仅 GUI `.xml` 的 Scheduling TPN 支持多面体秒表挂起，其 CLI `.cts` 文本模型采用普通守卫重置语义。） |
-| **秒表时间自动机（SWTA）** | **UPPAAL 5.0.0** | **继续计时（Freeze & Resume）**：通过位置不变式中的时钟导数 `x' == 0/1` 显式冻结和恢复局部执行时钟 | 原生可达性虽保留秒表语义，但引擎使用 **DBM 区域过近似**（查询结果提示 `MAY be satisfied`），在复杂抢占链下会丢失部分对角线约束而引入理论保守度 |
-| **秒表时间 Petri 网（SwTPN）** | **Tina 4.0.0**（`-W` / `-S`） | **继续计时（Freeze & Resume）**：秒表抑制弧 `!-1` 冻结时钟、`?-1` 重置时钟 | 精确多面体模式（`-W`）会**直接丢弃静态优先级约束**（`WARNING: priorities forgotten`）；保留优先级的 `-S` 模式则依赖 DBM 过近似且仍需手动抑制弧保持有界 |
-| **单点确定优先级 PToPN** | **PToPNer** | **继续计时（Resume）**：`is_suspend = 1` 时记录累计进度 `H[t]`，被抢占后从剩余时间恢复 | **不支持连续执行区间 `[BCET, WCET]`**，所有变迁时间必须是单点确定整数，无法建模执行时间不确定性与最佳情况路径 |
-| **优先级时间 Petri 网（PrioritizedTPN）** | **PrioritizedTPN（本项目）** | **精确继续计时（Stopwatch Freeze & Resume）** + **支持非抢占区间 `suspendable=no`** | 在网模型层面原生统一 **`[BCET, WCET]` 连续区间**、**静态/动态优先级抢占恢复**、**跨核脱核通信延迟**与**共享锁协议**；引擎层以 **DBM 状态类图 + 连续时间路径线性规划（Path-Timing LP）** 消除 DBM 秒表过近似，保证 `wcrt_exact = true` |
+| **Standard Time Petri Net (TPN) with Inhibitor Arcs & Priority** | **Oris / Sirio 2.0.5** | **Reset (Newly-Enabled)**: Disabling a transition via inhibitor arcs discards its elapsed clock; re-enabling restarts firing interval `[eft, lft]` from zero. | Cannot preserve pre-preemption progress; causes spurious WCRT inflation and false starvation whenever an off-CPU gap lets a lower-priority task start early. |
+| **Guarded CTS Time Petri Net** | **Roméo 3.10.13 CLI (`.cts`)** | **Reset**: Falsifying a `when (...)` guard resets the transition clock. *(Note: Roméo's GUI `.xml` Scheduling TPN extension supports polyhedral stopwatches, whereas its scriptable CLI `.cts` frontend uses Reset guards.)* | Same spurious WCRT drift and false starvation as Oris on preemptive gaps. |
+| **Stopwatch Timed Automata (SWTA)** | **UPPAAL 5.0.0** | **Freeze & Resume**: Clock rate invariants `x' == 0 / 1` explicitly pause and resume accumulated execution time. | Underlying reachability uses **DBM zone over-approximation** (`MAY be satisfied`), discarding non-DBM linear couplings across multiple preemptions (`hw_jitter_cancel`). |
+| **Stopwatch Time Petri Net (SwTPN)** | **TINA 4.0.0** (`-W` / `-S`) | **Freeze & Resume**: Stopwatch-inhibitor arcs `!-1` freeze clocks while `?-1` resets them. | Exact polyhedral mode (`-W`) **forgets static priorities** (`WARNING: priorities forgotten`); priority-preserving mode (`-S`) falls back to coarse DBM stopwatch over-approximation. |
+| **Deterministic Prioritized Time-of-Preemption Net (PToPN)** | **PToPNer** | **Freeze & Resume**: `is_suspend = 1` records remaining/accumulated progress `H[t]` across preemptions. | Restricts transition durations to **single-point deterministic integers** (no `[BCET, WCET]` intervals); misses best-case branches and interval timing anomalies. |
+| **PrioritizedTPN** *(This Work)* | **PrioritizedTPN** | **Freeze & Resume + Optional Non-Preemptible Intervals**: Unifies `[BCET, WCET]` intervals, priorities/policies, and off-CPU transitions. | **Two-stage exactness**: fast DBM State-Class Graph (SCG) exploration paired with exact continuous Path-Timing Linear Programming (Path-LP) certification (`wcrt_exact = true`). |
 
 ---
 
-## 二、形式化模型层面的核心优劣对比表
+## 2. Deep Dive: Does PrioritizedTPN Solve the DBM vs. Convex Polyhedron Stopwatch Problem?
 
-| 模型维度 | **PrioritizedTPN（我们）** | **UPPAAL SWTA** | **Oris / Sirio TPN** | **Romeo CLI `.cts`** | **PToPNer PToPN** | **Tina SwTPN** |
+### 2.1 Why Stopwatch Preemption Leaves the DBM Domain
+
+Difference Bound Matrices (DBMs) represent zones as conjunctions of constraints $c_i - c_j \le d_{ij}$ (axis-aligned boxes and $45^\circ$ diagonals). Whenever a lower-priority clock `execL` freezes (`rate = 0`) while another clock advances (`rate = 1`), projecting or advancing time produces **general convex polyhedra** containing coupled linear hyperplanes such as $d_0 + d_2 = C$ that DBMs cannot represent exactly without over-approximating $c_i - c_j \le \infty$.
+
+### 2.2 Honest Architectural Answer: Two-Stage Hybrid Exactness (`DBM SCG` + `Continuous Path-LP`)
+
+Does `PrioritizedTPN` avoid DBMs during state exploration? **No**—and understanding the split between its two stages explains both what it **solves** and what it **does not**:
+
+1. **Stage 1 — DBM State-Class Graph (`src/engine/explorer.cpp`)**:
+   - During SCG exploration, `PrioritizedTPN` intentionally uses DBMs rather than high-dimensional polyhedra. When a running clock advances against a suspended clock, `out.zone.set_constraint(i, j, INF_TIME)` relaxes the diagonal constraint just like UPPAAL SWTA.
+   - As a direct consequence, if you disable Path-LP certification with `--no-exact-wcrt` (falling back to raw DBM dwell-time DP), `PrioritizedTPN` suffers the same DBM over-approximation as UPPAAL!
+2. **Stage 2 — Continuous Path-Timing LP Certification (`src/verify/metrics_timing.cpp`, `src/verify/path_witness_lp.cpp`)**:
+   - Instead of computing `sup`/`inf` directly from over-approximated DBM zones (as UPPAAL does), `PrioritizedTPN` invokes `solve_scg_window_lp` (via HiGHS) on each candidate job release-to-completion sequence in step-duration space $(d_0, d_1, \dots, d_{m-1})$.
+   - The LP encodes the **exact continuous convex polyhedron** of firing instants, accumulated execution progress across suspend/resume boundaries, and priority constraints. Any path created solely by Stage 1 DBM relaxation is proven **LP-infeasible and pruned**; every feasible path yields **exact polyhedral `[BCRT, WCRT]` and concrete witness durations (`wcrt_exact = true`)**—while keeping state exploration in fast SIMD-accelerated DBMs instead of exponential polyhedra!
+
+**Boundary of This Solution**:
+- **Solved**: Per-task `BCRT`, `WCRT`, interference/deadline verdicts, and concrete witnesses over bounded paths (within LP query budget `kMaxLpQueriesPerObjective = 4096`) are **polyhedrally exact**—completely eliminating DBM stopwatch widening on response times.
+- **Not Solved at Raw Graph Level**: Raw SCG state/transition counts, untimed reachability/deadlock checks along unpruned DBM-spurious branches, and periodic starvation cycles requiring more than 2 loop unrolls to refute remain subject to Stage 1 DBM over-approximation.
+
+### 2.3 Concrete Counterexample: `hw_jitter_cancel` (Exact `[11, 11]` vs. UPPAAL `[6, 13]`)
+
+Consider [cases/hw_jitter_cancel.json](./cases/hw_jitter_cancel.json) on a single core (Fixed Priority Preemptive):
+- `H1`: priority `99`, WCET/BCET `[2, 2]`, periodic `20`, `offset = 1`, `jitter = 2` (first job arrives at $t_1 \in [1, 3]$).
+- `H2`: priority `98`, WCET/BCET `[3, 3]`, periodic `20`, `offset = 6` (first job arrives at exact $t = 6$).
+- `L`: priority `96`, WCET/BCET `[6, 6]`, released at $t = 0$, **`deadline = 11`**.
+
+**Exact Polyhedral Analysis**: In $[0, 6]$, `L` executes during $[0, t_1]$ ($d_0 = t_1$ ticks), freezes during `H1` ($2$ ticks), and resumes during $[t_1 + 2, 6]$ ($d_2 = 4 - t_1$ ticks). Because $d_0 + d_2 = t_1 + (4 - t_1) = 4$ is a **non-DBM linear invariant**, at $t = 6$ `L` has **always** completed exact `4` ticks regardless of `H1`'s jitter! `H2` then preempts for `[6, 9]`, and `L` finishes its remaining `2` ticks at **exact $t = 11$ (`BCRT = 11, WCRT = 11`, meets `deadline = 11`)**.
+
+**Observed Tool Outputs on `hw_jitter_cancel`**:
+- **UPPAAL 5.0.0 (SWTA DBM)**: Freezing `execL` during `H1` destroys the coupling between `execL` and `TaskH2`'s clock `cH2`, widening `execL` at $t = 6$ to $[2, 6]$. UPPAAL reports **`inf: 6`**, **`sup: 13`**, and **falsely rejects the deadline (`A[] (TaskL.Done imply TaskL.respL <= 11)` $\to$ `Formula MAY NOT be satisfied`)**!
+- **PrioritizedTPN (`--no-exact-wcrt`, raw DBM only)**: Mirrors UPPAAL's DBM failure—reports `L:[6, 19]`, `verdict = "unknown"`, `wcrt_exact = false`.
+- **PrioritizedTPN (Default Stage 1 DBM + Stage 2 Path-LP)**: Prunes the DBM-spurious early/late completions via HiGHS and certifies **`L: [bcrt=11, wcrt=11], verdict = "meets", slack = 0, wcrt_exact = true`** in `37.95 ms`.
+
+### 2.4 UPPAAL's Additional Model-Level Disadvantages Beyond DBM Over-Approximation
+
+Even ignoring DBM stopwatch widening, UPPAAL SWTA has three structural modeling disadvantages relative to PrioritizedTPN:
+1. **No Scheduling-Aware Abstractions or Projections**: Global scheduling state (`highest_prio()`) couples all task templates in a single product automaton, preventing automated Cone Projection, Priority Projection (`--priority-wcrt`), Task Symmetry Quotient (`--reduction symmetry`), or Age-Dominance Pruning (`--response-dominance`) needed to scale to 40–100 task multi-core DAGs (e.g., [test/fixtures/l-bench/bench-summary.csv](../../test/fixtures/l-bench/bench-summary.csv): 40 tasks / 8 cores / 5 locks solved in `998` states and `44 ms`).
+2. **No Native Resource-Locking Protocols or Dynamic Scheduling Semantics**: Fixed-priority, EDF, LLF, FIFO, Spinlocks, PIP, PCP, and SRP are first-class lowered semantics in PrioritizedTPN (`src/passes/ext_schedulers/`), whereas in UPPAAL every protocol and cross-core DAG buffer must be hand-encoded using error-prone global integer arrays and channels.
+3. **Lack of Integrated Design-Space Exploration (`allocate`)**: UPPAAL checks one fixed deployment per XML file; PrioritizedTPN's capacity-pruned MILP + exact SCG engine searches Pareto-optimal core assignments automatically (`ptpn allocate`).
+
+---
+
+## 3. Formal Model Comparison Matrix
+
+| Modeling Dimension | **PrioritizedTPN** | **UPPAAL SWTA** | **Oris / Sirio TPN** | **Roméo CLI `.cts`** | **PToPNer PToPN** | **TINA SwTPN** |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **时间不确定性建模** | **连续区间 `[BCET, WCET]`（支持多段）** | 连续区间 | 连续区间 | 连续区间 | **单点整数确定时间**（无 BCRT/时间反常） | 连续区间 |
-| **抢占时钟语义** | **原生冻结-恢复（Resume）+ 可选不可抢占** | 冻结-恢复（导数 `x'=0/1`） | **Reset（重算）** | `.cts` **Reset**（GUI `.xml` 支持多面体 Resume） | 冻结-恢复（单点 `is_suspend`） | 冻结-恢复（`!-1`） |
-| **优先级与调度策略语义** | **原生 FP / EDF / FIFO / LLF（含异构核组合）** | 需手写全局状态函数与所有模板条件 | 仅静态整数优先级（`Priority`）+ 同优先级 FIFO | `.cts` 仅手工 `when` 条件 | 仅静态浮点优先级 `prior` | `-W` **丢弃优先级**；`-S` 支持静态偏序 `pr` |
-| **跨核通信与同步语义** | **脱核通信变迁（`core=-1`）+ Fork/Join 自动建模** | 需手工建中间状态与 channel 同步 | 需手工拼装中间库所与延迟变迁 | 需手工编写缓冲状态与变迁 | 需手工拆分通信与抢占变迁 | 需手工拆分缓冲库所与延迟变迁 |
-| **共享资源与互斥锁协议** | **原生支持 Spin / PIP / PCP / SRP 锁语义** | 需手工编写复杂阻塞与优先级继承逻辑 | 需手工构建资源库所与优先级提升网 | 无原生锁协议模型 | 仅基础互斥资源库所 `c1` | 仅基础信号量库所 |
-| **精确性与状态抽象机制** | **DBM 状态类 + 连续路径 LP 精确认证（无秒表过近似误差）** | **DBM 秒表过近似**（`MAY be satisfied`） | DBM 状态类（无秒表，无法保留被抢占进度） | DBM 状态类（`.cts` 无秒表） | 离散单点时间推进表 | `-W` 多面体（丢优先级）；`-S` DBM 过近似 |
-| **调度语义专用约简** | **影响锥投影、优先级投影、多核对称约简、年龄支配剪枝** | 仅通用局部对称性 | 无调度感知约简 | 无调度感知约简 | 无约简 | 仅通用 Petri 网等价约简 |
-
-### 模型优劣深度分析
-
-1. **为什么模型层需要同时具备“区间 + 抢占挂起恢复 + 优先级”？**
-   - 去掉**区间 `[BCET, WCET]`**（如 `PToPNer`）：模型只剩下单条确定性执行轨迹的 WCET 校验，既无法给出任务的 `BCRT` 与抖动（Jitter），在多核/有依赖 DAG 上更无法捕捉著名的 **Timing Anomaly（上游提前完成反而拉长下游阻塞）**。
-   - 去掉**抢占挂起恢复 Resume**（如 `Oris` 标准 TPN、`Romeo CLI`）：即使只是在依赖边 `A -> B` 上增加 `1 tick` 的通信缓冲延迟，低优先级任务也会因为利用通信空隙提前上核、随后被重置，导致**最坏响应时间虚假膨胀**甚至判定本可调度的系统出现**永久饥饿**。
-   - 去掉或破坏**优先级约束**（如 `Tina -W`）：多面体虽然能精确计算秒表，却放弃了静态优先级 `pr`，使得同核多任务在优先级反转测试下出现非法交错路径。
-2. **PrioritizedTPN 的模型折中（弱点与适用边界）**
-   - **弱点/限制**：PrioritizedTPN 是面向**实时调度与任务依赖图（TDG）**的专用领域模型，适合并发任务、共享锁、周期/偶发释放与多核抢占分析，但不像 `UPPAAL`、`Tina`、`Romeo` 那样直接提供通用任意 C 风格数据结构、复杂状态变量循环或通用完整 TCTL 公式编辑器（本工具将调度关心的核心性质内置为可调度性、精确 BCRT/WCRT、截止期违约、全局与局部死锁检测）。
-   - **优势所在**：正因为聚焦调度域，才能在模型层把 **FP / EDF / FIFO / LLF**、**PIP / PCP / SRP 锁协议** 与 **脱核通信边** 原生内建为语义一等公民，并用 **DBM 状态类 + 连续路径 LP（[path_witness_lp.h](file:///e:/local-repos/PrioritizedTPN/src/verify/path_witness_lp.h)）** 躲开多面体爆炸和纯 DBM 秒表过近似两端的陷阱。
+| **Execution Time Domain** | **Continuous intervals `[BCET, WCET]` (multi-segment)** | Continuous intervals | Continuous intervals | Continuous intervals | **Single-point integers only** | Continuous intervals |
+| **Preemption Clock Semantics** | **Freeze & Resume** (+ explicit `suspendable=no`) | Freeze & Resume (`x'=0/1`) | **Reset** on inhibitor | **Reset** on `when` guard *(GUI `.xml` supports polyhedra)* | Freeze & Resume (`is_suspend`) | Freeze & Resume (`!-1`) |
+| **Scheduling Policies** | **Native FP, EDF, FIFO, LLF, heterogeneous per-core** | Hand-coded global functions | Static integer `Priority` + FIFO | Hand-coded `when` guards | Static float `prior` | `-W` **drops `pr`**; `-S` static partial order `pr` |
+| **Inter-Task Comm. & Fork/Join** | **Automatic lowering (`core=-1` bridges + buffers)** | Manual locations & `chan` | Manual buffer places & transitions | Manual buffer variables | Manual split places/transitions | Manual buffer places/transitions |
+| **Shared Lock Protocols** | **Native Spin / PIP / PCP / SRP** | Manual state machines | Manual resource places | None native | Basic mutex place (`c1`) | Basic semaphore places |
+| **Exactness vs. Speed Mechanism** | **DBM SCG + Continuous Path-LP (`wcrt_exact=true`)** | DBM SWTA over-approx (`MAY`) | Exact DBM (no stopwatches) | Exact DBM (`.cts`, no stopwatches) | Discrete deterministic trace | `-W` polyhedra (drops `pr`); `-S` DBM over-approx |
+| **Scheduling-Specific Reductions** | **Cone, Priority, Symmetry, Age Dominance** | General symmetry only | None | None | None | Structural PN reductions only |
 
 ---
 
-## 三、5 组定向算例 × 6 工具实测结果与模型差异验证
+## 4. Six-Case Experimental Benchmark Across All 6 Tools
 
-以 [hw.json](file:///e:/local-repos/PrioritizedTPN/test/fixtures/motivating-examples/hw.json) 为基准（`A:[4,6] prio=97 period=20 -> B:[2,3] prio=98`，`F:[2,10] prio=96`，边延迟 `1`），构造 4 组定向修改用例（位于 [benchmarks/hw_comparison/cases/](file:///e:/local-repos/PrioritizedTPN/benchmarks/hw_comparison/cases)）：
+All cases below run natively on Windows via [run_benchmarks.ps1](./run_benchmarks.ps1), except TINA 4.0.0 Linux (`-W` and `-S`) executing inside Docker container `ubuntu-test` (to avoid the Windows `tina.exe -W` polyhedral crash):
 
-1. **`hw_zero_comm`**：边延迟改为 `0`（无通信空隙，无抢占发生）。
-2. **`hw`**（原算例）：边延迟 `1`（`F` 利用空隙运行 `1 tick` 后被 `B` 真抢占 1 次并恢复）。
-3. **`hw_comm2`**：边延迟改为 `2`（最优情况下 `F=2` 可在 `B` 到达前趁通信空隙提前跑完，使 `BCRT(F)` 降至 `6`）。
-4. **`hw_multi_preempt`**：将 `F` 改为 `[12, 14]`（跨过周期 `t=20`，累计遭受 `3` 次抢占：`B1`、`A2`、`B2`）。
-5. **`hw_prio_swap`**：对调 `A(96)` 与 `F(97)` 优先级（`B(98) > F(97) > A(96)`，`F` 先执行并阻塞 `A`）。
+1. `hw_zero_comm`: `A->B` delay = `0` (0 preemptions baseline).
+2. `hw`: Canonical [test/fixtures/motivating-examples/hw.json](../../test/fixtures/motivating-examples/hw.json), `A->B` delay = `1` (1 preemption of `F`).
+3. `hw_comm2`: `A->B` delay = `2` (`F` with `BCET=2` can finish inside the communication gap, `BCRT(F)=6`).
+4. `hw_multi_preempt`: `F=[12,14]`, `A->B` delay = `1` (`F` spans across period boundary `t=20`, 3 preemptions).
+5. `hw_prio_swap`: `A.priority=96`, `F.priority=97` (`F` blocks `A`, exposing `-W` priority loss).
+6. `hw_jitter_cancel`: `H1` offset `[1,3]` (`[2,2]`), `H2` offset `6` (`[3,3]`), `L` `[6,6]` deadline `11` (non-DBM jitter cancellation).
 
-### 实测对照表（Windows 5 工具 + Docker `ubuntu-test` Linux Tina 4.0.0）
-
-| 用例 | 指标 / 关注点 | **PrioritizedTPN** | **UPPAAL 5.0.0** | **Oris / Sirio 2.0.5**（Reset） | **Romeo 3.10.13 CLI**（Reset） | **PToPNer**（单点 WCET） | **Tina 4.0.0**（Docker `-W` / `-S`） |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`hw_zero_comm`**<br>（零通信延迟，0 抢占） | 状态 / 迁移<br>`F` 响应时间<br>耗时 | **`7 / 7`**<br>**`[8, 19]`**<br>`36.29 ms` | `6 stored / 7 explored`<br>`[8, 19]` (`MAY`)<br>`59.66 ms` | `7 / 7`<br>`[8, 19]`（准确）<br>`144.82 ms` | `7 / 7`<br>`[8, 19]`（准确）<br>`41.41 ms` | `14 / 13` markings<br>单点 WCRT=`19`<br>`583.00 ms` | `-W`: `7 / 7`（丢 `pr`）<br>`-S`: `7 / 7`<br>`326.40 ms` |
-| **`hw`**<br>（1 tick 延迟，1 次抢占） | 状态 / 迁移<br>`F` 响应时间<br>耗时 | **`9 / 9`**<br>**`[8, 19]`**<br>`37.00 ms` | `8 stored / 9 explored`<br>`[8, 19]` (`MAY`)<br>`65.83 ms` | `9 / 10`（多竞态边）<br>**误偏为 `[9, 20]`**<br>`148.07 ms` | `9 / 10`<br>**BCRT 误移至 `9`；`AF[0,20]` 假反例**<br>`31.53 ms` | `17 / 16` markings<br>单点 WCRT=`19`（捕捉 `B_preemptF`）<br>`580.80 ms` | `-W`: `9 / 9`（丢 `pr`）<br>`-S`: `9 / 9`<br>`311.69 ms` |
-| **`hw_comm2`**<br>（2 tick 延迟，早完成分支） | 状态 / 迁移<br>`F` 响应时间<br>耗时 | **`10 / 11`**<br>**`[6, 19]`**<br>`34.19 ms` | `10~14 / 10~15`<br>`[6, 19]` (`MAY`)<br>`56.13 ms` | `10 / 12`<br>早分支 `[6,8]`；抢占支 **`[10,20]`+竞态**<br>`155.76 ms` | `10 / 12`<br>`EF[0,6]=true`；**`AF[0,21]=false`**<br>`30.96 ms` | `17 / 16` markings<br>WCRT=`19`；**漏测 `BCRT=6`**（`AF<=6` 为假）<br>`579.88 ms` | `-W`: `10 / 11`（丢 `pr`）<br>`-S`: `10 / 11`<br>`341.63 ms` |
-| **`hw_multi_preempt`**<br>（`F=[12,14]`，跨周期 3 次抢占） | 状态 / 迁移<br>`F` 响应时间<br>耗时 | **`15 / 17`**<br>**`[18, 32]`**<br>`34.71 ms` | `12~20 / 13~24`<br>`[18, 32]` (`MAY`)<br>`64.47 ms` | `9 / 10`<br>仅 `[19,20]` 侥幸完成，**最坏永久饥饿 `∞`**<br>`162.60 ms` | `9 / 10`<br>`EF[0,18]=false`；**`AF[0,100]=false`（永久饥饿）**<br>`30.18 ms` | `26 / 25` markings<br>单点 WCRT=`32`（`<=31` 为假）<br>`567.13 ms` | `-W`: `9 / 9`（丢 `pr`）<br>`-S`: `9 / 9`<br>`316.72 ms` |
-| **`hw_prio_swap`**<br>（`F(97) > A(96)`，优先级反转） | 状态 / 迁移<br>`A` / `F` 响应时间<br>耗时 | **`10 / 11`**<br>**`F:[2,10]`, `A:[4,16]`**<br>`33.80 ms` | `9~10 / 10`<br>`F:[2,10]`, `A:[4,16]` (`MAY`)<br>`55.17 ms` | `10 / 11`<br>`F:[2,10]`, `A:[6,16]` / 稳态 `[4,6]`<br>`155.19 ms` | `10 / 11`<br>`AF[0,10](F)=true`, `AF[0,16](A)=true`<br>`29.14 ms` | `20 / 19` markings<br>单点 WCRT: `A=16`, `F=10`<br>`582.91 ms` | `-W`: `9 / 11`（**丢 `pr` 导致 `A/F` 非法交错**）<br>`-S`: `5 / 5`<br>`333.96 ms` |
-
-### 从 5 组实测直接看到的建模规律
-
-1. **Reset 模型仅在“零抢占”或“非抢占优先级调度”下才准确**：在 `hw_zero_comm`（0 抢占）和 `hw_prio_swap`（`F` 先跑完、全程未被打断）下，Oris 和 Romeo CLI 给出了与 PrioritizedTPN 完全相同的响应时间；一旦进入发生真抢占的 `hw`、`hw_comm2`、`hw_multi_preempt`，两者均出现 `+1` 偏移直至**虚假饥饿（`AF[0,100]=false`）**。
-2. **单点时间模型（PToPNer）必然遗漏区间最佳分支与抖动**：在 `hw_comm2` 中，`F` 的区间下界 `2` 让它能在 `2 tick` 通信空隙直接结束（`BCRT=6`），而单点 WCET=`10` 的 PToPNer 完全看不到这条路径（`AF<=6` 恒假），且状态数在仅 3 个任务、3 次抢占下已扩增至 `26` 态。
-3. **Tina `-W` 与 `-S` 的内在割裂**：部署进 Docker `ubuntu-test` 的 Linux 版 Tina 4.0.0 修复了 Windows `-W` 访问冲突崩溃问题，能顺利运行 `libpolkal.so` 多面体求解；但实测直接印证了 `-W` 必然丢失 `pr` 静态优先级约束（`hw_prio_swap` 退化为 `9 / 11` 混合状态图），而 `-S` 为避免 `A_fire` 时钟过近似爆炸必须手工加抑制弧 `A_ready?-1` 保持有界。
+| Case | **PrioritizedTPN** | **UPPAAL 5.0.0** | **Oris / Sirio 2.0.5** (Reset) | **Roméo 3.10.13 CLI** (Reset) | **PToPNer** (Single-Point WCET) | **TINA 4.0.0** (Docker `-W` / `-S`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`hw_zero_comm`** | `7 / 7`, **`F:[8, 19]`**, `0` preemptions (`36.29 ms`) | `6 stored / 7 explored`, `F:[8, 19]` (`MAY`) (`59.66 ms`) | `Finite: 7 / 7`, `F:[8, 19]` exact (`144.82 ms`) | `7 / 7`, `AF[0,19]=T`, `EF[0,8]=T` (`F:[8, 19]`, `41.41 ms`) | `14 / 13` markings, `WCRT(F)=19` (`583.00 ms`) | `-W`: `7 / 7` (drops `pr`); `-S`: `7 / 7` (`326.40 ms`) |
+| **`hw`** | `9 / 9`, **`F:[8, 19]`**, `1` preemption (`37.00 ms`) | `8 stored / 9 explored`, `F:[8, 19]` (`MAY`) (`65.83 ms`) | `Finite: 9 / 10`, **spurious `F:[9, 20]`** (`148.07 ms`) | `9 / 10`, **wrong `BCRT=9`, `AF[0,20]=F`** (`31.53 ms`) | `17 / 16` markings, `WCRT(F)=19` (`B_preemptF`, `580.80 ms`) | `-W`: `9 / 9` (drops `pr`); `-S`: `9 / 9` (`311.69 ms`) |
+| **`hw_comm2`** | `10 / 11`, **`F:[6, 19]`**, `1` preemption (`34.19 ms`) | `10~14 / 10~15`, `F:[6, 19]` (`MAY`) (`56.13 ms`) | `Finite: 10 / 12`, early `[6,8]` + **spurious `[10,20]`** (`155.76 ms`) | `10 / 12`, `EF[0,6]=T`, **`AF[0,21]=F`** (`30.96 ms`) | `17 / 16` markings, `WCRT=19`, **misses `BCRT=6`** (`579.88 ms`) | `-W`: `10 / 11` (drops `pr`); `-S`: `10 / 11` (`341.63 ms`) |
+| **`hw_multi_preempt`** | `15 / 17`, **`F:[18, 32]`**, `3` preemptions (`34.71 ms`) | `12~20 / 13~24`, `F:[18, 32]` (`MAY`) (`64.47 ms`) | `Finite: 9 / 10`, lucky `[19,20]` else **starvation $\infty$** (`162.60 ms`) | `9 / 10`, `EF[0,18]=F`, **`AF[0,100]=F` (starvation)** (`30.18 ms`) | `26 / 25` markings, `WCRT(F)=32` (`567.13 ms`) | `-W`: `9 / 9` (drops `pr`); `-S`: `9 / 9` (`316.72 ms`) |
+| **`hw_prio_swap`** | `10 / 11`, **`F:[2,10], A:[4,16]`** (`33.80 ms`) | `9~10 / 10`, `F:[2,10], A:[4,16]` (`MAY`) (`55.17 ms`) | `Finite: 10 / 11`, `F:[2,10]`, `A:[6,16]`/`[4,6]` (`155.19 ms`) | `10 / 11`, `AF[0,10](F)=T`, `AF[0,16](A)=T` (`29.14 ms`) | `20 / 19` markings, `WCRT(A)=16, F=10` (`582.91 ms`) | `-W`: `9 / 11` (**drops `pr`, wrong interleaving**); `-S`: `5 / 5` (`333.96 ms`) |
+| **`hw_jitter_cancel`** | **`25 / 29`**, **`L:[11, 11]` (`meets`)** (`37.95 ms`) *(Raw DBM `--no-exact-wcrt`: `[6, 19]` `unknown`)* | `20~38 / 79~158`, **`L:[6, 13]`**, **false miss on `<=11`** (`56.58 ms`) | `Finite: 19 / 21`, **spurious `L:[15, 15]`** (`162.64 ms`) | `14 / 15`, `AF[0,11]=F`, **`AF[0,15]=T`** (`29.63 ms`) | `90 / 89` markings, single-offset `H1=3` only (`551.36 ms`) | `-W` & `-S`: hit `-c 100` class limit (`100 / 117`, `349.14 ms`) |
 
 ---
 
-## 四、工具与工程实现层面的简要对比
+## 5. Brief Tool & Engineering Comparison
 
-1. **高层任务图自动编译 vs 手工底层建网**：`PrioritizedTPN` 接收几十行结构化 TDG JSON 自动完成降维（通信变迁、可抢占标记、调度规则、锁协议），并配套 DOT/Mermaid/Metrics 导出；其余工具均需人工维护底层 Petri 网、自动机模板或 Java 建网代码（且 `PToPNer` 对输入格式存在 Windows CRLF 换行、`p/c` 开头库所名且长度 `<=4` 字符等硬限制）。
-2. **指标一键完备性**：`PrioritizedTPN` 单次命令直接返回全任务精确 `BCRT` / `WCRT` / `jitter` / `worst_interference` / `max_preemptions` / 最坏见证路径，并内置 `ptpn allocate` 进行确定性核分配寻优；而 `UPPAAL` / `Romeo` / `PToPNer` 需逐任务编写查询或手工二分，`Tina` 需人工添加超时观测变迁，`Oris/Sirio` 需自行在 Java 代码中过滤迭代停止条件并解析 DBM 约束。
-3. **跨平台与运行依赖**：`PrioritizedTPN`、现代 `UPPAAL` 与 `Romeo CLI` 为原生 C++ CLI（单次几十毫秒）；`Oris / Sirio 2.0.5` 强依赖 Java 24 运行时；`UPPAAL 5.0.0` 依赖在线租约 License；`Tina 4.0.0` Windows 版在多面体 `-W` 模式下崩溃，需通过 Linux 容器（见 [Dockerfile](file:///e:/local-repos/PrioritizedTPN/benchmarks/hw_comparison/tina/Dockerfile) 与 [setup_ubuntu_test.ps1](file:///e:/local-repos/PrioritizedTPN/benchmarks/hw_comparison/tina/setup_ubuntu_test.ps1)）统一承载批处理运行。
+1. **Automated TDG Lowering vs. Manual Net Construction**: `PrioritizedTPN` compiles compact 40-line TDG JSON specifications into prioritized timed Petri nets with DOT/Mermaid diagnostics, whereas UPPAAL (XML), Roméo (`.cts`/`.xml`), Oris (Java), TINA (`.net`), and PToPNer (`.ppn` with strict CRLF and `<=4`-char place-name limits) require manually encoding every synchronization place, buffer, and mutual-exclusion rule.
+2. **All-in-One Metrics & Allocation Synthesis vs. Per-Query Invocation**: One `ptpn analyze` run outputs all tasks' `BCRT`, `WCRT`, interference, preemptions, deadlock checks, and witness paths (`~34–38 ms`), and `ptpn allocate` directly optimizes core assignments; external tools require separate per-property TCTL/observer queries or custom Java drivers.
+3. **Runtime Portability**: `PrioritizedTPN`, `UPPAAL`, and `Roméo CLI` run as lightweight native C++ CLIs (`~30–65 ms`), whereas `Oris / Sirio 2.0.5` requires JDK 24+, `UPPAAL` requires license lease activation, and `TINA 4.0.0`'s Windows polyhedral engine crashes (`0xC0000005`), requiring the Linux Docker setup under [tina/Dockerfile](./tina/Dockerfile).

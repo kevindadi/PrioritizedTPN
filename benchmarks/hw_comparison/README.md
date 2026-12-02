@@ -1,34 +1,25 @@
 # Cross-Tool Benchmark Comparison (`hw.json` Suite)
 
-This directory contains apples-to-apples aligned models, 4 perturbation cases, hybrid Windows/Docker automation scripts, and formal model comparisons for **PrioritizedTPN** against external verification/Petri-net tools (excluding GUI-only CPN Tools).
+This directory contains apples-to-apples aligned models, five targeted perturbation cases (including the polyhedral stopwatch counterexample `hw_jitter_cancel`), portable hybrid Windows/Docker runner scripts, and formal model comparisons for **PrioritizedTPN** against **UPPAAL 5.0.0**, **Oris / Sirio 2.0.5**, **Roméo 3.10.13 (CLI)**, **PToPNer**, and **TINA 4.0.0** (GUI-only CPN Tools is excluded).
 
-- **Detailed Chinese Model & Experimental Comparison Report**: [COMPARISON.md](./COMPARISON.md)
+- **Formal Model & 6-Case Evaluation Report**: [COMPARISON.md](./COMPARISON.md)
+- **External Tools Setup & Official Download URLs**: [../tools/README.md](../tools/README.md)
 - **Canonical Baseline Model**: [test/fixtures/motivating-examples/hw.json](../../test/fixtures/motivating-examples/hw.json)
-- **Correctness Variant Cases**: [cases/](./cases) (`hw_zero_comm.json`, `hw_comm2.json`, `hw_multi_preempt.json`, `hw_prio_swap.json`)
+- **Perturbation Cases**: [cases/](./cases) (`hw_zero_comm.json`, `hw_comm2.json`, `hw_multi_preempt.json`, `hw_prio_swap.json`, `hw_jitter_cancel.json`)
 
-## Third-Party Tool Policy
+## Quick Reproduction (Portable Paths)
 
-Proprietary/academic installers and third-party JARs (`UPPAAL`, `Oris/Sirio`, `Tina`, `Romeo`, `CPN Tools`) are **not** committed to Git due to licenses and binary size limits:
-
-- Model files, query files, Java/PowerShell runners, and Docker definitions are tracked under `benchmarks/hw_comparison/`.
-- **Tina 4.0.0 Linux via Docker (`ubuntu-test`)**: Windows `tina.exe -W` crashes on polyhedral analysis, so Linux `tina-4.0.0-amd64-linux.tgz` is deployed into container `ubuntu-test` via [tina/setup_ubuntu_test.ps1](./tina/setup_ubuntu_test.ps1) and [tina/Dockerfile](./tina/Dockerfile).
-- **Oris / Sirio 2.0.5**: JARs target **Java 24** (`class version 68`), so compile/run with JDK 24+.
-- **UPPAAL 5.0.0**: requires an activated local license before invoking `verifyta.exe`.
-- **PToPNer**: build from source (<https://github.com/kevindadi/PToPNer>) via CMake into e.g. `build-bench/PToPNer`.
-
-## Quick Reproduction (Hybrid Windows + Docker `ubuntu-test`)
-
-Run all 5 cases across all 6 tools:
+Place extracted tool binaries under `benchmarks/tools/<tool>/` as documented in [../tools/README.md](../tools/README.md), or pass overrides via environment variables (`PTPN_BIN`, `UPPAAL_VERIFYTA`, `ORIS_HOME`, `JDK24_HOME`, `ROMEO_CLI`, `PTOPNER_BIN`, `TINA_TGZ`, `TINA_CONTAINER`).
 
 ```powershell
-# One-time setup for Linux Tina in Docker container `ubuntu-test`:
+# 1. One-time deployment of Linux TINA 4.0.0 into Docker container `ubuntu-test`:
 powershell -ExecutionPolicy Bypass -File benchmarks\hw_comparison\tina\setup_ubuntu_test.ps1
 
-# Run all 5 cases (hw_zero_comm, hw, hw_comm2, hw_multi_preempt, hw_prio_swap):
+# 2. Run all 6 cases across all 6 tools:
 powershell -ExecutionPolicy Bypass -File benchmarks\hw_comparison\run_benchmarks.ps1
 
-# Or run a single case:
-powershell -ExecutionPolicy Bypass -File benchmarks\hw_comparison\run_benchmarks.ps1 -Case hw_multi_preempt
+# Or run a single case (e.g., the DBM vs. Path-LP counterexample):
+powershell -ExecutionPolicy Bypass -File benchmarks\hw_comparison\run_benchmarks.ps1 -Case hw_jitter_cancel
 ```
 
-See [COMPARISON.md](./COMPARISON.md) for the complete semantic matrix (Reset vs. Stopwatch Freeze-and-Resume) and all observed numbers across the 5 cases.
+See [COMPARISON.md](./COMPARISON.md) for the complete analysis of Reset vs. Freeze-and-Resume semantics, Stage 1 DBM vs. Stage 2 Continuous Path-LP exactness (`[11, 11]` vs. UPPAAL's `[6, 13]`), and all observed metrics.
