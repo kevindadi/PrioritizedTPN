@@ -16,9 +16,17 @@
       <scheduling gamma="1" omega="2"/>
   </place>
 
+  <place id="7" identifier="A_to_B_buf" label="A_to_B_buf" initialMarking="0" eft="0" lft="inf">
+      <graphics color="0">
+         <position x="151" y="151"/>
+         <deltaLabel deltax="30.0" deltay="-10.0"/>
+      </graphics>
+      <scheduling gamma="0" omega="0"/>
+  </place>
+
   <place id="3" identifier="B_ready" label="B_ready" initialMarking="0" eft="0" lft="inf">
       <graphics color="0">
-         <position x="211" y="151"/>
+         <position x="241" y="151"/>
          <deltaLabel deltax="30.0" deltay="-10.0"/>
       </graphics>
       <scheduling gamma="1" omega="3"/>
@@ -26,7 +34,7 @@
 
   <place id="4" identifier="F_ready" label="F_ready" initialMarking="1" eft="0" lft="inf">
       <graphics color="0">
-         <position x="331" y="151"/>
+         <position x="361" y="151"/>
          <deltaLabel deltax="30.0" deltay="-10.0"/>
       </graphics>
       <scheduling gamma="1" omega="1"/>
@@ -34,7 +42,7 @@
 
   <place id="5" identifier="B_done" label="B_done" initialMarking="0" eft="0" lft="inf">
       <graphics color="0">
-         <position x="211" y="271"/>
+         <position x="241" y="271"/>
          <deltaLabel deltax="30.0" deltay="-10.0"/>
       </graphics>
       <scheduling gamma="0" omega="0"/>
@@ -42,7 +50,7 @@
 
   <place id="6" identifier="F_done" label="F_done" initialMarking="0" eft="0" lft="inf">
       <graphics color="0">
-         <position x="331" y="271"/>
+         <position x="361" y="271"/>
          <deltaLabel deltax="30.0" deltay="-10.0"/>
       </graphics>
       <scheduling gamma="0" omega="0"/>
@@ -58,7 +66,15 @@
 
   <transition id="2" identifier="A_exec" label="A_exec" eft="4" lft="6" speed="1" obs="1" guard="">
      <graphics color="0">
-        <position x="151" y="181"/>
+        <position x="121" y="181"/>
+        <deltaLabel deltax="30.0" deltay="-10.0"/>
+     </graphics>
+     <update></update>
+  </transition>
+
+  <transition id="5" identifier="A_to_B" label="A_to_B" eft="1" lft="1" speed="1" obs="1" guard="">
+     <graphics color="0">
+        <position x="196" y="181"/>
         <deltaLabel deltax="30.0" deltay="-10.0"/>
      </graphics>
      <update></update>
@@ -66,7 +82,7 @@
 
   <transition id="3" identifier="B_exec" label="B_exec" eft="2" lft="3" speed="1" obs="1" guard="">
      <graphics color="0">
-        <position x="211" y="211"/>
+        <position x="241" y="211"/>
         <deltaLabel deltax="30.0" deltay="-10.0"/>
      </graphics>
      <update></update>
@@ -74,7 +90,7 @@
 
   <transition id="4" identifier="F_exec" label="F_exec" eft="2" lft="10" speed="1" obs="1" guard="">
      <graphics color="0">
-        <position x="331" y="211"/>
+        <position x="361" y="211"/>
         <deltaLabel deltax="30.0" deltay="-10.0"/>
      </graphics>
      <update></update>
@@ -97,7 +113,16 @@
     <nail xnail="0" ynail="0"/>
     <graphics color="0"/>
   </arc>
-  <arc place="3" transition="2" type="TransitionPlace" weight="1">
+  <arc place="7" transition="2" type="TransitionPlace" weight="1">
+    <nail xnail="0" ynail="0"/>
+    <graphics color="0"/>
+  </arc>
+
+  <arc place="7" transition="5" type="PlaceTransition" weight="1" inhibitingCondition="">
+    <nail xnail="0" ynail="0"/>
+    <graphics color="0"/>
+  </arc>
+  <arc place="3" transition="5" type="TransitionPlace" weight="1">
     <nail xnail="0" ynail="0"/>
     <graphics color="0"/>
   </arc>

@@ -5,6 +5,7 @@
 // Equivalent Stopwatch Timed Automata (SWTA) model of test/fixtures/motivating-examples/hw.json
 // Single core (CPU 0), Fixed-Priority Preemptive Scheduling:
 //   B (prio 98, [2, 3]) > A (prio 97, [4, 6], period 20) > F (prio 96, [2, 10], one-shot at t=0)
+// Includes off-CPU communication stage A_to_B [1, 1] between A completion and B release.
 
 const int PRIO_NONE = 0;
 const int PRIO_F = 96;
@@ -15,7 +16,7 @@ bool readyA = true;
 bool readyB = false;
 bool readyF = true;
 
-chan releaseB;
+chan startCommAB;
 
 int highest_prio() {
   if (readyB) return PRIO_B;
@@ -30,7 +31,6 @@ int highest_prio() {
 clock execA;
 clock periodA;
 clock respA;
-int wcrtA = 0;
 </declaration>
 		<location id="id0" x="0" y="0">
 			<name x="-10" y="-34">RunningOrPreempted</name>
@@ -39,16 +39,15 @@ execA &lt;= 6 &amp;&amp; periodA &lt;= 20</label>
 		</location>
 		<location id="id1" x="240" y="0">
 			<name x="210" y="-34">IdleWaitPeriod</name>
-			<label kind="invariant" x="180" y="17">execA' == 0 &amp;&amp; periodA &lt;= 20</label>
+			<label kind="invariant" x="150" y="17">execA' == 0 &amp;&amp; respA' == 0 &amp;&amp; periodA &lt;= 20</label>
 		</location>
 		<init ref="id0"/>
 		<transition id="id2">
 			<source ref="id0"/>
 			<target ref="id1"/>
 			<label kind="guard" x="40" y="-42">highest_prio() == PRIO_A &amp;&amp; execA &gt;= 4</label>
-			<label kind="synchronisation" x="65" y="-25">releaseB!</label>
-			<label kind="assignment" x="30" y="-8">readyA = false, readyB = true,
-wcrtA = (wcrtA &gt; 6 ? wcrtA : 6)</label>
+			<label kind="synchronisation" x="65" y="-25">startCommAB!</label>
+			<label kind="assignment" x="45" y="-8">readyA = false</label>
 		</transition>
 		<transition id="id3">
 			<source ref="id1"/>
@@ -63,28 +62,40 @@ wcrtA = (wcrtA &gt; 6 ? wcrtA : 6)</label>
 		<declaration>
 clock execB;
 clock respB;
+clock commAB;
+bool doneB = false;
 </declaration>
 		<location id="id4" x="0" y="0">
 			<name x="-15" y="-34">Idle</name>
-			<label kind="invariant" x="-30" y="17">execB' == 0</label>
+			<label kind="invariant" x="-55" y="17">execB' == 0 &amp;&amp; respB' == 0 &amp;&amp; commAB' == 0</label>
 		</location>
-		<location id="id5" x="220" y="0">
-			<name x="200" y="-34">Ready</name>
-			<label kind="invariant" x="145" y="17">execB' == (highest_prio() == PRIO_B ? 1 : 0) &amp;&amp; execB &lt;= 3</label>
+		<location id="id11" x="180" y="-110">
+			<name x="155" y="-144">CommAB</name>
+			<label kind="invariant" x="115" y="-92">commAB &lt;= 1 &amp;&amp; execB' == 0 &amp;&amp; respB' == 0</label>
+		</location>
+		<location id="id5" x="360" y="0">
+			<name x="340" y="-34">Ready</name>
+			<label kind="invariant" x="260" y="17">execB' == (highest_prio() == PRIO_B ? 1 : 0) &amp;&amp; execB &lt;= 3 &amp;&amp; commAB' == 0</label>
 		</location>
 		<init ref="id4"/>
 		<transition id="id6">
 			<source ref="id4"/>
+			<target ref="id11"/>
+			<label kind="synchronisation" x="45" y="-75">startCommAB?</label>
+			<label kind="assignment" x="45" y="-58">commAB = 0</label>
+		</transition>
+		<transition id="id12">
+			<source ref="id11"/>
 			<target ref="id5"/>
-			<label kind="synchronisation" x="70" y="-34">releaseB?</label>
-			<label kind="assignment" x="60" y="-17">execB = 0, respB = 0</label>
+			<label kind="guard" x="235" y="-75">commAB == 1</label>
+			<label kind="assignment" x="210" y="-58">readyB = true, execB = 0, respB = 0</label>
 		</transition>
 		<transition id="id7">
 			<source ref="id5"/>
 			<target ref="id4"/>
-			<label kind="guard" x="35" y="70">highest_prio() == PRIO_B &amp;&amp; execB &gt;= 2</label>
-			<label kind="assignment" x="55" y="90">readyB = false</label>
-			<nail x="110" y="65"/>
+			<label kind="guard" x="85" y="70">highest_prio() == PRIO_B &amp;&amp; execB &gt;= 2</label>
+			<label kind="assignment" x="105" y="90">readyB = false, doneB = true</label>
+			<nail x="180" y="65"/>
 		</transition>
 	</template>
 	<template>
@@ -115,23 +126,43 @@ system TaskA, TaskB, TaskF;
 	<queries>
 		<query>
 			<formula>A[] not deadlock</formula>
-			<comment>No deadlock in fixed-priority preemptive system</comment>
+			<comment>No deadlock in fixed-priority preemptive system with A_to_B [1,1]</comment>
 		</query>
 		<query>
 			<formula>A[] (TaskF.Done imply TaskF.respF &lt;= 19)</formula>
 			<comment>F exact WCRT bound = 19</comment>
 		</query>
 		<query>
-			<formula>E&lt;&gt; (TaskF.Done &amp;&amp; TaskF.respF &gt;= 19)</formula>
-			<comment>F WCRT = 19 is tight</comment>
+			<formula>A[] (TaskF.Done imply TaskF.respF &lt;= 20)</formula>
+			<comment>F upper bound 20</comment>
+		</query>
+		<query>
+			<formula>A[] (TaskF.Done imply TaskF.respF &gt;= 8)</formula>
+			<comment>F exact BCRT bound = 8</comment>
 		</query>
 		<query>
 			<formula>sup{TaskF.Done}: TaskF.respF</formula>
-			<comment>Exact WCRT of F = 19</comment>
+			<comment>WCRT of F</comment>
 		</query>
 		<query>
 			<formula>inf{TaskF.Done}: TaskF.respF</formula>
-			<comment>Exact BCRT of F = 8</comment>
+			<comment>BCRT of F</comment>
+		</query>
+		<query>
+			<formula>sup{TaskA.IdleWaitPeriod}: TaskA.respA</formula>
+			<comment>WCRT of A</comment>
+		</query>
+		<query>
+			<formula>inf{TaskA.IdleWaitPeriod}: TaskA.respA</formula>
+			<comment>BCRT of A</comment>
+		</query>
+		<query>
+			<formula>sup{TaskB.Idle &amp;&amp; TaskB.doneB}: TaskB.respB</formula>
+			<comment>WCRT of B</comment>
+		</query>
+		<query>
+			<formula>inf{TaskB.Idle &amp;&amp; TaskB.doneB}: TaskB.respB</formula>
+			<comment>BCRT of B</comment>
 		</query>
 	</queries>
 </nta>

@@ -14,6 +14,7 @@ public class RunHwSirio {
     PetriNet net = new PetriNet();
     Place aPer = net.addPlace("A_per");
     Place aReady = net.addPlace("A_ready");
+    Place aToBBuf = net.addPlace("A_to_B_buf");
     Place bReady = net.addPlace("B_ready");
     Place fReady = net.addPlace("F_ready");
     Place fDone = net.addPlace("F_done");
@@ -28,7 +29,12 @@ public class RunHwSirio {
     aExec.addFeature(new TimedTransitionFeature("4", "6"));
     aExec.addFeature(new Priority(97));
     net.addPrecondition(aReady, aExec);
-    net.addPostcondition(aExec, bReady);
+    net.addPostcondition(aExec, aToBBuf);
+
+    Transition aToB = net.addTransition("A_to_B");
+    aToB.addFeature(new TimedTransitionFeature("1", "1"));
+    net.addPrecondition(aToBBuf, aToB);
+    net.addPostcondition(aToB, bReady);
 
     Transition bExec = net.addTransition("B_exec");
     bExec.addFeature(new TimedTransitionFeature("2", "3"));
@@ -83,11 +89,11 @@ public class RunHwSirio {
         .markRegenerations(false)
         .excludeZeroProb(false)
         .policy(FIFOPolicy::new)
-        .stopOn(() -> new IterationsNumberStopCriterion(20))
+        .stopOn(() -> new IterationsNumberStopCriterion(25))
         .build();
     SuccessionGraph sgAge = ageAnalysis.compute(netAge, initAge);
     long ageMs = (System.nanoTime() - t1) / 1_000_000L;
-    System.out.println("=== Sirio Age-Tracked SCG (includeAge=true, iter<=20) ===");
+    System.out.println("=== Sirio Age-Tracked SCG (includeAge=true, iter<=25) ===");
     System.out.println("states=" + sgAge.getNodes().size()
         + ", transitions=" + sgAge.getSuccessions().size()
         + ", time_ms=" + ageMs);

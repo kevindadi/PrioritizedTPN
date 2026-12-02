@@ -3,19 +3,23 @@
   <entities>
     <place name="A_per" marking="1" x="80" y="80"/>
     <place name="A_ready" marking="1" x="220" y="80"/>
-    <place name="B_ready" marking="0" x="420" y="80"/>
+    <place name="A_to_B_buf" marking="0" x="400" y="80"/>
+    <place name="B_ready" marking="0" x="580" y="80"/>
     <place name="F_ready" marking="1" x="220" y="220"/>
 
     <transition name="A_fire" type="DET" eft="20" lft="20" x="150" y="80"/>
-    <transition name="A_exec" type="UNI" eft="4" lft="6" priority="97" x="320" y="80"/>
-    <transition name="B_exec" type="UNI" eft="2" lft="3" priority="98" x="520" y="80"/>
-    <transition name="F_exec" type="UNI" eft="2" lft="10" priority="96" x="320" y="220"/>
+    <transition name="A_exec" type="UNI" eft="4" lft="6" priority="97" x="310" y="80"/>
+    <transition name="A_to_B" type="DET" eft="1" lft="1" x="490" y="80"/>
+    <transition name="B_exec" type="UNI" eft="2" lft="3" priority="98" x="670" y="80"/>
+    <transition name="F_exec" type="UNI" eft="2" lft="10" priority="96" x="310" y="220"/>
 
     <pre place="A_per" transition="A_fire" weight="1"/>
     <post transition="A_fire" place="A_per" weight="1"/>
     <post transition="A_fire" place="A_ready" weight="1"/>
     <pre place="A_ready" transition="A_exec" weight="1"/>
-    <post transition="A_exec" place="B_ready" weight="1"/>
+    <post transition="A_exec" place="A_to_B_buf" weight="1"/>
+    <pre place="A_to_B_buf" transition="A_to_B" weight="1"/>
+    <post transition="A_to_B" place="B_ready" weight="1"/>
     <pre place="B_ready" transition="B_exec" weight="1"/>
     <pre place="F_ready" transition="F_exec" weight="1"/>
     <inhibitor place="A_ready" transition="F_exec" weight="1"/>
