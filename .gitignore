@@ -34,3 +34,6 @@ paper/
 !test/fixtures/**
 # The old example/ checkout may linger on machines with an inherited delete-deny ACE.
 /example/
+
+# Benchmark models for external tool comparisons (e.g. PToPNer .ppn) are tracked.
+!benchmarks/**/*.ppn
