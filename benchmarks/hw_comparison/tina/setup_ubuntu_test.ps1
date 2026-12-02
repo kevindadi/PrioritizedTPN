@@ -1,12 +1,19 @@
 param(
-    [string]$TinaTgz = "E:\petrinet\tina-4.0.0-amd64-linux.tgz",
-    [string]$Container = "ubuntu-test"
+    [string]$TinaTgz = $env:TINA_TGZ,
+    [string]$Container = $(if ($env:TINA_CONTAINER) { $env:TINA_CONTAINER } else { "ubuntu-test" })
 )
 
 $ErrorActionPreference = "Stop"
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 
-if (-not (Test-Path $TinaTgz)) {
-    throw "Tina Linux archive not found: $TinaTgz"
+if (-not $TinaTgz) {
+    $tinaDir = Join-Path $RepoRoot "benchmarks\tools\tina"
+    $found = Get-ChildItem -Path $tinaDir -Filter "*linux*.tgz" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $TinaTgz = $found.FullName }
+}
+
+if (-not $TinaTgz -or -not (Test-Path $TinaTgz)) {
+    throw "Linux TINA archive not found. Place tina-4.0.0-amd64-linux.tgz under benchmarks\tools\tina\ or pass -TinaTgz / set `$env:TINA_TGZ. See benchmarks\tools\README.md."
 }
 
 $existing = docker ps -a --filter "name=^/$Container$" --format "{{.Names}}"
