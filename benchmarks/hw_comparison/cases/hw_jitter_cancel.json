@@ -1,0 +1,45 @@
+{
+  "graph": {
+    "name": "JitterCancelPolyhedron"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "end": ["H1", "H2", "L"],
+    "start": ["L"],
+    "periodic": [
+      { "task": "H1", "period": 20, "offset": 1, "jitter": 2 },
+      { "task": "H2", "period": 20, "offset": 6 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "H1",
+      "type": "task",
+      "priority": 99,
+      "core": 0,
+      "time": [[2, 2]],
+      "locks": []
+    },
+    {
+      "id": "H2",
+      "type": "task",
+      "priority": 98,
+      "core": 0,
+      "time": [[3, 3]],
+      "locks": []
+    },
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 96,
+      "core": 0,
+      "time": [[6, 6]],
+      "deadline": 11,
+      "locks": []
+    }
+  ],
+  "edges": []
+}

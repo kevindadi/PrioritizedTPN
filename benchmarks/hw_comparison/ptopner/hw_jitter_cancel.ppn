@@ -1,0 +1,47 @@
+transition  preset  postset  time  prior  is_suspend
+H1_off      1.      2,4.     3     0      0
+H1_fire     2.      3.       20    0      0
+H1_jit      3.      2,4.     2     0      0
+H1_acq      0,4.    5.       0     3.1    0
+H1_pH2      12,4.   8,5.     0     3.2    0
+H1_pL       10,4.   9,5.     0     3.0    0
+H1_exec     5.      0.       2     0      0
+H2_off      6.      7,8.     6     0      0
+H2_fire     7.      7,8.     20    0      0
+H2_acq      0,8.    12.      0     2.1    0
+H2_pL       10,8.   9,12.    0     2.0    0
+H2_exec     12.     0.       3     0      1
+L_acq       0,9.    10.      0     1.0    0
+L_exec      10.     0,11.    6     0      1  @
+place    name    tokens
+0        c1      1
+1        p1o     1
+2        p1p     0
+3        p1j     0
+4        p1r     0
+5        p1x     0
+6        p2o     1
+7        p2p     0
+8        p2r     0
+9        pLr     1
+10       pLx     0
+11       pLd     0
+12       p2x     0  @
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      pLd       0               0
+2        <=           11     AF        0               1
+3        0            0      pLr       0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  #
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      pLd       0               0
+2        <=           10     AF        0               1
+3        0            0      pLr       0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  #
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      pLd       0               0
+2        <=           12     AF        0               1
+3        0            0      pLr       0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  @
