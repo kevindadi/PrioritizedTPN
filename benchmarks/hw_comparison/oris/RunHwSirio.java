@@ -10,11 +10,11 @@ import org.oristool.models.tpn.TimedTransitionFeature;
 import org.oristool.petrinet.*;
 
 public class RunHwSirio {
-  private static PetriNet buildNet(Marking init) {
+  private static PetriNet buildCase(
+      Marking init, int commDelay, int fBcet, int fWcet, int aPrio, int fPrio) {
     PetriNet net = new PetriNet();
     Place aPer = net.addPlace("A_per");
     Place aReady = net.addPlace("A_ready");
-    Place aToBBuf = net.addPlace("A_to_B_buf");
     Place bReady = net.addPlace("B_ready");
     Place fReady = net.addPlace("F_ready");
     Place fDone = net.addPlace("F_done");
@@ -27,14 +27,20 @@ public class RunHwSirio {
 
     Transition aExec = net.addTransition("A_exec");
     aExec.addFeature(new TimedTransitionFeature("4", "6"));
-    aExec.addFeature(new Priority(97));
+    aExec.addFeature(new Priority(aPrio));
     net.addPrecondition(aReady, aExec);
-    net.addPostcondition(aExec, aToBBuf);
 
-    Transition aToB = net.addTransition("A_to_B");
-    aToB.addFeature(new TimedTransitionFeature("1", "1"));
-    net.addPrecondition(aToBBuf, aToB);
-    net.addPostcondition(aToB, bReady);
+    if (commDelay > 0) {
+      Place aToBBuf = net.addPlace("A_to_B_buf");
+      net.addPostcondition(aExec, aToBBuf);
+      Transition aToB = net.addTransition("A_to_B");
+      aToB.addFeature(new TimedTransitionFeature(
+          Integer.toString(commDelay), Integer.toString(commDelay)));
+      net.addPrecondition(aToBBuf, aToB);
+      net.addPostcondition(aToB, bReady);
+    } else {
+      net.addPostcondition(aExec, bReady);
+    }
 
     Transition bExec = net.addTransition("B_exec");
     bExec.addFeature(new TimedTransitionFeature("2", "3"));
@@ -42,13 +48,20 @@ public class RunHwSirio {
     net.addPrecondition(bReady, bExec);
 
     Transition fExec = net.addTransition("F_exec");
-    fExec.addFeature(new TimedTransitionFeature("2", "10"));
-    fExec.addFeature(new Priority(96));
+    fExec.addFeature(new TimedTransitionFeature(
+        Integer.toString(fBcet), Integer.toString(fWcet)));
+    fExec.addFeature(new Priority(fPrio));
     net.addPrecondition(fReady, fExec);
     net.addPostcondition(fExec, fDone);
-    net.addInhibitorArc(aReady, fExec);
-    net.addInhibitorArc(bReady, fExec);
+
+    // Highest priority B inhibits both A and F; between A and F, lower waits for higher.
     net.addInhibitorArc(bReady, aExec);
+    net.addInhibitorArc(bReady, fExec);
+    if (aPrio > fPrio) {
+      net.addInhibitorArc(aReady, fExec);
+    } else {
+      net.addInhibitorArc(fReady, aExec);
+    }
 
     init.setTokens(aPer, 1);
     init.setTokens(aReady, 1);
@@ -56,9 +69,10 @@ public class RunHwSirio {
     return net;
   }
 
-  public static void main(String[] args) {
+  private static void runCase(
+      String name, int commDelay, int fBcet, int fWcet, int aPrio, int fPrio) {
     Marking initFinite = new Marking();
-    PetriNet netFinite = buildNet(initFinite);
+    PetriNet netFinite = buildCase(initFinite, commDelay, fBcet, fWcet, aPrio, fPrio);
     long t0 = System.nanoTime();
     TimedAnalysis finiteAnalysis = TimedAnalysis.builder()
         .includeAge(false)
@@ -69,20 +83,9 @@ public class RunHwSirio {
         .build();
     SuccessionGraph sgFinite = finiteAnalysis.compute(netFinite, initFinite);
     long finiteMs = (System.nanoTime() - t0) / 1_000_000L;
-    System.out.println("=== Sirio Finite SCG (includeAge=false, iter<=200) ===");
-    System.out.println("states=" + sgFinite.getNodes().size()
-        + ", transitions=" + sgFinite.getSuccessions().size()
-        + ", time_ms=" + finiteMs);
-    for (Succession s : sgFinite.getSuccessions()) {
-      PetriStateFeature psf = s.getChild().getFeature(PetriStateFeature.class);
-      TimedStateFeature tsf = s.getChild().getFeature(TimedStateFeature.class);
-      System.out.println("  edge: " + s.getEvent().getName()
-          + " -> marking=" + (psf != null ? psf.getMarking() : "?")
-          + " domain=" + (tsf != null ? tsf.getDomain() : "?"));
-    }
 
     Marking initAge = new Marking();
-    PetriNet netAge = buildNet(initAge);
+    PetriNet netAge = buildCase(initAge, commDelay, fBcet, fWcet, aPrio, fPrio);
     long t1 = System.nanoTime();
     TimedAnalysis ageAnalysis = TimedAnalysis.builder()
         .includeAge(true)
@@ -93,16 +96,49 @@ public class RunHwSirio {
         .build();
     SuccessionGraph sgAge = ageAnalysis.compute(netAge, initAge);
     long ageMs = (System.nanoTime() - t1) / 1_000_000L;
-    System.out.println("=== Sirio Age-Tracked SCG (includeAge=true, iter<=25) ===");
-    System.out.println("states=" + sgAge.getNodes().size()
+
+    System.out.println("=== CASE " + name + " ===");
+    System.out.println("  FiniteSCG: states=" + sgFinite.getNodes().size()
+        + ", transitions=" + sgFinite.getSuccessions().size()
+        + ", time_ms=" + finiteMs);
+    System.out.println("  AgeSCG (iter<=25): states=" + sgAge.getNodes().size()
         + ", transitions=" + sgAge.getSuccessions().size()
         + ", time_ms=" + ageMs);
+    boolean fCompleted = false;
     for (Succession s : sgAge.getSuccessions()) {
-      PetriStateFeature psf = s.getChild().getFeature(PetriStateFeature.class);
-      TimedStateFeature tsf = s.getChild().getFeature(TimedStateFeature.class);
-      System.out.println("  edge: " + s.getEvent().getName()
-          + " -> marking=" + (psf != null ? psf.getMarking() : "?")
-          + " domain=" + (tsf != null ? tsf.getDomain() : "?"));
+      String ev = s.getEvent().getName();
+      if ("F_exec".equals(ev) || "A_exec".equals(ev)) {
+        TimedStateFeature tsf = s.getChild().getFeature(TimedStateFeature.class);
+        String dom = tsf != null ? tsf.getDomain().toString().replace("\r", "").replace("\n", "; ") : "?";
+        if ("F_exec".equals(ev)) {
+          fCompleted = true;
+          System.out.println("  F_exec domain: " + dom);
+        } else {
+          System.out.println("  A_exec domain: " + dom);
+        }
+      }
+    }
+    if (!fCompleted) {
+      System.out.println("  F_exec never guaranteed/reached within iter<=25 (starvation / unbounded delay).");
+    }
+  }
+
+  public static void main(String[] args) {
+    String target = args.length > 0 ? args[0] : "all";
+    if ("all".equals(target) || "hw_zero_comm".equals(target)) {
+      runCase("hw_zero_comm", 0, 2, 10, 97, 96);
+    }
+    if ("all".equals(target) || "hw".equals(target)) {
+      runCase("hw", 1, 2, 10, 97, 96);
+    }
+    if ("all".equals(target) || "hw_comm2".equals(target)) {
+      runCase("hw_comm2", 2, 2, 10, 97, 96);
+    }
+    if ("all".equals(target) || "hw_multi_preempt".equals(target)) {
+      runCase("hw_multi_preempt", 1, 12, 14, 97, 96);
+    }
+    if ("all".equals(target) || "hw_prio_swap".equals(target)) {
+      runCase("hw_prio_swap", 1, 2, 10, 96, 97);
     }
   }
 }

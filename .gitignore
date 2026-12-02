@@ -37,3 +37,4 @@ paper/
 
 # Benchmark models for external tool comparisons (e.g. PToPNer .ppn) are tracked.
 !benchmarks/**/*.ppn
+!benchmarks/hw_comparison/**/*.json

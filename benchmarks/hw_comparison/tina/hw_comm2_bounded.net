@@ -1,0 +1,14 @@
+net hw_comm2
+pl A_per (1)
+pl A_ready (1)
+pl A_to_B_buf (0)
+pl B_ready (0)
+pl F_ready (1)
+tr A_fire [20,20] A_per A_ready?-1 A_to_B_buf?-1 B_ready?-1 -> A_per A_ready
+tr A_exec [4,6] A_ready B_ready!-1 -> A_to_B_buf
+tr A_to_B [2,2] A_to_B_buf -> B_ready
+tr B_exec [2,3] B_ready ->
+tr F_exec [2,10] F_ready A_ready!-1 B_ready!-1 ->
+pr F_exec < A_exec
+pr A_exec < B_exec
+pr F_exec < B_exec

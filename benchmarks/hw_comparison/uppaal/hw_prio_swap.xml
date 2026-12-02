@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE nta PUBLIC '-//Uppaal Team//DTD Flat System 1.6//EN' 'http://www.it.uu.se/research/group/darts/uppaal/flat-1_6.dtd'>
+<nta>
+	<declaration>
+const int PRIO_NONE = 0;
+const int PRIO_F = 97;
+const int PRIO_A = 96;
+const int PRIO_B = 98;
+bool readyA = true;
+bool readyB = false;
+bool readyF = true;
+chan startCommAB;
+int highest_prio() {
+  if (readyB) return PRIO_B;
+  if (readyF) return PRIO_F;
+  if (readyA) return PRIO_A;
+  return PRIO_NONE;
+}
+</declaration>
+	<template>
+		<name x="5" y="5">TaskA</name>
+		<declaration>
+clock execA;
+clock periodA;
+clock respA;
+</declaration>
+		<location id="id0" x="0" y="0">
+			<name x="-10" y="-34">RunningOrPreempted</name>
+			<label kind="invariant" x="-60" y="17">execA' == (highest_prio() == PRIO_A ? 1 : 0) &amp;&amp; execA &lt;= 6 &amp;&amp; periodA &lt;= 20</label>
+		</location>
+		<location id="id1" x="240" y="0">
+			<name x="210" y="-34">IdleWaitPeriod</name>
+			<label kind="invariant" x="150" y="17">execA' == 0 &amp;&amp; respA' == 0 &amp;&amp; periodA &lt;= 20</label>
+		</location>
+		<init ref="id0"/>
+		<transition id="id2">
+			<source ref="id0"/>
+			<target ref="id1"/>
+			<label kind="guard" x="40" y="-42">highest_prio() == PRIO_A &amp;&amp; execA &gt;= 4</label>
+			<label kind="synchronisation" x="65" y="-25">startCommAB!</label>
+			<label kind="assignment" x="45" y="-8">readyA = false</label>
+		</transition>
+		<transition id="id3">
+			<source ref="id1"/>
+			<target ref="id0"/>
+			<label kind="guard" x="55" y="75">periodA == 20</label>
+			<label kind="assignment" x="45" y="95">periodA = 0, execA = 0, respA = 0, readyA = true</label>
+			<nail x="120" y="70"/>
+		</transition>
+	</template>
+	<template>
+		<name>TaskB</name>
+		<declaration>
+clock execB;
+clock respB;
+clock commAB;
+bool doneB = false;
+</declaration>
+		<location id="id4" x="0" y="0">
+			<name x="-15" y="-34">Idle</name>
+			<label kind="invariant" x="-55" y="17">execB' == 0 &amp;&amp; respB' == 0 &amp;&amp; commAB' == 0</label>
+		</location>
+		<location id="id11" x="180" y="-110">
+			<name x="155" y="-144">CommAB</name>
+			<label kind="invariant" x="115" y="-92">commAB &lt;= 1 &amp;&amp; execB' == 0 &amp;&amp; respB' == 0</label>
+		</location>
+		<location id="id5" x="360" y="0">
+			<name x="340" y="-34">Ready</name>
+			<label kind="invariant" x="260" y="17">execB' == (highest_prio() == PRIO_B ? 1 : 0) &amp;&amp; execB &lt;= 3 &amp;&amp; commAB' == 0</label>
+		</location>
+		<init ref="id4"/>
+		<transition id="id6">
+			<source ref="id4"/>
+			<target ref="id11"/>
+			<label kind="synchronisation" x="45" y="-75">startCommAB?</label>
+			<label kind="assignment" x="45" y="-58">commAB = 0</label>
+		</transition>
+		<transition id="id12">
+			<source ref="id11"/>
+			<target ref="id5"/>
+			<label kind="guard" x="235" y="-75">commAB == 1</label>
+			<label kind="assignment" x="210" y="-58">readyB = true, execB = 0, respB = 0</label>
+		</transition>
+		<transition id="id7">
+			<source ref="id5"/>
+			<target ref="id4"/>
+			<label kind="guard" x="85" y="70">highest_prio() == PRIO_B &amp;&amp; execB &gt;= 2</label>
+			<label kind="assignment" x="105" y="90">readyB = false, doneB = true</label>
+			<nail x="180" y="65"/>
+		</transition>
+	</template>
+	<template>
+		<name>TaskF</name>
+		<declaration>
+clock execF;
+clock respF;
+</declaration>
+		<location id="id8" x="0" y="0">
+			<name x="-20" y="-34">Active</name>
+			<label kind="invariant" x="-65" y="17">execF' == (highest_prio() == PRIO_F ? 1 : 0) &amp;&amp; execF &lt;= 10</label>
+		</location>
+		<location id="id9" x="240" y="0">
+			<name x="225" y="-34">Done</name>
+			<label kind="invariant" x="205" y="17">execF' == 0 &amp;&amp; respF' == 0</label>
+		</location>
+		<init ref="id8"/>
+		<transition id="id10">
+			<source ref="id8"/>
+			<target ref="id9"/>
+			<label kind="guard" x="40" y="-25">highest_prio() == PRIO_F &amp;&amp; execF &gt;= 2</label>
+			<label kind="assignment" x="70" y="-8">readyF = false</label>
+		</transition>
+	</template>
+	<system>system TaskA, TaskB, TaskF;</system>
+	<queries>
+		<query><formula>A[] not deadlock</formula><comment></comment></query>
+		<query><formula>A[] (TaskA.IdleWaitPeriod imply TaskA.respA &lt;= 16)</formula><comment></comment></query>
+		<query><formula>sup{TaskA.IdleWaitPeriod}: TaskA.respA</formula><comment></comment></query>
+		<query><formula>inf{TaskA.IdleWaitPeriod}: TaskA.respA</formula><comment></comment></query>
+		<query><formula>sup{TaskF.Done}: TaskF.respF</formula><comment></comment></query>
+		<query><formula>inf{TaskF.Done}: TaskF.respF</formula><comment></comment></query>
+	</queries>
+</nta>
