@@ -29,6 +29,7 @@ add_executable(ptpn_test
   test_stage1_soundness.cpp
   test_stage2_schedulers_and_locks.cpp
   test_state_arena.cpp
+  test_supp_exp1_mixed_preemption.cpp
   test_symmetry.cpp
   test_tdg2pn_lowering.cpp
   test_tdg_mermaid.cpp

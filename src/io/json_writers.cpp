@@ -360,6 +360,11 @@ std::string format_metrics_json(const verify::MetricsReport &report)
     out << "  \"truncated\": " << (report.truncated ? "true" : "false") << ",\n";
     out << "  \"states\": " << report.states << ",\n";
     out << "  \"transitions\": " << report.transitions << ",\n";
+    out << "  \"peak_clock_dim\": " << report.peak_clock_dim << ",\n";
+    out << "  \"peak_memory_kb\": " << report.peak_memory_kb << ",\n";
+    out << "  \"lowering_ms\": " << report.lowering_ms << ",\n";
+    out << "  \"exploration_ms\": " << report.exploration_ms << ",\n";
+    out << "  \"metrics_ms\": " << report.metrics_ms << ",\n";
     out << "  \"bounded\": " << (report.bounded ? "true" : "false") << ",\n";
     out << "  \"schedulable\": ";
     if (!report.deadlock_analysis_certified ||
@@ -442,6 +447,7 @@ std::string format_metrics_json(const verify::MetricsReport &report)
         out << "      \"jitter\": " << time_json(t.jitter) << ",\n";
         out << "      \"worst_interference\": " << time_json(t.worst_interference) << ",\n";
         out << "      \"worst_blocking\": " << time_json(t.worst_blocking) << ",\n";
+        out << "      \"worst_initial_wait\": " << time_json(t.worst_initial_wait) << ",\n";
         out << "      \"worst_spin_wait\": " << time_json(t.worst_spin_wait) << ",\n";
         out << "      \"max_preemptions\": " << t.max_preemptions << ",\n";
         out << "      \"max_in_flight\": " << t.max_in_flight << ",\n";
@@ -465,6 +471,20 @@ std::string format_metrics_json(const verify::MetricsReport &report)
                     out << ", ";
                 }
                 out << "\"" << json_escape(t.worst_case_path[step]) << "\"";
+            }
+            out << "],\n";
+        }
+        if (!t.worst_case_trace.empty())
+        {
+            out << "      \"worst_case_trace\": [";
+            for (std::size_t step = 0; step < t.worst_case_trace.size(); ++step)
+            {
+                if (step > 0)
+                {
+                    out << ", ";
+                }
+                out << "{\"transition\": \"" << json_escape(t.worst_case_trace[step].transition)
+                    << "\", \"duration\": " << t.worst_case_trace[step].duration << "}";
             }
             out << "],\n";
         }
@@ -526,7 +546,7 @@ std::string format_metrics_json(const verify::MetricsReport &report)
             out << "      \"jitter\": " << time_json(c.jitter) << ",\n";
             out << "      \"slack\": " << (c.has_deadline ? time_json(c.slack) : std::string("null")) << ",\n";
             out << "      \"deadline_missed\": " << (c.deadline_missed ? "true" : "false");
-            if (c.has_deadline || !c.worst_case_path.empty())
+            if (c.has_deadline || !c.worst_case_path.empty() || !c.worst_case_trace.empty())
             {
                 out << ",";
             }
@@ -534,7 +554,7 @@ std::string format_metrics_json(const verify::MetricsReport &report)
             if (c.has_deadline)
             {
                 out << "      \"verdict\": \"" << verify::deadline_verdict_to_string(c.verdict) << "\""
-                    << (!c.worst_case_path.empty() ? "," : "") << "\n";
+                    << ((!c.worst_case_path.empty() || !c.worst_case_trace.empty()) ? "," : "") << "\n";
             }
             if (!c.worst_case_path.empty())
             {
@@ -546,6 +566,20 @@ std::string format_metrics_json(const verify::MetricsReport &report)
                         out << ", ";
                     }
                     out << "\"" << json_escape(c.worst_case_path[step]) << "\"";
+                }
+                out << "]" << (!c.worst_case_trace.empty() ? "," : "") << "\n";
+            }
+            if (!c.worst_case_trace.empty())
+            {
+                out << "      \"worst_case_trace\": [";
+                for (std::size_t step = 0; step < c.worst_case_trace.size(); ++step)
+                {
+                    if (step > 0)
+                    {
+                        out << ", ";
+                    }
+                    out << "{\"transition\": \"" << json_escape(c.worst_case_trace[step].transition)
+                        << "\", \"duration\": " << c.worst_case_trace[step].duration << "}";
                 }
                 out << "]\n";
             }
@@ -1211,6 +1245,11 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     analysis["horizon_truncated"] = result.horizon_truncated;
     analysis["states"] = report.states;
     analysis["transitions"] = report.transitions;
+    analysis["peak_clock_dim"] = report.peak_clock_dim;
+    analysis["peak_memory_kb"] = report.peak_memory_kb;
+    analysis["lowering_ms"] = report.lowering_ms;
+    analysis["exploration_ms"] = report.exploration_ms;
+    analysis["metrics_ms"] = report.metrics_ms;
     analysis["deadlock"] = report.response_task.empty() ? nlohmann::json(deadlock) : nlohmann::json(nullptr);
     analysis["deadlock_states"] =
         report.response_task.empty() ? nlohmann::json(report.deadlock_states.size()) : nlohmann::json(nullptr);

@@ -1,0 +1,50 @@
+{
+  "graph": {
+    "name": "Exp1_Case5_EqualPriorityPos"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "A",
+      "B"
+    ],
+    "end": [
+      "A",
+      "B"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "A",
+      "type": "task",
+      "priority": 5,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          false
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "B",
+      "type": "task",
+      "priority": 5,
+      "core": 0,
+      "time": [
+        [
+          3,
+          3,
+          false
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": []
+}

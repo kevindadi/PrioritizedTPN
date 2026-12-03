@@ -1,0 +1,86 @@
+{
+  "graph": {
+    "name": "Exp1_Case4_SplitBoundary_LH"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "L_seg1"
+    ],
+    "end": [
+      "L_seg2",
+      "H"
+    ],
+    "periodic": [
+      {
+        "task": "H",
+        "period": 20,
+        "offset": 1
+      }
+    ],
+    "chains": [
+      {
+        "id": "L",
+        "tasks": [
+          "L_seg1",
+          "L_seg2"
+        ],
+        "deadline": 10
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "L_seg1",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          false
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "L_seg2",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          false
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": [
+    {
+      "source": "L_seg1",
+      "target": "L_seg2",
+      "label": "0"
+    }
+  ]
+}

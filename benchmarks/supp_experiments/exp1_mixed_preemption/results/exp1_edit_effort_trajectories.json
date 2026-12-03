@@ -1,0 +1,170 @@
+{
+  "verifyta": {
+    "available": false,
+    "binary": null,
+    "version": null,
+    "exit_status": "not_installed_static_construction_only"
+  },
+  "trajectories": {
+    "P-TPN": {
+      "scenario_a_L0_H1": {
+        "trace": [
+          [
+            "L",
+            0.0,
+            4.0
+          ],
+          [
+            "H",
+            4.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "L": 4.0,
+          "H": 6.0
+        },
+        "passed": true
+      },
+      "scenario_b_L0_H0": {
+        "trace": [
+          [
+            "H",
+            0.0,
+            2.0
+          ],
+          [
+            "L",
+            2.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "H": 2.0,
+          "L": 6.0
+        },
+        "passed": true
+      }
+    },
+    "Lit-pTPN": {
+      "scenario_a_L0_H1": {
+        "trace": [
+          [
+            "L",
+            0.0,
+            4.0
+          ],
+          [
+            "H",
+            4.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "L": 4.0,
+          "H": 6.0
+        },
+        "passed": true
+      },
+      "scenario_b_L0_H0": {
+        "trace": [
+          [
+            "H",
+            0.0,
+            2.0
+          ],
+          [
+            "L",
+            2.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "H": 2.0,
+          "L": 6.0
+        },
+        "passed": true
+      }
+    },
+    "C-TPN": {
+      "scenario_a_L0_H1": {
+        "trace": [
+          [
+            "L",
+            0.0,
+            4.0
+          ],
+          [
+            "H",
+            4.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "L": 4.0,
+          "H": 6.0
+        },
+        "passed": true
+      },
+      "scenario_b_L0_H0": {
+        "trace": [
+          [
+            "H",
+            0.0,
+            2.0
+          ],
+          [
+            "L",
+            2.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "H": 2.0,
+          "L": 6.0
+        },
+        "passed": true
+      }
+    },
+    "SwTPN": {
+      "scenario_a_L0_H1": {
+        "trace": [
+          [
+            "L",
+            0.0,
+            4.0
+          ],
+          [
+            "H",
+            4.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "L": 4.0,
+          "H": 6.0
+        },
+        "passed": true
+      },
+      "scenario_b_L0_H0": {
+        "trace": [
+          [
+            "H",
+            0.0,
+            2.0
+          ],
+          [
+            "L",
+            2.0,
+            6.0
+          ]
+        ],
+        "completion": {
+          "H": 2.0,
+          "L": 6.0
+        },
+        "passed": true
+      }
+    }
+  }
+}

@@ -1,0 +1,2183 @@
+{
+  "experiment": "Exp1_Mixed_Preemption",
+  "git_commit": "2a714567d0a781b10355dce110c6ded41c72a5f0",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python_version": "3.12.7",
+  "ptpn_rel": "build-vs/Release/ptpn.exe",
+  "time_unit": "abstract integer time unit matching input JSON",
+  "rounding_rule": "floor",
+  "warmup_runs": 1,
+  "measured_repeats": 5,
+  "adaptive_repeat_threshold_ms": 1000.0,
+  "timeout_sec": 30.0,
+  "verifyta": {
+    "available": false,
+    "binary": null,
+    "version": null,
+    "exit_status": "not_installed_static_construction_only"
+  },
+  "sweep_manifest": [
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p0_baseline.json",
+      "model_sha256": "76c44420f500c550d2c3663a3d6d794f0a074b5b524f081b4cb012ebe479bebf",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p25_shortest.json",
+      "model_sha256": "584d39897332d6ac7db60928799cdd5a99ff170cddcfd083b9a2332b643c2399",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p25_random_seed1.json",
+      "model_sha256": "3bde17adb21a8892c4d332613cc5c13b2e40ffa492a17e38509c88201d671ff4",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p25_random_seed2.json",
+      "model_sha256": "584d39897332d6ac7db60928799cdd5a99ff170cddcfd083b9a2332b643c2399",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p25_random_seed3.json",
+      "model_sha256": "3bde17adb21a8892c4d332613cc5c13b2e40ffa492a17e38509c88201d671ff4",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p50_shortest.json",
+      "model_sha256": "876f5b72983809c820507b9bea9ad524b585b54b1f8812404218f91518929732",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "A[0](c0,u=5)",
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p50_random_seed1.json",
+      "model_sha256": "928277d524660f958111f5f4952f696fa3fb945a7354afe20196d3be009574f0",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "A[0](c0,u=5)",
+        "D[0](c1,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p50_random_seed2.json",
+      "model_sha256": "2597b4b0024983a04a9c181b04ddd492bd9438b0975206df8fc3b5d9ea92fef1",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "D[0](c1,u=8)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_a",
+      "base_rel": "test/fixtures/s-bench/a.json",
+      "variant_id": "s_a_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_a_p50_random_seed3.json",
+      "model_sha256": "6f4f4fdda3d0c0f9fef5cb7b591b365ea9abcb4707f4c22ae61b68b0120a43ed",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=5)",
+        "D[0](c1,u=8)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p0_baseline.json",
+      "model_sha256": "48806865dd8d93db074ebbcfb10aa8eb18e2f1d73d5ec089bffdd12a194f20f3",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p25_shortest.json",
+      "model_sha256": "8e6f1d7b27cbd5a2d1714c87ab10a2748e9e9ef32560b2a6f4a13c52350e6b04",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p25_random_seed1.json",
+      "model_sha256": "5ba5e3057e00afb77ecb864712e250596824ad857f08a621a1b03a2f8db1e709",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p25_random_seed2.json",
+      "model_sha256": "8e6f1d7b27cbd5a2d1714c87ab10a2748e9e9ef32560b2a6f4a13c52350e6b04",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p25_random_seed3.json",
+      "model_sha256": "5ba5e3057e00afb77ecb864712e250596824ad857f08a621a1b03a2f8db1e709",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p50_shortest.json",
+      "model_sha256": "f1793368ec417730dfddc81e3075cd116bd874b74909c013e18009e29eac7089",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "A[0](c0,u=8)",
+        "B[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p50_random_seed1.json",
+      "model_sha256": "c67bd42c839da9112ae86903bde733aa2cc28684ae62119bf6906288f9f1407f",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "A[0](c0,u=8)",
+        "D[0](c1,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p50_random_seed2.json",
+      "model_sha256": "8cb51f6887f479fb686fdd9e7dd3fa7e0a20572bc49082568cf2a53d804dbf7d",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "D[0](c1,u=8)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_b",
+      "base_rel": "test/fixtures/s-bench/b.json",
+      "variant_id": "s_b_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_b_p50_random_seed3.json",
+      "model_sha256": "b337cb3e87a92ee6214c522571d312ada79c3966e3d70c50ebd40f78b3637a4f",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=8)",
+        "D[0](c1,u=8)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p0_baseline.json",
+      "model_sha256": "f0f6596b7bbdc1e6d9607f846443bfee5315baec7a011fbf9c147a1c1a8a8d14",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p25_shortest.json",
+      "model_sha256": "6f442cc79f5a32b6a229379763c4ea243a25c2093179b9a5d409feca59d37dd4",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p25_random_seed1.json",
+      "model_sha256": "1d1fdae5c7e00f6eddad782c2e55e930bb60797b0e75665c2e9aabc27a2834ba",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p25_random_seed2.json",
+      "model_sha256": "6f442cc79f5a32b6a229379763c4ea243a25c2093179b9a5d409feca59d37dd4",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p25_random_seed3.json",
+      "model_sha256": "1d1fdae5c7e00f6eddad782c2e55e930bb60797b0e75665c2e9aabc27a2834ba",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p50_shortest.json",
+      "model_sha256": "6ae0342f7100658fe59a1b923fb1fec53dc1e2dea495198f111b9ac5ec86d170",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "B[0](c0,u=5)",
+        "A[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p50_random_seed1.json",
+      "model_sha256": "8cbbc736113c65591488aa433ffba65a16914a03d1b0373bbfbc3134b85671ac",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "B[0](c0,u=5)",
+        "C[0](c1,u=9)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p50_random_seed2.json",
+      "model_sha256": "6a7f69688d734bdc7b705e67c90be2a87fe34b4145ad4c1541dabd146708c75e",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "C[0](c1,u=9)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_c",
+      "base_rel": "test/fixtures/s-bench/c.json",
+      "variant_id": "s_c_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_c_p50_random_seed3.json",
+      "model_sha256": "d1e755dc666ccef0173ead54618efe28b5712fc68172787f895fe2fee06bfccb",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)",
+        "C[0](c1,u=9)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p0_baseline.json",
+      "model_sha256": "f94aed5bcea0b68ddf8368d29a12b6804959d64f36951240fab57982d56107f4",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p25_shortest.json",
+      "model_sha256": "12aa8fd51020770553157af41a235719e92b02dd9f260fa187651104022f5bd9",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p25_random_seed1.json",
+      "model_sha256": "aff33880c52b4c31d54efb0046a87ba41a379e1759de45861394e9d4beb81972",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p25_random_seed2.json",
+      "model_sha256": "12aa8fd51020770553157af41a235719e92b02dd9f260fa187651104022f5bd9",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p25_random_seed3.json",
+      "model_sha256": "aff33880c52b4c31d54efb0046a87ba41a379e1759de45861394e9d4beb81972",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p50_shortest.json",
+      "model_sha256": "26eac01fd32c874ce83333d3784dc0102f53e162b4705e019febbbecaf2a4674",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "B[0](c0,u=5)",
+        "A[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p50_random_seed1.json",
+      "model_sha256": "0a5da325676e0b0d51f8da588e51b4d8dafbea456bbc6496b8c623d0c62b9d64",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "B[0](c0,u=5)",
+        "D[0](c1,u=9)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p50_random_seed2.json",
+      "model_sha256": "f784e6d64fbfdef86570de3253bf31482c399736055f897b8fe4a0d7ccd22bdd",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "D[0](c1,u=9)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_d",
+      "base_rel": "test/fixtures/s-bench/d.json",
+      "variant_id": "s_d_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_d_p50_random_seed3.json",
+      "model_sha256": "afe9757e8b7712559ded4aa24537634ace61ba5878f3c0f7d36b163c624260ce",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)",
+        "D[0](c1,u=9)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p0_baseline.json",
+      "model_sha256": "ad72dc385429b6c99c800ac2870ae8f215610c7c50cc8bd8cc6117931c3982b0",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p25_shortest.json",
+      "model_sha256": "5e18831c777a822d10b3ab2da0340c28ef6b55a54396b925fb16e5d275833aa1",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p25_random_seed1.json",
+      "model_sha256": "fbe11931f05352d14133b573609506e94594bf79796cdc60501b757ad46222f3",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p25_random_seed2.json",
+      "model_sha256": "5e18831c777a822d10b3ab2da0340c28ef6b55a54396b925fb16e5d275833aa1",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p25_random_seed3.json",
+      "model_sha256": "fbe11931f05352d14133b573609506e94594bf79796cdc60501b757ad46222f3",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p50_shortest.json",
+      "model_sha256": "78e1c805e94704e6cee90c95cd689f00fb34010b632b05e46307be10e13070bd",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "B[0](c0,u=5)",
+        "A[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p50_random_seed1.json",
+      "model_sha256": "f8e1a22bc1cea886afc4c8228bf8c8cdecd6012be8c3b66db5591e2e4eb0e697",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "B[0](c0,u=5)",
+        "D[0](c1,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p50_random_seed2.json",
+      "model_sha256": "82f4286ca68c7df2ee7bf4447d0b63eaf8a56510df57efece1fa9e5dc2539775",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "F[0](c0,u=3)",
+        "D[0](c1,u=8)",
+        "E[0](c1,u=30)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_e",
+      "base_rel": "test/fixtures/s-bench/e.json",
+      "variant_id": "s_e_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_e_p50_random_seed3.json",
+      "model_sha256": "7965f23d9497b6731502a69a7842465d81b06c7869b11993be7a160d9c4e0727",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)",
+        "D[0](c1,u=8)",
+        "E[0](c1,u=30)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p0_baseline.json",
+      "model_sha256": "c9be9ab0a8369eef4383379e5856a070b6bea17917ec75cb8aeab35351408a6e",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p25_shortest.json",
+      "model_sha256": "694a4cf4a3bdf85dff8e08452db75fa83af396d1967e428c948f56b57d277d1c",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p25_random_seed1.json",
+      "model_sha256": "a9f74570384e1c1d7496ac2cd7c81df162d68081326cb0725404bb164ea7d887",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p25_random_seed2.json",
+      "model_sha256": "694a4cf4a3bdf85dff8e08452db75fa83af396d1967e428c948f56b57d277d1c",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p25_random_seed3.json",
+      "model_sha256": "a9f74570384e1c1d7496ac2cd7c81df162d68081326cb0725404bb164ea7d887",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 1,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p50_shortest.json",
+      "model_sha256": "f3adab7e5c76bf9ba437e75eb3b94aeea8c3b1cb331546caed35f9c7fa1c1bf6",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)",
+        "A[0](c0,u=8)",
+        "C[0](c1,u=8)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p50_random_seed1.json",
+      "model_sha256": "5cdd69f7d05eefeff763cab6aec16430a6aed6328ff68721011f7431aaeb208f",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)",
+        "A[0](c0,u=8)",
+        "F[0](c0,u=12)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p50_random_seed2.json",
+      "model_sha256": "cacadd68b34d8bdb4b5ae2aefe3f7f2cb103b61a80a7e3eb2c082a1ab55984e7",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "B[0](c0,u=5)",
+        "F[0](c0,u=12)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "s-bench",
+      "base_case": "s_f",
+      "base_rel": "test/fixtures/s-bench/f.json",
+      "variant_id": "s_f_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/s_f_p50_random_seed3.json",
+      "model_sha256": "9994bbff0d40af09ca4ed669195d8214f495f6394daa0dd0c1ca7d4028ce5635",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 6,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "A[0](c0,u=8)",
+        "F[0](c0,u=12)",
+        "E[0](c1,u=28)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p0_baseline.json",
+      "model_sha256": "a03f2c3be9ba4842f2636dbbfceb372368a9259e7cd39f83359b4e03e87a67d0",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 14,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p25_shortest.json",
+      "model_sha256": "675a52d22412434a71847ef42a51d94cbccb61fef8ac9fce141c8ef7c82d9294",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 14,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T03[0](c1,u=1)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p25_random_seed1.json",
+      "model_sha256": "ee232ea7b7b0703be112a6c205ba93f37771d2bdd20036e37067e0f05796990d",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 14,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[2](c0,u=1)",
+        "T03[0](c1,u=1)",
+        "T04[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p25_random_seed2.json",
+      "model_sha256": "e1c3e797bbdce2bbe870866301becea271830c3ba27d908d9e42d2b6fb7e6bd7",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 14,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T08[0](c0,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p25_random_seed3.json",
+      "model_sha256": "4153937a237c8baff763bb5d5df9726705a705f700cb2a9365a6cb689e76dada",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 14,
+      "protected_segs": 3,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T03[2](c1,u=1)",
+        "T09[0](c1,u=2)",
+        "T04[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p50_shortest.json",
+      "model_sha256": "d4a2f064ba605a3b91814e223b9a93bb903bb450af2b167c50713e7f1e1576db",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 14,
+      "protected_segs": 7,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T03[0](c1,u=1)",
+        "T03[2](c1,u=1)",
+        "T00[0](c0,u=2)",
+        "T01[1](c0,u=2)",
+        "T03[1](c1,u=2)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p50_random_seed1.json",
+      "model_sha256": "cca34c21a5cda93c80da19490b1a2e7144bb5d2e4a3c88ebe3e6912c2852a21b",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 14,
+      "protected_segs": 7,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[2](c0,u=1)",
+        "T03[0](c1,u=1)",
+        "T00[0](c0,u=2)",
+        "T06[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T04[0](c0,u=3)",
+        "T02[0](c1,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p50_random_seed2.json",
+      "model_sha256": "b604da2b16ca2a3c113a25aee6ba4ceb3cb1d1d36b7e4fb6a54fc8da3d253c11",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 14,
+      "protected_segs": 7,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T03[0](c1,u=1)",
+        "T00[0](c0,u=2)",
+        "T01[1](c0,u=2)",
+        "T02[0](c1,u=4)",
+        "T08[0](c0,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-10t-2c",
+      "base_rel": "test/fixtures/l-bench/pipeline-10t-2c.json",
+      "variant_id": "pipeline-10t-2c_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-10t-2c_p50_random_seed3.json",
+      "model_sha256": "73e424218d6f167c3041e463d4df9ff8e7e872fe31e22641f0b67f2a522c554d",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 14,
+      "protected_segs": 7,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[2](c0,u=1)",
+        "T03[0](c1,u=1)",
+        "T03[2](c1,u=1)",
+        "T01[1](c0,u=2)",
+        "T06[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T04[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p0_baseline.json",
+      "model_sha256": "ffeea0558721b06fabe21502aa9ced6dc09d5182a3f8aa7f2829910ea9b3d004",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 24,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p25_shortest.json",
+      "model_sha256": "fcde841efc84f86ed9802a4f4a56d27c0bd9374e6bb8226e5965c6d08b4fc7f3",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 24,
+      "protected_segs": 6,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T01[1](c0,u=2)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p25_random_seed1.json",
+      "model_sha256": "3d7f9b0a5ce042e106857f530a1b7975fbf19487735daa7b57cfa2d98edca5e9",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 24,
+      "protected_segs": 6,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T11[0](c2,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T07[0](c1,u=3)",
+        "T02[0](c1,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p25_random_seed2.json",
+      "model_sha256": "0e84ef0bbaa9b5d928922018ac390fdb3e82280019116b285166db07bfbf2dbf",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 24,
+      "protected_segs": 6,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[2](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T01[1](c0,u=2)",
+        "T11[1](c2,u=2)",
+        "T15[0](c3,u=2)",
+        "T14[0](c2,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p25_random_seed3.json",
+      "model_sha256": "dddbffa1fce51e4bbc42505ce8041e27cf02d5d9f5cbb1e2dceb5f8cbe961880",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 24,
+      "protected_segs": 6,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T00[0](c0,u=2)",
+        "T06[0](c0,u=2)",
+        "T15[0](c3,u=2)",
+        "T07[0](c1,u=3)",
+        "T16[0](c2,u=3)",
+        "T02[0](c1,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p50_shortest.json",
+      "model_sha256": "b7a3f26b82dcb2a0064a5f1118d226639cd8fde6d87d115c0852501dcf00b9fd",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 24,
+      "protected_segs": 12,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T01[1](c0,u=2)",
+        "T03[0](c1,u=2)",
+        "T06[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T11[1](c2,u=2)",
+        "T12[0](c3,u=2)",
+        "T15[0](c3,u=2)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p50_random_seed1.json",
+      "model_sha256": "b0eafbd766fbc08bbeb085ea09b0444c298870703d4180fe9bc3d92e7ee11c7c",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 24,
+      "protected_segs": 12,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[2](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T18[0](c2,u=2)",
+        "T04[0](c0,u=3)",
+        "T07[0](c1,u=3)",
+        "T10[0](c2,u=3)",
+        "T02[0](c1,u=4)",
+        "T05[0](c1,u=4)",
+        "T14[0](c2,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p50_random_seed2.json",
+      "model_sha256": "18adb92a0efa35e8b6272079abaaa221497426f669318673d1bdf00d5779266e",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 24,
+      "protected_segs": 12,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[2](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T01[1](c0,u=2)",
+        "T03[0](c1,u=2)",
+        "T09[0](c1,u=2)",
+        "T11[1](c2,u=2)",
+        "T12[0](c3,u=2)",
+        "T15[0](c3,u=2)",
+        "T02[0](c1,u=4)",
+        "T13[0](c3,u=4)",
+        "T14[0](c2,u=4)",
+        "T17[0](c3,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-20t-4c",
+      "base_rel": "test/fixtures/l-bench/pipeline-20t-4c.json",
+      "variant_id": "pipeline-20t-4c_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-20t-4c_p50_random_seed3.json",
+      "model_sha256": "d256ef8245f4dcebffe492019635cc5f4014f0e26cd5c62f760ae65fca5c56d3",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 24,
+      "protected_segs": 12,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T06[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T15[0](c3,u=2)",
+        "T07[0](c1,u=3)",
+        "T16[0](c2,u=3)",
+        "T02[0](c1,u=4)",
+        "T08[0](c0,u=4)",
+        "T14[0](c2,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p0_baseline",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p0_baseline.json",
+      "model_sha256": "651006e02d4500212984be4e3d936fa32e63063bebe2a7e2bac2bb8467d10974",
+      "ratio_pct": 0,
+      "selection_mode": "baseline",
+      "seed": null,
+      "eligible_segs": 34,
+      "protected_segs": 0,
+      "rounding_rule": "floor",
+      "protected_segments": [],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p25_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p25_shortest.json",
+      "model_sha256": "357f4ea34563a14b489dcef11ec2a8f4f008306eb3e818b70c7fd14a9f0aabfc",
+      "ratio_pct": 25,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 34,
+      "protected_segs": 8,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T01[1](c0,u=2)",
+        "T03[0](c1,u=2)",
+        "T06[0](c0,u=2)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p25_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p25_random_seed1.json",
+      "model_sha256": "33467f40cb742fb92dd531ca8d99f4d031989315a87bab6c93718058da7aff7b",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 34,
+      "protected_segs": 8,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T27[0](c5,u=2)",
+        "T29[0](c5,u=2)",
+        "T04[0](c0,u=3)",
+        "T02[0](c1,u=4)",
+        "T17[0](c3,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p25_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p25_random_seed2.json",
+      "model_sha256": "1b7fd2dabe45638870ad4c76b110d3e4568213e17eb93cc38a56315586f1e01d",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 34,
+      "protected_segs": 8,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T11[2](c2,u=1)",
+        "T01[1](c0,u=2)",
+        "T15[0](c3,u=2)",
+        "T28[0](c4,u=3)",
+        "T05[0](c1,u=4)",
+        "T08[0](c0,u=4)",
+        "T23[0](c5,u=4)",
+        "T24[0](c4,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p25_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p25_random_seed3.json",
+      "model_sha256": "0a6b85db0bd81ce1c5b1c3cc1df8b9b305ef6e7148ffee35c3369d675d70ddf9",
+      "ratio_pct": 25,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 34,
+      "protected_segs": 8,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T09[0](c1,u=2)",
+        "T29[0](c5,u=2)",
+        "T10[0](c2,u=3)",
+        "T16[0](c2,u=3)",
+        "T19[0](c3,u=3)",
+        "T28[0](c4,u=3)",
+        "T17[0](c3,u=4)",
+        "T26[0](c4,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p50_shortest",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p50_shortest.json",
+      "model_sha256": "6019eb90c87c2e5622ecb06c6567de52b33ebd5a7d8e9f53a446c195f06a1d4c",
+      "ratio_pct": 50,
+      "selection_mode": "shortest",
+      "seed": null,
+      "eligible_segs": 34,
+      "protected_segs": 17,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T01[2](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T01[1](c0,u=2)",
+        "T03[0](c1,u=2)",
+        "T06[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T11[1](c2,u=2)",
+        "T12[0](c3,u=2)",
+        "T15[0](c3,u=2)",
+        "T18[0](c2,u=2)",
+        "T21[0](c4,u=2)",
+        "T27[0](c5,u=2)",
+        "T29[0](c5,u=2)",
+        "T04[0](c0,u=3)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p50_random_seed1",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p50_random_seed1.json",
+      "model_sha256": "bc95cf71f8fb5638cdda318ae22ba923f8cee4dabb258094d57e7df0ff26e6d3",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 1,
+      "eligible_segs": 34,
+      "protected_segs": 17,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T11[2](c2,u=1)",
+        "T00[0](c0,u=2)",
+        "T03[0](c1,u=2)",
+        "T09[0](c1,u=2)",
+        "T18[0](c2,u=2)",
+        "T21[0](c4,u=2)",
+        "T27[0](c5,u=2)",
+        "T29[0](c5,u=2)",
+        "T04[0](c0,u=3)",
+        "T19[0](c3,u=3)",
+        "T02[0](c1,u=4)",
+        "T05[0](c1,u=4)",
+        "T08[0](c0,u=4)",
+        "T14[0](c2,u=4)",
+        "T17[0](c3,u=4)",
+        "T20[0](c4,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p50_random_seed2",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p50_random_seed2.json",
+      "model_sha256": "8a37bfe63ee314794eb4534f8596b3542959ad4f2494318ed232509a15d1c105",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 2,
+      "eligible_segs": 34,
+      "protected_segs": 17,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[2](c0,u=1)",
+        "T11[2](c2,u=1)",
+        "T01[1](c0,u=2)",
+        "T03[0](c1,u=2)",
+        "T09[0](c1,u=2)",
+        "T11[1](c2,u=2)",
+        "T15[0](c3,u=2)",
+        "T10[0](c2,u=3)",
+        "T16[0](c2,u=3)",
+        "T22[0](c5,u=3)",
+        "T25[0](c5,u=3)",
+        "T28[0](c4,u=3)",
+        "T05[0](c1,u=4)",
+        "T08[0](c0,u=4)",
+        "T14[0](c2,u=4)",
+        "T23[0](c5,u=4)",
+        "T24[0](c4,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    },
+    {
+      "bench_group": "l-bench",
+      "base_case": "pipeline-30t-6c",
+      "base_rel": "test/fixtures/l-bench/pipeline-30t-6c.json",
+      "variant_id": "pipeline-30t-6c_p50_random_seed3",
+      "variant_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/sweep/pipeline-30t-6c_p50_random_seed3.json",
+      "model_sha256": "aa20b5b8851a662f4f46115b90a966d14ee095d8f333a77f045e8183eafac915",
+      "ratio_pct": 50,
+      "selection_mode": "random",
+      "seed": 3,
+      "eligible_segs": 34,
+      "protected_segs": 17,
+      "rounding_rule": "floor",
+      "protected_segments": [
+        "T01[0](c0,u=1)",
+        "T11[0](c2,u=1)",
+        "T03[0](c1,u=2)",
+        "T06[0](c0,u=2)",
+        "T09[0](c1,u=2)",
+        "T29[0](c5,u=2)",
+        "T07[0](c1,u=3)",
+        "T10[0](c2,u=3)",
+        "T16[0](c2,u=3)",
+        "T19[0](c3,u=3)",
+        "T25[0](c5,u=3)",
+        "T28[0](c4,u=3)",
+        "T14[0](c2,u=4)",
+        "T17[0](c3,u=4)",
+        "T20[0](c4,u=4)",
+        "T24[0](c4,u=4)",
+        "T26[0](c4,u=4)"
+      ],
+      "cli_flags": [
+        "--max-states",
+        "200000"
+      ],
+      "ok": true,
+      "timed_out": false,
+      "exit_code": 0
+    }
+  ]
+}

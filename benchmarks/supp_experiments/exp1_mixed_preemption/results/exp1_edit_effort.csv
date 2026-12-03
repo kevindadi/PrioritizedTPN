@@ -1,0 +1,76 @@
+N_tasks,base_priority_pairs,band,k_toggled,toggled_indices,formalism,arcs_added,arcs_deleted,predicate_refs_added,priority_edits,local_attr_edits,other_tasks_touched,manual_edits,expanded_refs,total_priority_pair_wires,trajectory_verified,construction_note
+4,6,low_k1,1,0,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+4,6,low_k1,1,0,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+4,6,low_k1,1,0,Lit-pTPN (shared-predicate),2,0,3,0,0,3,3,5,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+4,6,low_k1,1,0,C-TPN (UPPAAL static),0,0,3,0,1,3,2,4,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+4,6,low_k1,1,0,SwTPN (Inhibitor Net),9,4,0,0,0,3,13,13,9,true,Base has 6 priority-pair inhibitors; split+inhibitors touch all higher tasks
+4,6,mid_k1,1,2,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+4,6,mid_k1,1,2,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+4,6,mid_k1,1,2,Lit-pTPN (shared-predicate),2,0,1,0,0,1,3,3,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+4,6,mid_k1,1,2,C-TPN (UPPAAL static),0,0,1,0,1,1,2,2,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+4,6,mid_k1,1,2,SwTPN (Inhibitor Net),5,2,0,0,0,1,7,7,7,true,Base has 6 priority-pair inhibitors; split+inhibitors touch all higher tasks
+4,6,high_k1,1,3,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+4,6,high_k1,1,3,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+4,6,high_k1,1,3,Lit-pTPN (shared-predicate),2,0,0,0,0,0,2,2,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+4,6,high_k1,1,3,C-TPN (UPPAAL static),0,0,0,0,1,0,2,1,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+4,6,high_k1,1,3,SwTPN (Inhibitor Net),3,1,0,0,0,0,4,4,6,true,Base has 6 priority-pair inhibitors; split+inhibitors touch all higher tasks
+4,6,low_multi_k2,2,0;1,P-TPN,0,0,0,0,2,0,2,2,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+4,6,low_multi_k2,2,0;1,Lit-pTPN (ceiling-split),0,0,0,2,0,0,2,2,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+4,6,low_multi_k2,2,0;1,Lit-pTPN (shared-predicate),4,0,3,0,0,2,5,7,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+4,6,low_multi_k2,2,0;1,C-TPN (UPPAAL static),0,0,3,0,2,2,3,5,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+4,6,low_multi_k2,2,0;1,SwTPN (Inhibitor Net),16,7,0,0,0,2,23,23,11,true,Base has 6 priority-pair inhibitors; split+inhibitors touch all higher tasks
+4,6,mid_multi_half,2,0;1,P-TPN,0,0,0,0,2,0,2,2,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+4,6,mid_multi_half,2,0;1,Lit-pTPN (ceiling-split),0,0,0,2,0,0,2,2,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+4,6,mid_multi_half,2,0;1,Lit-pTPN (shared-predicate),4,0,3,0,0,2,5,7,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+4,6,mid_multi_half,2,0;1,C-TPN (UPPAAL static),0,0,3,0,2,2,3,5,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+4,6,mid_multi_half,2,0;1,SwTPN (Inhibitor Net),16,7,0,0,0,2,23,23,11,true,Base has 6 priority-pair inhibitors; split+inhibitors touch all higher tasks
+8,28,low_k1,1,0,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+8,28,low_k1,1,0,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+8,28,low_k1,1,0,Lit-pTPN (shared-predicate),2,0,7,0,0,7,3,9,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+8,28,low_k1,1,0,C-TPN (UPPAAL static),0,0,7,0,1,7,2,8,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+8,28,low_k1,1,0,SwTPN (Inhibitor Net),17,8,0,0,0,7,25,25,35,true,Base has 28 priority-pair inhibitors; split+inhibitors touch all higher tasks
+8,28,mid_k1,1,4,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+8,28,mid_k1,1,4,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+8,28,mid_k1,1,4,Lit-pTPN (shared-predicate),2,0,3,0,0,3,3,5,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+8,28,mid_k1,1,4,C-TPN (UPPAAL static),0,0,3,0,1,3,2,4,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+8,28,mid_k1,1,4,SwTPN (Inhibitor Net),9,4,0,0,0,3,13,13,31,true,Base has 28 priority-pair inhibitors; split+inhibitors touch all higher tasks
+8,28,high_k1,1,7,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+8,28,high_k1,1,7,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+8,28,high_k1,1,7,Lit-pTPN (shared-predicate),2,0,0,0,0,0,2,2,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+8,28,high_k1,1,7,C-TPN (UPPAAL static),0,0,0,0,1,0,2,1,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+8,28,high_k1,1,7,SwTPN (Inhibitor Net),3,1,0,0,0,0,4,4,28,true,Base has 28 priority-pair inhibitors; split+inhibitors touch all higher tasks
+8,28,low_multi_k2,2,0;1,P-TPN,0,0,0,0,2,0,2,2,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+8,28,low_multi_k2,2,0;1,Lit-pTPN (ceiling-split),0,0,0,2,0,0,2,2,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+8,28,low_multi_k2,2,0;1,Lit-pTPN (shared-predicate),4,0,7,0,0,6,5,11,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+8,28,low_multi_k2,2,0;1,C-TPN (UPPAAL static),0,0,7,0,2,6,3,9,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+8,28,low_multi_k2,2,0;1,SwTPN (Inhibitor Net),32,15,0,0,0,6,47,47,41,true,Base has 28 priority-pair inhibitors; split+inhibitors touch all higher tasks
+8,28,mid_multi_half,4,0;1;2;3,P-TPN,0,0,0,0,4,0,4,4,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+8,28,mid_multi_half,4,0;1;2;3,Lit-pTPN (ceiling-split),0,0,0,4,0,0,4,4,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+8,28,mid_multi_half,4,0;1;2;3,Lit-pTPN (shared-predicate),8,0,7,0,0,4,9,15,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+8,28,mid_multi_half,4,0;1;2;3,C-TPN (UPPAAL static),0,0,7,0,4,4,5,11,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+8,28,mid_multi_half,4,0;1;2;3,SwTPN (Inhibitor Net),56,26,0,0,0,4,82,82,50,true,Base has 28 priority-pair inhibitors; split+inhibitors touch all higher tasks
+16,120,low_k1,1,0,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+16,120,low_k1,1,0,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+16,120,low_k1,1,0,Lit-pTPN (shared-predicate),2,0,15,0,0,15,3,17,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+16,120,low_k1,1,0,C-TPN (UPPAAL static),0,0,15,0,1,15,2,16,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+16,120,low_k1,1,0,SwTPN (Inhibitor Net),33,16,0,0,0,15,49,49,135,true,Base has 120 priority-pair inhibitors; split+inhibitors touch all higher tasks
+16,120,mid_k1,1,8,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+16,120,mid_k1,1,8,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+16,120,mid_k1,1,8,Lit-pTPN (shared-predicate),2,0,7,0,0,7,3,9,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+16,120,mid_k1,1,8,C-TPN (UPPAAL static),0,0,7,0,1,7,2,8,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+16,120,mid_k1,1,8,SwTPN (Inhibitor Net),17,8,0,0,0,7,25,25,127,true,Base has 120 priority-pair inhibitors; split+inhibitors touch all higher tasks
+16,120,high_k1,1,15,P-TPN,0,0,0,0,1,0,1,1,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+16,120,high_k1,1,15,Lit-pTPN (ceiling-split),0,0,0,1,0,0,1,1,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+16,120,high_k1,1,15,Lit-pTPN (shared-predicate),2,0,0,0,0,0,2,2,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+16,120,high_k1,1,15,C-TPN (UPPAAL static),0,0,0,0,1,0,2,1,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+16,120,high_k1,1,15,SwTPN (Inhibitor Net),3,1,0,0,0,0,4,4,120,true,Base has 120 priority-pair inhibitors; split+inhibitors touch all higher tasks
+16,120,low_multi_k2,2,0;1,P-TPN,0,0,0,0,2,0,2,2,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+16,120,low_multi_k2,2,0;1,Lit-pTPN (ceiling-split),0,0,0,2,0,0,2,2,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+16,120,low_multi_k2,2,0;1,Lit-pTPN (shared-predicate),4,0,15,0,0,14,5,19,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+16,120,low_multi_k2,2,0;1,C-TPN (UPPAAL static),0,0,15,0,2,14,3,17,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+16,120,low_multi_k2,2,0;1,SwTPN (Inhibitor Net),64,31,0,0,0,14,95,95,149,true,Base has 120 priority-pair inhibitors; split+inhibitors touch all higher tasks
+16,120,mid_multi_half,8,0;1;2;3;4;5;6;7,P-TPN,0,0,0,0,8,0,8,8,0,true,Local segment preemptible:=false attribute only; zero cross-task wiring
+16,120,mid_multi_half,8,0;1;2;3;4;5;6;7,Lit-pTPN (ceiling-split),0,0,0,8,0,0,8,8,0,true,Assumes pre-split start_i/run_i boundary; elevates run_i priority to P_top
+16,120,mid_multi_half,8,0;1;2;3;4;5;6;7,Lit-pTPN (shared-predicate),16,0,15,0,0,8,17,31,0,true,Adds lock arcs to p_np_active on target + !np_active guard on higher starts
+16,120,mid_multi_half,8,0;1;2;3;4;5;6;7,C-TPN (UPPAAL static),0,0,15,0,8,8,9,23,0,true,Parameterized Scheduler NP guard (1 manual template edit) + preemptible[i]=false; verifyta unavailable
+16,120,mid_multi_half,8,0;1;2;3;4;5;6;7,SwTPN (Inhibitor Net),208,100,0,0,0,8,308,308,212,true,Base has 120 priority-pair inhibitors; split+inhibitors touch all higher tasks

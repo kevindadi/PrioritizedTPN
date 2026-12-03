@@ -42,6 +42,7 @@ paper/
 !benchmarks/**/*.ppn
 !benchmarks/hw_comparison/**/*.json
 !benchmarks/round2_evaluation/**/*.json
+!benchmarks/supp_experiments/**/*.json
 
 # External tool installations placed under benchmarks/tools/<tool>/ remain untracked.
 benchmarks/tools/*/*

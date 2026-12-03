@@ -1,0 +1,869 @@
+[
+  {
+    "case_id": "01_preemptible_LH",
+    "description": "L@0 [4,4,true], H@1 [2,2,true]",
+    "input_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/minimal/01_preemptible_LH.json",
+    "model_sha256": "ad8a51c7c07ae175954f4b63a5a412a357dcd57beda67bc35fc32033376c5b66",
+    "cli_flags": [],
+    "states": 6,
+    "transitions": 6,
+    "peak_clock_dim": 4,
+    "peak_memory_kb": 7192,
+    "wall_ms_median": 23.761,
+    "tasks": [
+      {
+        "name": "H",
+        "core": 0,
+        "priority": 2,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 20,
+        "deadline": 20,
+        "observed": true,
+        "activations": 3,
+        "wcrt": 2,
+        "wcrt_lb": 2,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 2,
+        "completed_wcrt_ub": 2,
+        "bcrt": 2,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 0,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": 18,
+        "deadline_missed": false,
+        "verdict": "meets",
+        "worst_case_path": [
+          "H_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 1
+      },
+      {
+        "name": "L",
+        "core": 0,
+        "priority": 1,
+        "wcet": 4,
+        "bcet": 4,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 6,
+        "wcrt_lb": 6,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 6,
+        "completed_wcrt_ub": 6,
+        "bcrt": 6,
+        "jitter": 0,
+        "worst_interference": 2,
+        "worst_blocking": 0,
+        "worst_initial_wait": 0,
+        "worst_spin_wait": 0,
+        "max_preemptions": 1,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "H_offset_fire",
+          "H_exec",
+          "L_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_offset_fire",
+            "duration": 1
+          },
+          {
+            "transition": "H_exec",
+            "duration": 2
+          },
+          {
+            "transition": "L_exec",
+            "duration": 3
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      }
+    ],
+    "chains": []
+  },
+  {
+    "case_id": "02_nonpreemptible_LH",
+    "description": "L@0 [4,4,false], H@1 [2,2,true]",
+    "input_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/minimal/02_nonpreemptible_LH.json",
+    "model_sha256": "8d626dd4b2067b85e1ecca11cebdb518d590e62bf82be3af1ae25b1a78915901",
+    "cli_flags": [],
+    "states": 6,
+    "transitions": 6,
+    "peak_clock_dim": 4,
+    "peak_memory_kb": 7196,
+    "wall_ms_median": 23.631,
+    "tasks": [
+      {
+        "name": "H",
+        "core": 0,
+        "priority": 2,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 20,
+        "deadline": 20,
+        "observed": true,
+        "activations": 3,
+        "wcrt": 5,
+        "wcrt_lb": 5,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 5,
+        "completed_wcrt_ub": 5,
+        "bcrt": 2,
+        "jitter": 3,
+        "worst_interference": 3,
+        "worst_blocking": 3,
+        "worst_initial_wait": 3,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": 15,
+        "deadline_missed": false,
+        "verdict": "meets",
+        "worst_case_path": [
+          "L_exec",
+          "H_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "L_exec",
+            "duration": 3
+          },
+          {
+            "transition": "H_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 1
+      },
+      {
+        "name": "L",
+        "core": 0,
+        "priority": 1,
+        "wcet": 4,
+        "bcet": 4,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 4,
+        "wcrt_lb": 4,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 4,
+        "completed_wcrt_ub": 4,
+        "bcrt": 4,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 0,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "H_offset_fire",
+          "L_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_offset_fire",
+            "duration": 1
+          },
+          {
+            "transition": "L_exec",
+            "duration": 3
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      }
+    ],
+    "chains": []
+  },
+  {
+    "case_id": "03_simultaneous_release_LH",
+    "description": "Both L [4,4,false] and H [2,2,true] ready at t=0",
+    "input_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/minimal/03_simultaneous_release_LH.json",
+    "model_sha256": "c5dfab39672bdd87aa9d01e3f0b4e03ac4f08dfc3116d8bf17df2671b43fcda7",
+    "cli_flags": [],
+    "states": 3,
+    "transitions": 2,
+    "peak_clock_dim": 3,
+    "peak_memory_kb": 7172,
+    "wall_ms_median": 22.117,
+    "tasks": [
+      {
+        "name": "H",
+        "core": 0,
+        "priority": 2,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 2,
+        "wcrt_lb": 2,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 2,
+        "completed_wcrt_ub": 2,
+        "bcrt": 2,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 0,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "H_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      },
+      {
+        "name": "L",
+        "core": 0,
+        "priority": 1,
+        "wcet": 4,
+        "bcet": 4,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 6,
+        "wcrt_lb": 6,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 6,
+        "completed_wcrt_ub": 6,
+        "bcrt": 6,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 2,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "H_exec",
+          "L_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_exec",
+            "duration": 2
+          },
+          {
+            "transition": "L_exec",
+            "duration": 4
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      }
+    ],
+    "chains": []
+  },
+  {
+    "case_id": "04_split_boundary_LH",
+    "description": "L split into two NP [2,2] segments; H@1 preempts at t=2 segment boundary",
+    "input_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/minimal/04_split_boundary_LH.json",
+    "model_sha256": "5070707bbe1d5be632a231d8076f272bb3cc2260bd1ca7c26f661dac3c8b4443",
+    "cli_flags": [],
+    "states": 7,
+    "transitions": 7,
+    "peak_clock_dim": 4,
+    "peak_memory_kb": 7188,
+    "wall_ms_median": 23.686,
+    "tasks": [
+      {
+        "name": "H",
+        "core": 0,
+        "priority": 2,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 20,
+        "deadline": 20,
+        "observed": true,
+        "activations": 3,
+        "wcrt": 3,
+        "wcrt_lb": 3,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 3,
+        "completed_wcrt_ub": 3,
+        "bcrt": 2,
+        "jitter": 1,
+        "worst_interference": 1,
+        "worst_blocking": 1,
+        "worst_initial_wait": 1,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": 17,
+        "deadline_missed": false,
+        "verdict": "meets",
+        "worst_case_path": [
+          "L_seg1_exec",
+          "H_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "L_seg1_exec",
+            "duration": 1
+          },
+          {
+            "transition": "H_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 1
+      },
+      {
+        "name": "L_seg1",
+        "core": 0,
+        "priority": 1,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 2,
+        "wcrt_lb": 2,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 2,
+        "completed_wcrt_ub": 2,
+        "bcrt": 2,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 0,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "H_offset_fire",
+          "L_seg1_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_offset_fire",
+            "duration": 1
+          },
+          {
+            "transition": "L_seg1_exec",
+            "duration": 1
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      },
+      {
+        "name": "L_seg2",
+        "core": 0,
+        "priority": 1,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 4,
+        "wcrt_lb": 4,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 4,
+        "completed_wcrt_ub": 4,
+        "bcrt": 4,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 2,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "H_exec",
+          "L_seg2_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_exec",
+            "duration": 2
+          },
+          {
+            "transition": "L_seg2_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      }
+    ],
+    "chains": [
+      {
+        "id": "L",
+        "tasks": [
+          "L_seg1",
+          "L_seg2"
+        ],
+        "observed": true,
+        "deadline": 10,
+        "wcrt": 6,
+        "wcrt_lb": 6,
+        "wcrt_exact": true,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 6,
+        "completed_wcrt_ub": 6,
+        "bcrt": 6,
+        "jitter": 0,
+        "slack": 4,
+        "deadline_missed": false,
+        "verdict": "meets",
+        "worst_case_path": [
+          "H_offset_fire",
+          "L_seg1_exec",
+          "H_exec",
+          "L_seg2_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_offset_fire",
+            "duration": 1
+          },
+          {
+            "transition": "L_seg1_exec",
+            "duration": 1
+          },
+          {
+            "transition": "H_exec",
+            "duration": 2
+          },
+          {
+            "transition": "L_seg2_exec",
+            "duration": 2
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "case_id": "05_equal_priority_pos_AB",
+    "description": "Equal-priority positive-duration NP segments under Arbitrary tie",
+    "input_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/minimal/05_equal_priority_pos_AB.json",
+    "model_sha256": "853cd1ada7d3fe0a2116d8ca1c53ded2f77fd7c1b18c4857346e873f4863334b",
+    "cli_flags": [
+      "--tie",
+      "arbitrary"
+    ],
+    "states": 5,
+    "transitions": 4,
+    "peak_clock_dim": 3,
+    "peak_memory_kb": 7184,
+    "wall_ms_median": 23.166,
+    "tasks": [
+      {
+        "name": "A",
+        "core": 0,
+        "priority": 5,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 5,
+        "wcrt_lb": 5,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 5,
+        "completed_wcrt_ub": 5,
+        "bcrt": 2,
+        "jitter": 3,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 3,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "B_exec",
+          "A_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "B_exec",
+            "duration": 3
+          },
+          {
+            "transition": "A_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      },
+      {
+        "name": "B",
+        "core": 0,
+        "priority": 5,
+        "wcet": 3,
+        "bcet": 3,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 5,
+        "wcrt_lb": 5,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 5,
+        "completed_wcrt_ub": 5,
+        "bcrt": 3,
+        "jitter": 2,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 2,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "A_exec",
+          "B_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "A_exec",
+            "duration": 2
+          },
+          {
+            "transition": "B_exec",
+            "duration": 3
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      }
+    ],
+    "chains": []
+  },
+  {
+    "case_id": "06_equal_priority_zero_Z1Z2",
+    "description": "Zero-duration co-instantaneous tie event ordering",
+    "input_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/minimal/06_equal_priority_zero_Z1Z2.json",
+    "model_sha256": "5bed656df964e97583088ba6b453c5dbe7bdd0cfe87d8014c39e96a01699bf6c",
+    "cli_flags": [
+      "--tie",
+      "arbitrary"
+    ],
+    "states": 5,
+    "transitions": 4,
+    "peak_clock_dim": 3,
+    "peak_memory_kb": 7188,
+    "wall_ms_median": 22.505,
+    "tasks": [
+      {
+        "name": "Z1",
+        "core": 0,
+        "priority": 5,
+        "wcet": 0,
+        "bcet": 0,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 0,
+        "wcrt_lb": 0,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 0,
+        "completed_wcrt_ub": 0,
+        "bcrt": 0,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 0,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "Z1_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "Z1_exec",
+            "duration": 0
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      },
+      {
+        "name": "Z2",
+        "core": 0,
+        "priority": 5,
+        "wcet": 0,
+        "bcet": 0,
+        "period": 0,
+        "deadline": 0,
+        "observed": true,
+        "activations": 1,
+        "wcrt": 0,
+        "wcrt_lb": 0,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 0,
+        "completed_wcrt_ub": 0,
+        "bcrt": 0,
+        "jitter": 0,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 0,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": null,
+        "deadline_missed": false,
+        "worst_case_path": [
+          "Z1_exec",
+          "Z2_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "Z1_exec",
+            "duration": 0
+          },
+          {
+            "transition": "Z2_exec",
+            "duration": 0
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 0
+      }
+    ],
+    "chains": []
+  },
+  {
+    "case_id": "07_self_reenabling_L",
+    "description": "Self-re-enabling NP L (period 4) vs waiting H@2: fresh L_2 re-arbitrates at t=4",
+    "input_rel": "benchmarks/supp_experiments/exp1_mixed_preemption/cases/minimal/07_self_reenabling_L.json",
+    "model_sha256": "5a978d79e2ff44cad75f18971cc760b852c79668bb8e9eb27c98bf084a2aa89c",
+    "cli_flags": [],
+    "states": 26,
+    "transitions": 31,
+    "peak_clock_dim": 5,
+    "peak_memory_kb": 7188,
+    "wall_ms_median": 23.388,
+    "tasks": [
+      {
+        "name": "H",
+        "core": 0,
+        "priority": 2,
+        "wcet": 2,
+        "bcet": 2,
+        "period": 16,
+        "deadline": 16,
+        "observed": true,
+        "activations": 3,
+        "wcrt": 4,
+        "wcrt_lb": 4,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 4,
+        "completed_wcrt_ub": 4,
+        "bcrt": 2,
+        "jitter": 2,
+        "worst_interference": 2,
+        "worst_blocking": 2,
+        "worst_initial_wait": 2,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": 12,
+        "deadline_missed": false,
+        "verdict": "meets",
+        "worst_case_path": [
+          "L_exec",
+          "L_fire",
+          "H_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "L_exec",
+            "duration": 2
+          },
+          {
+            "transition": "L_fire",
+            "duration": 0
+          },
+          {
+            "transition": "H_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 1
+      },
+      {
+        "name": "L",
+        "core": 0,
+        "priority": 1,
+        "wcet": 4,
+        "bcet": 4,
+        "period": 4,
+        "deadline": 4,
+        "observed": true,
+        "activations": 11,
+        "wcrt": 6,
+        "wcrt_lb": 6,
+        "wcrt_interval_tight": true,
+        "wcrt_exact": true,
+        "wcrt_capped": false,
+        "wcrt_evidence": "exact_lp",
+        "non_completion_certified": false,
+        "completed_wcrt_lb": 6,
+        "completed_wcrt_ub": 6,
+        "bcrt": 4,
+        "jitter": 2,
+        "worst_interference": 0,
+        "worst_blocking": 0,
+        "worst_initial_wait": 2,
+        "worst_spin_wait": 0,
+        "max_preemptions": 0,
+        "max_in_flight": 1,
+        "slack": -2,
+        "deadline_missed": true,
+        "verdict": "misses",
+        "worst_case_path": [
+          "H_exec",
+          "L_fire",
+          "L_exec"
+        ],
+        "worst_case_trace": [
+          {
+            "transition": "H_exec",
+            "duration": 2
+          },
+          {
+            "transition": "L_fire",
+            "duration": 2
+          },
+          {
+            "transition": "L_exec",
+            "duration": 2
+          }
+        ],
+        "local_deadlock": false,
+        "local_deadlock_scc_size": 0,
+        "jobs_per_hyperperiod": 4
+      }
+    ],
+    "chains": []
+  }
+]

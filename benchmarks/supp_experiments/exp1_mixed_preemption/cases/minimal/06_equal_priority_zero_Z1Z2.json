@@ -1,0 +1,50 @@
+{
+  "graph": {
+    "name": "Exp1_Case6_EqualPriorityZero"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "Z1",
+      "Z2"
+    ],
+    "end": [
+      "Z1",
+      "Z2"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "Z1",
+      "type": "task",
+      "priority": 5,
+      "core": 0,
+      "time": [
+        [
+          0,
+          0,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "Z2",
+      "type": "task",
+      "priority": 5,
+      "core": 0,
+      "time": [
+        [
+          0,
+          0,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": []
+}

@@ -1,0 +1,50 @@
+{
+  "graph": {
+    "name": "Exp1_Case3_Simultaneous_LH"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "L",
+      "H"
+    ],
+    "end": [
+      "L",
+      "H"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          4,
+          4,
+          false
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": []
+}

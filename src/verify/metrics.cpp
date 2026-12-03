@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "common/platform.h"
 #include "passes/probes.h"
 
 namespace ptpn::verify
@@ -424,6 +425,38 @@ bool MetricsAnalyzer::task_suspended(const TaskTopology &task, std::size_t v) co
         }
     }
     return false;
+}
+
+bool MetricsAnalyzer::task_waiting_initial(const TaskTopology &task, std::size_t v) const
+{
+    if (!task_pending(task, v) || task_active(task, v))
+    {
+        return false;
+    }
+    if (!task_suspended(task, v))
+    {
+        return task_at_entry(task, v);
+    }
+    if (!task_at_entry(task, v) || task.exec_transitions.empty())
+    {
+        return false;
+    }
+    const std::size_t first_exec = task.exec_transitions.front();
+    const engine::DiscreteLayout *layout = discrete_of_[v];
+    const int clock_idx =
+        first_exec < layout->exec_clock_of_transition.size() ? layout->exec_clock_of_transition[first_exec] : -1;
+    if (clock_idx <= 0)
+    {
+        return true;
+    }
+    const engine::SCVertex scv = static_cast<engine::SCVertex>(scvertex_of_[v]);
+    const std::size_t dim = graph_.zone_dim(scv);
+    const int *z = graph_.zone_data(scv);
+    if (z == nullptr || static_cast<std::size_t>(clock_idx) >= dim)
+    {
+        return false;
+    }
+    return z[static_cast<std::size_t>(clock_idx) * dim] <= 0;
 }
 
 bool MetricsAnalyzer::task_spinning(const TaskTopology &task, std::size_t v) const
@@ -940,7 +973,9 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
         TimeValue pooled_bcrt;
         TimeValue pooled_interference;
         TimeValue pooled_blocking;
+        TimeValue pooled_initial_wait;
         TimeValue pooled_spin_wait;
+        std::vector<WitnessStep> pooled_trace;
         std::optional<NonCompletionCertificate> pooled_cert;
         std::string pooled_evidence;
         std::string pooled_reason;
@@ -991,7 +1026,12 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
             pooled_bcrt = time_max(pooled_bcrt, task.bcrt);
             pooled_interference = time_max(pooled_interference, task.worst_interference);
             pooled_blocking = time_max(pooled_blocking, task.worst_blocking);
+            pooled_initial_wait = time_max(pooled_initial_wait, task.worst_initial_wait);
             pooled_spin_wait = time_max(pooled_spin_wait, task.worst_spin_wait);
+            if (pooled_trace.empty() && !task.worst_case_trace.empty())
+            {
+                pooled_trace = task.worst_case_trace;
+            }
         }
 
         for (std::size_t member : members)
@@ -1019,7 +1059,12 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
             task.bcrt = pooled_bcrt;
             task.worst_interference = pooled_interference;
             task.worst_blocking = pooled_blocking;
+            task.worst_initial_wait = pooled_initial_wait;
             task.worst_spin_wait = pooled_spin_wait;
+            if (task.worst_case_trace.empty() && !pooled_trace.empty())
+            {
+                task.worst_case_trace = pooled_trace;
+            }
             task.wcrt_interval_tight = wcrt_lb_valid_ && is_time_equal(pooled_wcrt, pooled_wcrt_lb);
             task.wcrt_exact = all_wcrt_exact && task.wcrt_interval_tight;
             if (any_non_completion)
@@ -1081,6 +1126,13 @@ MetricsReport MetricsAnalyzer::analyze()
         edge_count += edges.size();
     }
     report.transitions = edge_count;
+    std::size_t peak_dim = 0;
+    for (std::size_t v = 0; v < graph_.num_vertices(); ++v)
+    {
+        peak_dim = std::max(peak_dim, graph_.zone_dim(static_cast<engine::SCVertex>(v)));
+    }
+    report.peak_clock_dim = peak_dim;
+    report.peak_memory_kb = get_peak_memory_usage_kb();
 
     compute_structural(report);
     compute_task_timing(report);

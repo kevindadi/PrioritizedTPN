@@ -1,0 +1,56 @@
+{
+  "graph": {
+    "name": "Exp1_Case1_Preemptible_LH"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "L"
+    ],
+    "end": [
+      "L",
+      "H"
+    ],
+    "periodic": [
+      {
+        "task": "H",
+        "period": 20,
+        "offset": 1
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          4,
+          4,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": []
+}

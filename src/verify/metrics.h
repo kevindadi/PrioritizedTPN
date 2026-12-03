@@ -77,6 +77,12 @@ struct NonCompletionStep
     double delay = 0.0;
 };
 
+struct WitnessStep
+{
+    std::string transition;
+    double duration = 0.0;
+};
+
 struct NonCompletionCertificate
 {
     std::size_t initial_state = 0;
@@ -116,6 +122,7 @@ struct TaskMetrics
     TimeValue jitter;
     TimeValue worst_interference;
     TimeValue worst_blocking;
+    TimeValue worst_initial_wait;
     TimeValue worst_spin_wait;
     int max_preemptions = 0;
     int max_in_flight = 0;
@@ -124,6 +131,7 @@ struct TaskMetrics
     bool deadline_missed = false;
     DeadlineVerdict verdict = DeadlineVerdict::Unknown;
     std::vector<std::string> worst_case_path;
+    std::vector<WitnessStep> worst_case_trace;
     TimeValue slack;
     int jobs_per_hyperperiod = 0;
 
@@ -196,6 +204,7 @@ struct ChainMetrics
     DeadlineVerdict verdict = DeadlineVerdict::Unknown;
     bool deadline_missed = false;
     std::vector<std::string> worst_case_path;
+    std::vector<WitnessStep> worst_case_trace;
 };
 
 /// Complete verification report produced by `MetricsAnalyzer::analyze()`.
@@ -210,6 +219,11 @@ struct MetricsReport
     bool wcrt_exact = false;
     std::size_t states = 0;
     std::size_t transitions = 0;
+    std::size_t peak_clock_dim = 0;
+    std::size_t peak_memory_kb = 0;
+    double lowering_ms = 0.0;
+    double exploration_ms = 0.0;
+    double metrics_ms = 0.0;
     bool truncated = false;
 
     HorizonInfo horizon;
@@ -342,6 +356,7 @@ class MetricsAnalyzer
         bool exact = true;
         long long value = 0;
         std::vector<std::string> witness_path;
+        std::vector<WitnessStep> witness_trace;
         bool has_verified_lb = false;
         long long verified_lb = 0;
         bool has_upper_bound = false;
@@ -395,6 +410,7 @@ class MetricsAnalyzer
     [[nodiscard]] bool task_pending(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_active(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_suspended(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool task_waiting_initial(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_spinning(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool core_busy(int core, std::size_t v) const;
     [[nodiscard]] bool task_blocked_by_lower(const TaskTopology &task, std::size_t v) const;

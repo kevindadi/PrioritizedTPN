@@ -501,6 +501,9 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             }
 
             result.metrics_ms = elapsed_ms(metrics_start);
+            report.lowering_ms = static_cast<double>(result.lowering_ms);
+            report.exploration_ms = static_cast<double>(result.exploration_ms);
+            report.metrics_ms = static_cast<double>(result.metrics_ms);
             result.report = std::move(report);
             record_analysis_diagnostics(diagnostics, *result.report, max_states_truncated, horizon_truncated,
                                         options.max_states, stats.budget_reason);

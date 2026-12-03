@@ -1,0 +1,7 @@
+pair_group,variant,focus_high_task,focus_wcrt,focus_bcrt,focus_initial_wait,focus_blocking,scg_states,scg_edges,peak_clock_dim,wall_ms_median,model_sha256
+minimal_LH,preemptible_unsplit,H,2,2,0,0,6,6,4,23.029,ad8a51c7c07ae175954f4b63a5a412a357dcd57beda67bc35fc32033376c5b66
+minimal_LH,np_unsplit,H,5,2,3,3,6,6,4,23.181,8d626dd4b2067b85e1ecca11cebdb518d590e62bf82be3af1ae25b1a78915901
+minimal_LH,np_split_added_boundary,H,3,2,1,1,7,7,4,23.876,5070707bbe1d5be632a231d8076f272bb3cc2260bd1ca7c26f661dac3c8b4443
+s_bench_a,preemptible_unsplit,B,5,5,0,0,33,38,6,31.082,76c44420f500c550d2c3663a3d6d794f0a074b5b524f081b4cb012ebe479bebf
+s_bench_a,np_unsplit,B,5,5,0,0,33,38,6,31.274,8d459505c73b1a7f8e8ec3d1620cb4210f797380cd2f11513891a83b06eea269
+s_bench_a,np_split_added_boundary,B,5,5,0,0,34,39,6,31.95,41ed6086b47a6a956727bc6b05868426fc6ffb7aa84383632d35ca49cc24b0a7

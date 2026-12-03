@@ -112,6 +112,19 @@ std::vector<std::string> name_scg_steps(const petri::Net &net, const std::vector
     return names;
 }
 
+std::vector<WitnessStep> build_witness_trace_steps(const petri::Net &net, const std::vector<ScgPathStep> &steps,
+                                                   const std::vector<double> &durations, std::size_t offset = 0)
+{
+    std::vector<WitnessStep> out;
+    out.reserve(steps.size());
+    for (std::size_t i = 0; i < steps.size(); ++i)
+    {
+        const double dur = (offset + i < durations.size()) ? durations[offset + i] : 0.0;
+        out.push_back(WitnessStep{transition_name_or_id(net, steps[i].transition_id), dur});
+    }
+    return out;
+}
+
 NonCompletionCertificate build_non_completion_cert(const petri::Net &net, std::size_t initial_id,
                                                    const std::vector<ScgPathStep> &prefix_steps,
                                                    const std::vector<double> &prefix_durations,
@@ -164,6 +177,7 @@ void apply_lp_wcrt_fields(MetricT &m, const EvalResultT &res, bool graph_complet
                           bool &infinite_proven, bool &upper_bound_complete)
 {
     m.worst_case_path = res.witness_path;
+    m.worst_case_trace = res.witness_trace;
     if (res.has_verified_lb)
     {
         m.has_completed_wcrt_lb = true;
@@ -779,6 +793,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     double best_min = std::numeric_limits<double>::infinity();
     std::vector<ScgPathStep> best_ub_steps;
     std::vector<ScgPathStep> best_lb_steps;
+    std::vector<WitnessStep> best_ub_trace;
+    std::vector<WitnessStep> best_lb_trace;
     std::size_t lp_queries = 0;
     bool budget_exceeded = false;
 
@@ -937,6 +953,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                 if (track_witness)
                                 {
                                     res.witness_path = name_scg_steps(net_, path_steps);
+                                    res.witness_trace =
+                                        build_witness_trace_steps(net_, path_steps, window_lp.step_durations);
                                 }
                                 path_steps.pop_back();
                                 path_weights.pop_back();
@@ -972,6 +990,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                         if (track_witness)
                                         {
                                             best_lb_steps = path_steps;
+                                            best_lb_trace = build_witness_trace_steps(
+                                                net_, path_steps, full_lp.step_durations, p0.steps.size());
                                         }
                                     }
                                 }
@@ -983,6 +1003,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                 if (track_witness)
                                 {
                                     res.witness_path = name_scg_steps(net_, path_steps);
+                                    res.witness_trace = build_witness_trace_steps(net_, path_steps, {});
                                 }
                                 path_steps.pop_back();
                                 path_weights.pop_back();
@@ -1002,6 +1023,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                             if (track_witness)
                             {
                                 best_ub_steps = path_steps;
+                                best_ub_trace = build_witness_trace_steps(net_, path_steps, window_lp.step_durations);
                             }
                         }
 
@@ -1014,6 +1036,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                 if (track_witness)
                                 {
                                     best_lb_steps = path_steps;
+                                    best_lb_trace =
+                                        build_witness_trace_steps(net_, path_steps, window_lp.step_durations);
                                 }
                             }
                         }
@@ -1044,6 +1068,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                         if (track_witness)
                                         {
                                             res.witness_path = name_scg_steps(net_, path_steps);
+                                            res.witness_trace = build_witness_trace_steps(
+                                                net_, path_steps, full_lp.step_durations, p0.steps.size());
                                         }
                                         path_steps.pop_back();
                                         path_weights.pop_back();
@@ -1056,6 +1082,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                         if (track_witness)
                                         {
                                             best_lb_steps = path_steps;
+                                            best_lb_trace = build_witness_trace_steps(
+                                                net_, path_steps, full_lp.step_durations, p0.steps.size());
                                         }
                                     }
                                     if (best_verified_lb >= window_lp.max_response - 1e-6)
@@ -1240,6 +1268,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
             if (track_witness && has_verified_lb)
             {
                 res.witness_path = name_scg_steps(net_, best_lb_steps);
+                res.witness_trace = best_lb_trace;
             }
             return res;
         }
@@ -1249,6 +1278,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
         if (track_witness)
         {
             res.witness_path = name_scg_steps(net_, !best_ub_steps.empty() ? best_ub_steps : best_lb_steps);
+            res.witness_trace = !best_ub_steps.empty() ? best_ub_trace : best_lb_trace;
         }
         return res;
     }
@@ -1406,6 +1436,9 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
             };
             const auto w_block = [&](std::size_t v, const Edge &e) {
                 return task_blocked_by_lower(task, v) ? e.dwell_max : 0;
+            };
+            const auto w_init_wait = [&](std::size_t v, const Edge &e) {
+                return task_waiting_initial(task, v) ? e.dwell_max : 0;
             };
             const auto w_spin = [&](std::size_t v, const Edge &e) { return task_spinning(task, v) ? e.dwell_max : 0; };
             const auto w_preempt = [&](std::size_t v, const Edge &e) {
@@ -1604,6 +1637,20 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
                     tm.worst_blocking.value = block_res.upper_bound;
                 }
 
+                const auto init_wait_w = [&](std::size_t v, const Edge &) {
+                    return task_waiting_initial(task, v) ? 1.0 : 0.0;
+                };
+                const WindowEvalResult init_wait_res =
+                    evaluate_window_lp({&task}, release_states, init_wait_w, w_init_wait, zero_lb, true, false, false, true);
+                if (init_wait_res.infinite)
+                {
+                    tm.worst_initial_wait.infinite = true;
+                }
+                else if (init_wait_res.reachable && init_wait_res.has_upper_bound)
+                {
+                    tm.worst_initial_wait.value = init_wait_res.upper_bound;
+                }
+
                 if (!task.spin_wait_places.empty())
                 {
                     const auto spin_w = [&](std::size_t v, const Edge &) { return task_spinning(task, v) ? 1.0 : 0.0; };
@@ -1624,6 +1671,7 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
                 tm.bcrt = to_time(run_dp(task, w_dwell_min, false, release_states));
                 tm.worst_interference = to_time(run_dp(task, w_interf, true, release_states));
                 tm.worst_blocking = to_time(run_dp(task, w_block, true, release_states));
+                tm.worst_initial_wait = to_time(run_dp(task, w_init_wait, true, release_states));
                 if (!task.spin_wait_places.empty())
                 {
                     tm.worst_spin_wait = to_time(run_dp(task, w_spin, true, release_states));
