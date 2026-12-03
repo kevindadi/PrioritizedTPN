@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -68,15 +69,171 @@ TimeValue to_time(const DPResult& r) {
   return t;
 }
 
-struct WindowEvalResult {
-  bool reachable = false;
-  bool infinite = false;
-  bool exact = true;
-  long long value = 0;
-  std::vector<std::string> witness_path;
+struct PrefixCandidate {
+  std::size_t initial_id = 0;
+  std::vector<ScgPathStep> steps;
 };
 
-constexpr std::size_t kMaxLpQueriesPerObjective = 4096;
+std::string transition_name_or_id(const petri::Net& net, std::size_t transition_id) {
+  return transition_id < net.num_transitions()
+             ? net.transition(TransitionId{transition_id}).name
+             : std::string("T") + std::to_string(transition_id);
+}
+
+std::vector<std::string> name_scg_steps(const petri::Net& net,
+                                        const std::vector<ScgPathStep>& steps) {
+  std::vector<std::string> names;
+  names.reserve(steps.size());
+  for (const ScgPathStep& step : steps) {
+    names.push_back(transition_name_or_id(net, step.transition_id));
+  }
+  return names;
+}
+
+NonCompletionCertificate build_non_completion_cert(
+    const petri::Net& net, std::size_t initial_id, const std::vector<ScgPathStep>& prefix_steps,
+    const std::vector<double>& prefix_durations, const std::vector<ScgPathStep>& cycle_steps,
+    const std::vector<double>& cycle_durations, double cycle_duration) {
+  NonCompletionCertificate cert;
+  cert.initial_state = initial_id;
+  cert.cycle_duration = cycle_duration;
+  cert.prefix.reserve(prefix_steps.size());
+  for (std::size_t i = 0; i < prefix_steps.size(); ++i) {
+    cert.prefix.push_back(
+        {prefix_steps[i].transition_id,
+         transition_name_or_id(net, prefix_steps[i].transition_id),
+         i < prefix_durations.size() ? prefix_durations[i] : 0.0});
+  }
+  cert.cycle.reserve(cycle_steps.size());
+  for (std::size_t i = 0; i < cycle_steps.size(); ++i) {
+    cert.cycle.push_back(
+        {cycle_steps[i].transition_id,
+         transition_name_or_id(net, cycle_steps[i].transition_id),
+         i < cycle_durations.size() ? cycle_durations[i] : 0.0});
+  }
+  return cert;
+}
+
+DeadlineVerdict compute_deadline_verdict(bool has_deadline, int deadline, const TimeValue& wcrt,
+                                         const TimeValue& wcrt_lb,
+                                         bool non_completion_certified, bool graph_complete,
+                                         bool wcrt_lb_valid, bool infinite_proven,
+                                         bool upper_bound_complete) noexcept {
+  if (!has_deadline) {
+    return DeadlineVerdict::Unknown;
+  }
+  if (infinite_proven || non_completion_certified) {
+    return DeadlineVerdict::Misses;
+  }
+  if (wcrt_lb_valid && !wcrt_lb.infinite && wcrt_lb.value > deadline) {
+    return DeadlineVerdict::Misses;
+  }
+  if (graph_complete && upper_bound_complete && !wcrt.infinite && wcrt.value <= deadline) {
+    return DeadlineVerdict::Meets;
+  }
+  return DeadlineVerdict::Unknown;
+}
+
+template <typename MetricT, typename EvalResultT>
+void apply_lp_wcrt_fields(MetricT& m, const EvalResultT& res, bool graph_complete,
+                          bool exact_flag, bool wcrt_lb_valid, bool& infinite_proven,
+                          bool& upper_bound_complete) {
+  m.worst_case_path = res.witness_path;
+  if (res.has_verified_lb) {
+    m.has_completed_wcrt_lb = true;
+    m.completed_wcrt_lb = TimeValue{res.verified_lb, false};
+  } else {
+    m.has_completed_wcrt_lb = false;
+    m.completed_wcrt_lb = TimeValue{0, false};
+  }
+
+  if (res.non_completion_certified) {
+    m.wcrt = TimeValue{0, true};
+    m.wcrt_lb = wcrt_lb_valid ? TimeValue{0, true} : TimeValue{0, false};
+    m.has_completed_wcrt_ub = false;
+    m.completed_wcrt_ub = TimeValue{0, true};
+    m.non_completion_certified = true;
+    m.non_completion_certificate = res.non_completion_certificate;
+    m.wcrt_interval_tight = false;
+    m.wcrt_exact = false;
+    m.wcrt_evidence = "non_completion_certificate";
+    m.undecided_reason.clear();
+    infinite_proven = true;
+    upper_bound_complete = true;
+    return;
+  }
+
+  if (res.unbounded_completing) {
+    m.wcrt = TimeValue{0, true};
+    m.wcrt_lb = wcrt_lb_valid ? TimeValue{0, true} : TimeValue{0, false};
+    m.has_completed_wcrt_ub = true;
+    m.completed_wcrt_ub = TimeValue{0, true};
+    m.wcrt_interval_tight = false;
+    m.wcrt_exact = false;
+    m.wcrt_evidence = "unbounded_completing_path";
+    m.undecided_reason.clear();
+    infinite_proven = true;
+    upper_bound_complete = true;
+    return;
+  }
+
+  if (res.budget_exceeded || res.unverified_cycle) {
+    m.wcrt = TimeValue{0, true};
+    m.wcrt_lb =
+        (wcrt_lb_valid && res.has_verified_lb) ? TimeValue{res.verified_lb, false}
+                                               : TimeValue{0, false};
+    m.has_completed_wcrt_ub = false;
+    m.completed_wcrt_ub = TimeValue{0, true};
+    m.wcrt_interval_tight = false;
+    m.wcrt_exact = false;
+    m.wcrt_evidence = "undecided";
+    m.undecided_reason = res.budget_exceeded ? "budget_exhausted" : "unverified_cycle";
+    infinite_proven = false;
+    upper_bound_complete = false;
+    return;
+  }
+
+  if (!res.has_upper_bound) {
+    m.wcrt = TimeValue{0, true};
+    m.wcrt_lb =
+        (wcrt_lb_valid && res.has_verified_lb) ? TimeValue{res.verified_lb, false}
+                                               : TimeValue{0, false};
+    m.has_completed_wcrt_ub = false;
+    m.completed_wcrt_ub = TimeValue{0, true};
+    m.wcrt_interval_tight = false;
+    m.wcrt_exact = false;
+    m.wcrt_evidence = "undecided";
+    m.undecided_reason = res.prefix_unverified ? "prefix_unverified" : "no_completion_observed";
+    infinite_proven = false;
+    upper_bound_complete = false;
+    return;
+  }
+
+  m.wcrt = TimeValue{res.upper_bound, false};
+  m.has_completed_wcrt_ub = true;
+  m.completed_wcrt_ub = TimeValue{res.upper_bound, false};
+  m.wcrt_lb =
+      (wcrt_lb_valid && res.has_verified_lb) ? TimeValue{res.verified_lb, false}
+                                             : TimeValue{0, false};
+  const bool tight = wcrt_lb_valid && res.has_verified_lb && (res.verified_lb == res.upper_bound);
+  m.wcrt_interval_tight = tight;
+  m.wcrt_exact = exact_flag && graph_complete && tight && !res.prefix_unverified;
+  if (m.wcrt_exact) {
+    m.wcrt_evidence = "exact_lp";
+    m.undecided_reason.clear();
+  } else {
+    m.wcrt_evidence = res.has_verified_lb ? "bounded_interval" : "undecided";
+    if (!graph_complete) {
+      m.undecided_reason = "graph_truncated";
+    } else if (res.prefix_unverified) {
+      m.undecided_reason = "prefix_unverified";
+    } else {
+      m.undecided_reason = "inexact_graph";
+    }
+  }
+  infinite_proven = false;
+  upper_bound_complete = true;
+}
 
 }  // namespace
 
@@ -152,13 +309,770 @@ std::vector<std::string> MetricsAnalyzer::build_witness_path(
   }
   std::vector<std::string> reversed;
   for (std::size_t v = target_vertex; parent[v] != v; v = parent[v]) {
-    const std::size_t t = parent_transition[v];
-    reversed.push_back(t < net_.num_transitions()
-                           ? net_.transition(TransitionId{t}).name
-                           : std::string("T") + std::to_string(t));
+    reversed.push_back(transition_name_or_id(net_, parent_transition[v]));
   }
   std::reverse(reversed.begin(), reversed.end());
   return reversed;
+}
+
+std::vector<std::size_t> MetricsAnalyzer::collect_release_states(const TaskTopology& task,
+                                                                 int* activations_out) const {
+  std::vector<std::size_t> release_states;
+  if (!task.has_entry && task.entry_places.empty()) {
+    return release_states;
+  }
+  std::set<std::size_t> uniq;
+  bool released_at_zero = false;
+  for (engine::SCVertex initial : initial_vertices_) {
+    const std::size_t v = graph_.compact_vertex(initial).id;
+    if (v >= discrete_of_.size() || discrete_of_[v] == nullptr) {
+      continue;
+    }
+    if (task_at_entry(task, v)) {
+      uniq.insert(v);
+      released_at_zero = true;
+    }
+  }
+  if (released_at_zero && activations_out != nullptr) {
+    (*activations_out)++;
+  }
+  for (std::size_t v = 0; v < num_vertices_; ++v) {
+    for (const Edge& e : out_edges_[v]) {
+      if (edge_releases_task(task, v, e)) {
+        uniq.insert(e.target);
+        if (activations_out != nullptr) {
+          (*activations_out)++;
+        }
+      }
+    }
+  }
+  release_states.assign(uniq.begin(), uniq.end());
+  return release_states;
+}
+
+MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
+    const std::vector<const TaskTopology*>& stage_tasks,
+    const std::vector<std::size_t>& starts,
+    const std::function<double(std::size_t, const Edge&)>& weight_fn,
+    const std::function<int(std::size_t, const Edge&)>& ub_fn,
+    const std::function<int(std::size_t, const Edge&)>& lb_fn, bool maximize, bool track_witness,
+    bool verify_prefixes, bool certify_cycles) const {
+  WindowEvalResult res;
+  if (starts.empty() || stage_tasks.empty() || num_vertices_ == 0) {
+    return res;
+  }
+
+  const std::size_t k = stage_tasks.size();
+  const std::size_t total_states = num_vertices_ * k;
+  auto enc = [&](std::size_t v, std::size_t stage) { return v * k + stage; };
+
+  struct TransEdge {
+    std::size_t next_state = 0;
+    bool completes = false;
+    Edge edge;
+    int ub = 0;
+    int lb = 0;
+    double weight = 0.0;
+  };
+
+  // Forward BFS over active states (v, stage) from (start, 0).
+  std::vector<char> active(total_states, 0);
+  std::vector<std::size_t> order;
+  std::vector<std::vector<TransEdge>> adj(total_states);
+  std::vector<std::vector<std::size_t>> rev_adj(total_states);
+  std::vector<char> has_direct_comp(total_states, 0);
+
+  std::queue<std::size_t> bfs;
+  for (std::size_t s : starts) {
+    if (s < num_vertices_) {
+      const std::size_t st = enc(s, 0);
+      if (!active[st]) {
+        active[st] = 1;
+        bfs.push(st);
+      }
+    }
+  }
+  while (!bfs.empty()) {
+    const std::size_t st = bfs.front();
+    bfs.pop();
+    order.push_back(st);
+    const std::size_t v = st / k;
+    const std::size_t s = st % k;
+    for (const Edge& e : out_edges_[v]) {
+      const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
+      if (s + 1 == k && completes_stage) {
+        TransEdge te;
+        te.completes = true;
+        te.edge = e;
+        te.ub = ub_fn(v, e);
+        te.lb = lb_fn(v, e);
+        te.weight = weight_fn(v, e);
+        adj[st].push_back(te);
+        has_direct_comp[st] = 1;
+        continue;
+      }
+      const std::size_t next_s = (completes_stage && s + 1 < k) ? (s + 1) : s;
+      if (next_s == 0 && !task_pending(*stage_tasks[0], e.target)) {
+        continue;
+      }
+      const std::size_t next_st = enc(e.target, next_s);
+      TransEdge te;
+      te.next_state = next_st;
+      te.completes = false;
+      te.edge = e;
+      te.ub = ub_fn(v, e);
+      te.lb = lb_fn(v, e);
+      te.weight = weight_fn(v, e);
+      adj[st].push_back(te);
+      rev_adj[next_st].push_back(st);
+      if (!active[next_st]) {
+        active[next_st] = 1;
+        bfs.push(next_st);
+      }
+    }
+  }
+
+  // Backward reachability to completion.
+  std::vector<char> can_reach_comp(total_states, 0);
+  std::queue<std::size_t> rbfs;
+  for (std::size_t st : order) {
+    if (has_direct_comp[st]) {
+      can_reach_comp[st] = 1;
+      rbfs.push(st);
+    }
+  }
+  while (!rbfs.empty()) {
+    const std::size_t st = rbfs.front();
+    rbfs.pop();
+    for (std::size_t prev : rev_adj[st]) {
+      if (!can_reach_comp[prev]) {
+        can_reach_comp[prev] = 1;
+        rbfs.push(prev);
+      }
+    }
+  }
+
+  // Compute remaining bounds rem_ub (for max) and rem_lb (for min).
+  std::vector<int> color(total_states, 0);
+  std::vector<long long> rem_ub(total_states, -1);
+  constexpr long long kInfBound = std::numeric_limits<long long>::max() / 4;
+  std::function<long long(std::size_t)> calc_ub = [&](std::size_t st) -> long long {
+    if (!can_reach_comp[st]) {
+      return -1;
+    }
+    if (color[st] == 2) {
+      return rem_ub[st];
+    }
+    if (color[st] == 1) {
+      return kInfBound;
+    }
+    color[st] = 1;
+    long long best = -1;
+    for (const TransEdge& te : adj[st]) {
+      if (te.completes) {
+        const long long cand = is_inf(te.ub) ? kInfBound : static_cast<long long>(te.ub);
+        best = std::max(best, cand);
+      } else if (can_reach_comp[te.next_state]) {
+        const long long sub = calc_ub(te.next_state);
+        if (sub >= 0) {
+          if (is_inf(te.ub) || sub >= kInfBound) {
+            best = kInfBound;
+          } else {
+            best = std::max(best, static_cast<long long>(te.ub) + sub);
+          }
+        }
+      }
+    }
+    color[st] = 2;
+    rem_ub[st] = best;
+    return best;
+  };
+  if (maximize) {
+    for (std::size_t st : order) {
+      if (can_reach_comp[st] && color[st] == 0) {
+        calc_ub(st);
+      }
+    }
+  }
+
+  std::vector<long long> rem_lb(total_states, kInfBound);
+  if (!maximize) {
+    using P = std::pair<long long, std::size_t>;
+    std::priority_queue<P, std::vector<P>, std::greater<P>> pq;
+    for (std::size_t st : order) {
+      for (const TransEdge& te : adj[st]) {
+        if (te.completes && !is_inf(te.lb)) {
+          const long long w = static_cast<long long>(std::max(0, te.lb));
+          if (w < rem_lb[st]) {
+            rem_lb[st] = w;
+          }
+        }
+      }
+      if (rem_lb[st] < kInfBound) {
+        pq.emplace(rem_lb[st], st);
+      }
+    }
+    while (!pq.empty()) {
+      const auto [d, st] = pq.top();
+      pq.pop();
+      if (d > rem_lb[st]) {
+        continue;
+      }
+      for (std::size_t prev : rev_adj[st]) {
+        for (const TransEdge& te : adj[prev]) {
+          if (!te.completes && te.next_state == st && !is_inf(te.lb)) {
+            const long long nd = d + static_cast<long long>(std::max(0, te.lb));
+            if (nd < rem_lb[prev]) {
+              rem_lb[prev] = nd;
+              pq.emplace(nd, prev);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Initial compact vertices & lazy reverse graph for simple-prefix lookup.
+  std::vector<std::size_t> initial_compact_ids;
+  std::unordered_set<std::size_t> initial_compact_set;
+  for (engine::SCVertex iv : initial_vertices_) {
+    const std::size_t cid = graph_.compact_vertex(iv).id;
+    if (cid < num_vertices_ && initial_compact_set.insert(cid).second) {
+      initial_compact_ids.push_back(cid);
+    }
+  }
+  std::vector<std::vector<std::size_t>> graph_rev_adj;
+  bool graph_rev_built = false;
+  std::unordered_map<std::size_t, std::vector<PrefixCandidate>> prefix_cache;
+
+  auto get_prefixes = [&](std::size_t target_v) -> const std::vector<PrefixCandidate>& {
+    const auto it = prefix_cache.find(target_v);
+    if (it != prefix_cache.end()) {
+      return it->second;
+    }
+    std::vector<PrefixCandidate> found;
+    if (initial_compact_set.contains(target_v)) {
+      found.push_back({target_v, {}});
+      return prefix_cache.emplace(target_v, std::move(found)).first->second;
+    }
+    if (initial_compact_ids.empty()) {
+      return prefix_cache.emplace(target_v, std::move(found)).first->second;
+    }
+    if (!graph_rev_built) {
+      graph_rev_adj.assign(num_vertices_, {});
+      for (std::size_t u = 0; u < num_vertices_; ++u) {
+        for (const Edge& e : out_edges_[u]) {
+          if (e.target < num_vertices_) {
+            graph_rev_adj[e.target].push_back(u);
+          }
+        }
+      }
+      graph_rev_built = true;
+    }
+
+    std::vector<char> can_reach_target(num_vertices_, 0);
+    std::queue<std::size_t> rb;
+    can_reach_target[target_v] = 1;
+    rb.push(target_v);
+    while (!rb.empty()) {
+      const std::size_t cur = rb.front();
+      rb.pop();
+      for (std::size_t prev : graph_rev_adj[cur]) {
+        if (!can_reach_target[prev]) {
+          can_reach_target[prev] = 1;
+          rb.push(prev);
+        }
+      }
+    }
+
+    struct PrefixSearchState {
+      std::size_t initial_id = 0;
+      std::size_t current_v = 0;
+      std::vector<ScgPathStep> steps;
+    };
+    std::queue<PrefixSearchState> q;
+    for (std::size_t init_id : initial_compact_ids) {
+      if (init_id < num_vertices_ && can_reach_target[init_id]) {
+        q.push({init_id, init_id, {}});
+      }
+    }
+    constexpr std::size_t kMaxPrefixes = 16;
+    constexpr std::size_t kMaxPrefixDepth = 256;
+    constexpr std::size_t kMaxExpansions = 4096;
+    std::size_t expansions = 0;
+    while (!q.empty() && found.size() < kMaxPrefixes && expansions < kMaxExpansions) {
+      PrefixSearchState cur = std::move(q.front());
+      q.pop();
+      ++expansions;
+      for (const Edge& e : out_edges_[cur.current_v]) {
+        if (e.target >= num_vertices_ || !can_reach_target[e.target]) {
+          continue;
+        }
+        const ScgPathStep step{cur.current_v, e.target, static_cast<std::size_t>(e.transition_id)};
+        if (e.target == target_v) {
+          PrefixCandidate cand;
+          cand.initial_id = cur.initial_id;
+          cand.steps = cur.steps;
+          cand.steps.push_back(step);
+          found.push_back(std::move(cand));
+          if (found.size() >= kMaxPrefixes) {
+            break;
+          }
+          continue;
+        }
+        if (cur.steps.size() + 1 >= kMaxPrefixDepth) {
+          continue;
+        }
+        bool visited = (e.target == cur.initial_id);
+        for (const ScgPathStep& prev_step : cur.steps) {
+          if (prev_step.target_compact_id == e.target) {
+            visited = true;
+            break;
+          }
+        }
+        if (visited) {
+          continue;
+        }
+        PrefixSearchState nxt;
+        nxt.initial_id = cur.initial_id;
+        nxt.current_v = e.target;
+        nxt.steps = cur.steps;
+        nxt.steps.push_back(step);
+        q.push(std::move(nxt));
+      }
+    }
+    return prefix_cache.emplace(target_v, std::move(found)).first->second;
+  };
+
+  bool has_window_ub = false;
+  double best_window_ub = -1.0;
+  bool window_ub_unbounded = false;
+  bool has_verified_lb = false;
+  double best_verified_lb = -1.0;
+  bool has_best_min = false;
+  double best_min = std::numeric_limits<double>::infinity();
+  std::vector<ScgPathStep> best_ub_steps;
+  std::vector<ScgPathStep> best_lb_steps;
+  std::size_t lp_queries = 0;
+  bool budget_exceeded = false;
+
+  std::vector<ScgPathStep> path_steps;
+  std::vector<double> path_weights;
+  std::unordered_map<std::size_t, std::size_t> stack_pos;
+  std::size_t current_start_vertex = 0;
+
+  auto should_stop = [&]() {
+    return budget_exceeded ||
+           (maximize && (res.non_completion_certified || res.unbounded_completing));
+  };
+
+  std::function<void(std::size_t, long long, long long)> dfs =
+      [&](std::size_t st, long long prefix_ub, long long prefix_lb) {
+        if (should_stop()) {
+          return;
+        }
+        if (maximize) {
+          const bool can_prune =
+              verify_prefixes ? (has_verified_lb && !window_ub_unbounded &&
+                                 (!has_window_ub || best_window_ub <= best_verified_lb + 1e-6))
+                              : has_window_ub;
+          const double bound_ref = verify_prefixes ? best_verified_lb : best_window_ub;
+          if (can_prune && can_reach_comp[st] && rem_ub[st] >= 0 && rem_ub[st] < kInfBound &&
+              prefix_ub < kInfBound &&
+              static_cast<double>(prefix_ub + rem_ub[st]) <= bound_ref + 1e-6) {
+            return;
+          }
+          if (has_verified_lb && can_reach_comp[st] && rem_ub[st] >= 0 && rem_ub[st] < kInfBound &&
+              prefix_ub < kInfBound && !window_ub_unbounded &&
+              (!has_window_ub ||
+               static_cast<double>(prefix_ub + rem_ub[st]) <= best_window_ub + 1e-6) &&
+              static_cast<double>(prefix_ub + rem_ub[st]) <= best_verified_lb + 1e-6) {
+            return;
+          }
+        } else if (has_best_min) {
+          if (can_reach_comp[st] && rem_lb[st] < kInfBound &&
+              static_cast<double>(prefix_lb + rem_lb[st]) >= best_min - 1e-6) {
+            return;
+          }
+        }
+
+        std::vector<const TransEdge*> branches;
+        branches.reserve(adj[st].size());
+        for (const TransEdge& te : adj[st]) {
+          branches.push_back(&te);
+        }
+        if (maximize) {
+          std::stable_sort(branches.begin(), branches.end(),
+                           [&](const TransEdge* a, const TransEdge* b) {
+                             auto score = [&](const TransEdge* te) -> long long {
+                               if (te->completes) {
+                                 return is_inf(te->ub) ? kInfBound : te->ub;
+                               }
+                               if (!can_reach_comp[te->next_state]) {
+                                 return -1;
+                               }
+                               const long long rem = rem_ub[te->next_state];
+                               if (is_inf(te->ub) || rem >= kInfBound) {
+                                 return kInfBound;
+                               }
+                               return rem < 0 ? -1 : static_cast<long long>(te->ub) + rem;
+                             };
+                             if (a->completes != b->completes && (score(a) == score(b))) {
+                               return a->completes;
+                             }
+                             return score(a) > score(b);
+                           });
+        } else {
+          std::stable_sort(branches.begin(), branches.end(),
+                           [&](const TransEdge* a, const TransEdge* b) {
+                             auto score = [&](const TransEdge* te) -> long long {
+                               if (te->completes) {
+                                 return is_inf(te->lb) ? kInfBound : te->lb;
+                               }
+                               if (!can_reach_comp[te->next_state]) {
+                                 return kInfBound;
+                               }
+                               const long long rem = rem_lb[te->next_state];
+                               if (is_inf(te->lb) || rem >= kInfBound) {
+                                 return kInfBound;
+                               }
+                               return static_cast<long long>(te->lb) + rem;
+                             };
+                             return score(a) < score(b);
+                           });
+        }
+
+        for (const TransEdge* te : branches) {
+          if (should_stop()) {
+            return;
+          }
+          const ScgPathStep step{st / k, te->edge.target,
+                                 static_cast<std::size_t>(te->edge.transition_id)};
+
+          if (te->completes) {
+            const long long leaf_ub =
+                (is_inf(te->ub) || prefix_ub >= kInfBound)
+                    ? kInfBound
+                    : prefix_ub + static_cast<long long>(te->ub);
+            const long long leaf_lb =
+                (is_inf(te->lb) || prefix_lb >= kInfBound)
+                    ? kInfBound
+                    : prefix_lb + static_cast<long long>(te->lb);
+            if (maximize) {
+              if (has_verified_lb && !window_ub_unbounded && leaf_ub < kInfBound &&
+                  static_cast<double>(leaf_ub) <= best_verified_lb + 1e-6 &&
+                  (!has_window_ub || static_cast<double>(leaf_ub) <= best_window_ub + 1e-6)) {
+                continue;
+              }
+              if (!verify_prefixes && has_window_ub && leaf_ub < kInfBound &&
+                  static_cast<double>(leaf_ub) <= best_window_ub + 1e-6) {
+                continue;
+              }
+            } else if (has_best_min && leaf_lb < kInfBound &&
+                       static_cast<double>(leaf_lb) >= best_min - 1e-6) {
+              continue;
+            }
+
+            if (lp_queries >= lp_query_budget_) {
+              budget_exceeded = true;
+              return;
+            }
+            path_steps.push_back(step);
+            path_weights.push_back(te->weight);
+            ++lp_queries;
+            const PathTimingResult window_lp = solve_scg_window_lp(
+                net_, graph_, trace_, current_start_vertex, path_steps, 0, path_weights,
+                !maximize, maximize);
+            if (window_lp.feasible) {
+              res.reachable = true;
+              if (maximize) {
+                if (window_lp.unbounded) {
+                  if (!verify_prefixes || initial_compact_set.contains(current_start_vertex)) {
+                    res.unbounded_completing = true;
+                    res.infinite = true;
+                    if (track_witness) {
+                      res.witness_path = name_scg_steps(net_, path_steps);
+                    }
+                    path_steps.pop_back();
+                    path_weights.pop_back();
+                    return;
+                  }
+                  bool concrete_unbounded = false;
+                  for (const PrefixCandidate& p0 : get_prefixes(current_start_vertex)) {
+                    if (lp_queries >= lp_query_budget_) {
+                      budget_exceeded = true;
+                      break;
+                    }
+                    std::vector<ScgPathStep> full_steps = p0.steps;
+                    full_steps.insert(full_steps.end(), path_steps.begin(), path_steps.end());
+                    std::vector<double> full_weights(p0.steps.size(), 0.0);
+                    full_weights.insert(full_weights.end(), path_weights.begin(),
+                                        path_weights.end());
+                    ++lp_queries;
+                    const PathTimingResult full_lp = solve_scg_window_lp(
+                        net_, graph_, trace_, p0.initial_id, full_steps, p0.steps.size(),
+                        full_weights, false, true);
+                    if (full_lp.feasible) {
+                      if (full_lp.unbounded) {
+                        concrete_unbounded = true;
+                        break;
+                      }
+                      if (!has_verified_lb || full_lp.max_response > best_verified_lb) {
+                        has_verified_lb = true;
+                        best_verified_lb = full_lp.max_response;
+                        if (track_witness) {
+                          best_lb_steps = path_steps;
+                        }
+                      }
+                    }
+                  }
+                  if (concrete_unbounded) {
+                    res.unbounded_completing = true;
+                    res.infinite = true;
+                    if (track_witness) {
+                      res.witness_path = name_scg_steps(net_, path_steps);
+                    }
+                    path_steps.pop_back();
+                    path_weights.pop_back();
+                    return;
+                  }
+                  window_ub_unbounded = true;
+                  res.prefix_unverified = true;
+                  path_steps.pop_back();
+                  path_weights.pop_back();
+                  continue;
+                }
+
+                if (!has_window_ub || window_lp.max_response > best_window_ub) {
+                  has_window_ub = true;
+                  best_window_ub = window_lp.max_response;
+                  if (track_witness) {
+                    best_ub_steps = path_steps;
+                  }
+                }
+
+                if (!verify_prefixes || initial_compact_set.contains(current_start_vertex)) {
+                  if (!has_verified_lb || window_lp.max_response > best_verified_lb) {
+                    has_verified_lb = true;
+                    best_verified_lb = window_lp.max_response;
+                    if (track_witness) {
+                      best_lb_steps = path_steps;
+                    }
+                  }
+                } else if (!has_verified_lb || window_lp.max_response > best_verified_lb + 1e-6) {
+                  const auto& prefixes = get_prefixes(current_start_vertex);
+                  for (const PrefixCandidate& p0 : prefixes) {
+                    if (lp_queries >= lp_query_budget_) {
+                      budget_exceeded = true;
+                      break;
+                    }
+                    std::vector<ScgPathStep> full_steps = p0.steps;
+                    full_steps.insert(full_steps.end(), path_steps.begin(), path_steps.end());
+                    std::vector<double> full_weights(p0.steps.size(), 0.0);
+                    full_weights.insert(full_weights.end(), path_weights.begin(),
+                                        path_weights.end());
+                    ++lp_queries;
+                    const PathTimingResult full_lp = solve_scg_window_lp(
+                        net_, graph_, trace_, p0.initial_id, full_steps, p0.steps.size(),
+                        full_weights, false, true);
+                    if (full_lp.feasible) {
+                      if (full_lp.unbounded) {
+                        res.unbounded_completing = true;
+                        res.infinite = true;
+                        if (track_witness) {
+                          res.witness_path = name_scg_steps(net_, path_steps);
+                        }
+                        path_steps.pop_back();
+                        path_weights.pop_back();
+                        return;
+                      }
+                      if (!has_verified_lb || full_lp.max_response > best_verified_lb) {
+                        has_verified_lb = true;
+                        best_verified_lb = full_lp.max_response;
+                        if (track_witness) {
+                          best_lb_steps = path_steps;
+                        }
+                      }
+                      if (best_verified_lb >= window_lp.max_response - 1e-6) {
+                        break;
+                      }
+                    }
+                  }
+                  if (!budget_exceeded &&
+                      (!has_verified_lb || best_verified_lb < window_lp.max_response - 1e-6)) {
+                    res.prefix_unverified = true;
+                  }
+                }
+              } else {
+                if (!has_best_min || window_lp.min_response < best_min) {
+                  has_best_min = true;
+                  best_min = window_lp.min_response;
+                }
+              }
+            }
+            path_steps.pop_back();
+            path_weights.pop_back();
+            continue;
+          }
+
+          // Internal edge to te->next_state.
+          const auto sit = stack_pos.find(te->next_state);
+          if (sit != stack_pos.end()) {
+            if (!maximize) {
+              continue;
+            }
+            const std::size_t cyc_start = sit->second;
+            bool has_pos_ub = !is_inf(te->ub) ? (te->ub > 0) : (te->weight > 0.0);
+            if (!has_pos_ub) {
+              for (std::size_t j = cyc_start; j < path_weights.size(); ++j) {
+                if (path_weights[j] > 0.0) {
+                  has_pos_ub = true;
+                  break;
+                }
+              }
+            }
+            if (!has_pos_ub) {
+              continue;
+            }
+            if (lp_queries >= lp_query_budget_) {
+              budget_exceeded = true;
+              return;
+            }
+            std::vector<ScgPathStep> cyc_test = path_steps;
+            cyc_test.push_back(step);
+            std::vector<double> cyc_weights(cyc_test.size(), 0.0);
+            for (std::size_t j = cyc_start; j < path_weights.size(); ++j) {
+              cyc_weights[j] = path_weights[j];
+            }
+            cyc_weights.back() = te->weight;
+
+            ++lp_queries;
+            const PathTimingResult lp1 = solve_scg_window_lp(
+                net_, graph_, trace_, current_start_vertex, cyc_test, 0, cyc_weights, false, true);
+            if (!lp1.feasible || (!lp1.unbounded && lp1.max_response <= 1e-6)) {
+              continue;
+            }
+
+            if (!certify_cycles) {
+              res.unverified_cycle = true;
+              continue;
+            }
+
+            std::vector<ScgPathStep> in_flight_prefix(
+                cyc_test.begin(), cyc_test.begin() + static_cast<std::ptrdiff_t>(cyc_start));
+            std::vector<ScgPathStep> cycle_steps(
+                cyc_test.begin() + static_cast<std::ptrdiff_t>(cyc_start), cyc_test.end());
+            std::vector<double> cycle_only_weights(
+                cyc_weights.begin() + static_cast<std::ptrdiff_t>(cyc_start), cyc_weights.end());
+
+            const auto& prefixes = get_prefixes(current_start_vertex);
+            for (const PrefixCandidate& p0 : prefixes) {
+              if (lp_queries >= lp_query_budget_) {
+                budget_exceeded = true;
+                break;
+              }
+              std::vector<ScgPathStep> full_prefix = p0.steps;
+              full_prefix.insert(full_prefix.end(), in_flight_prefix.begin(),
+                                 in_flight_prefix.end());
+              ++lp_queries;
+              const PeriodicCycleLpResult cert = solve_scg_periodic_cycle_lp(
+                  net_, graph_, trace_, p0.initial_id, full_prefix, cycle_steps,
+                  cycle_only_weights);
+              if (cert.certified) {
+                res.reachable = true;
+                res.infinite = true;
+                res.non_completion_certified = true;
+                res.non_completion_certificate = build_non_completion_cert(
+                    net_, p0.initial_id, full_prefix, cert.prefix_durations, cycle_steps,
+                    cert.cycle_durations, cert.cycle_duration);
+                if (track_witness) {
+                  res.witness_path = name_scg_steps(net_, cyc_test);
+                }
+                return;
+              }
+            }
+            if (budget_exceeded) {
+              return;
+            }
+            // Do not mark infinite from an uncertified symbolic cycle; keep exploring
+            // remaining paths so any concrete finite completion LB is still recorded.
+            res.unverified_cycle = true;
+            continue;
+          }
+
+          if (!can_reach_comp[te->next_state] && !maximize) {
+            continue;
+          }
+          const long long next_ub =
+              (is_inf(te->ub) || prefix_ub >= kInfBound)
+                  ? kInfBound
+                  : prefix_ub + static_cast<long long>(te->ub);
+          const long long next_lb =
+              (is_inf(te->lb) || prefix_lb >= kInfBound)
+                  ? kInfBound
+                  : prefix_lb + static_cast<long long>(te->lb);
+
+          const std::size_t pos = path_steps.size();
+          path_steps.push_back(step);
+          path_weights.push_back(te->weight);
+          stack_pos[te->next_state] = pos + 1;
+          dfs(te->next_state, next_ub, next_lb);
+          stack_pos.erase(te->next_state);
+          path_steps.pop_back();
+          path_weights.pop_back();
+        }
+      };
+
+  for (std::size_t s : starts) {
+    if (s >= num_vertices_ || should_stop()) {
+      break;
+    }
+    current_start_vertex = s;
+    const std::size_t start_st = enc(s, 0);
+    stack_pos.clear();
+    path_steps.clear();
+    path_weights.clear();
+    stack_pos[start_st] = 0;
+    dfs(start_st, 0, 0);
+    stack_pos.erase(start_st);
+  }
+
+  res.budget_exceeded = budget_exceeded;
+  res.exact = !budget_exceeded && !res.unverified_cycle && !res.prefix_unverified;
+  if (maximize) {
+    res.has_verified_lb = has_verified_lb;
+    if (has_verified_lb) {
+      res.verified_lb = std::max<long long>(0, static_cast<long long>(std::ceil(best_verified_lb - 1e-6)));
+    }
+    if (res.non_completion_certified || res.unbounded_completing) {
+      res.infinite = true;
+      return res;
+    }
+    if (budget_exceeded || res.unverified_cycle || window_ub_unbounded || !has_window_ub) {
+      res.has_upper_bound = false;
+      res.infinite = true;
+      if (track_witness && has_verified_lb) {
+        res.witness_path = name_scg_steps(net_, best_lb_steps);
+      }
+      return res;
+    }
+    res.has_upper_bound = true;
+    res.upper_bound = std::max<long long>(0, static_cast<long long>(std::ceil(best_window_ub - 1e-6)));
+    res.value = res.upper_bound;
+    if (track_witness) {
+      res.witness_path = name_scg_steps(net_, !best_ub_steps.empty() ? best_ub_steps : best_lb_steps);
+    }
+    return res;
+  }
+
+  if (has_best_min) {
+    res.has_upper_bound = true;
+    res.value = std::max<long long>(0, static_cast<long long>(std::floor(best_min + 1e-6)));
+    res.upper_bound = res.value;
+    res.verified_lb = res.value;
+    res.has_verified_lb = true;
+  }
+  return res;
 }
 
 void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
@@ -231,470 +1145,6 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
     }
   }
 
-  auto evaluate_window_lp =
-      [&](const std::vector<const TaskTopology*>& stage_tasks,
-          const std::vector<std::size_t>& starts,
-          const std::function<double(std::size_t, const Edge&)>& weight_fn,
-          const std::function<int(std::size_t, const Edge&)>& ub_fn,
-          const std::function<int(std::size_t, const Edge&)>& lb_fn,
-          bool maximize, bool track_witness) -> WindowEvalResult {
-    WindowEvalResult res;
-    if (starts.empty() || stage_tasks.empty() || num_vertices_ == 0) {
-      return res;
-    }
-
-    const std::size_t k = stage_tasks.size();
-    const std::size_t total_states = num_vertices_ * k;
-    auto enc = [&](std::size_t v, std::size_t stage) { return v * k + stage; };
-
-    struct TransEdge {
-      std::size_t next_state = 0;
-      bool completes = false;
-      Edge edge;
-      int ub = 0;
-      int lb = 0;
-      double weight = 0.0;
-    };
-
-    // Forward BFS over active states (v, stage) from (start, 0).
-    std::vector<char> active(total_states, 0);
-    std::vector<std::size_t> order;
-    std::vector<std::vector<TransEdge>> adj(total_states);
-    std::vector<std::vector<std::size_t>> rev_adj(total_states);
-    std::vector<char> has_direct_comp(total_states, 0);
-
-    std::queue<std::size_t> bfs;
-    for (std::size_t s : starts) {
-      if (s < num_vertices_) {
-        const std::size_t st = enc(s, 0);
-        if (!active[st]) {
-          active[st] = 1;
-          bfs.push(st);
-        }
-      }
-    }
-    while (!bfs.empty()) {
-      const std::size_t st = bfs.front();
-      bfs.pop();
-      order.push_back(st);
-      const std::size_t v = st / k;
-      const std::size_t s = st % k;
-      for (const Edge& e : out_edges_[v]) {
-        const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
-        if (s + 1 == k && completes_stage) {
-          TransEdge te;
-          te.completes = true;
-          te.edge = e;
-          te.ub = ub_fn(v, e);
-          te.lb = lb_fn(v, e);
-          te.weight = weight_fn(v, e);
-          adj[st].push_back(te);
-          has_direct_comp[st] = 1;
-          continue;
-        }
-        const std::size_t next_s = (completes_stage && s + 1 < k) ? (s + 1) : s;
-        if (next_s == 0 && !task_pending(*stage_tasks[0], e.target)) {
-          continue;
-        }
-        const std::size_t next_st = enc(e.target, next_s);
-        TransEdge te;
-        te.next_state = next_st;
-        te.completes = false;
-        te.edge = e;
-        te.ub = ub_fn(v, e);
-        te.lb = lb_fn(v, e);
-        te.weight = weight_fn(v, e);
-        adj[st].push_back(te);
-        rev_adj[next_st].push_back(st);
-        if (!active[next_st]) {
-          active[next_st] = 1;
-          bfs.push(next_st);
-        }
-      }
-    }
-
-    // Backward reachability to completion.
-    std::vector<char> can_reach_comp(total_states, 0);
-    std::queue<std::size_t> rbfs;
-    for (std::size_t st : order) {
-      if (has_direct_comp[st]) {
-        can_reach_comp[st] = 1;
-        rbfs.push(st);
-      }
-    }
-    while (!rbfs.empty()) {
-      const std::size_t st = rbfs.front();
-      rbfs.pop();
-      for (std::size_t prev : rev_adj[st]) {
-        if (!can_reach_comp[prev]) {
-          can_reach_comp[prev] = 1;
-          rbfs.push(prev);
-        }
-      }
-    }
-
-    // Compute remaining bounds rem_ub (for max) and rem_lb (for min).
-    // rem_ub is finite on DAG states, or kInfTime on states that can reach any positive-ub cycle.
-    std::vector<int> color(total_states, 0);
-    std::vector<long long> rem_ub(total_states, -1);
-    constexpr long long kInfBound = std::numeric_limits<long long>::max() / 4;
-    std::function<long long(std::size_t)> calc_ub = [&](std::size_t st) -> long long {
-      if (!can_reach_comp[st]) {
-        return -1;
-      }
-      if (color[st] == 2) {
-        return rem_ub[st];
-      }
-      if (color[st] == 1) {
-        return kInfBound;
-      }
-      color[st] = 1;
-      long long best = -1;
-      for (const TransEdge& te : adj[st]) {
-        if (te.completes) {
-          const long long cand = is_inf(te.ub) ? kInfBound : static_cast<long long>(te.ub);
-          best = std::max(best, cand);
-        } else if (can_reach_comp[te.next_state]) {
-          const long long sub = calc_ub(te.next_state);
-          if (sub >= 0) {
-            if (is_inf(te.ub) || sub >= kInfBound) {
-              best = kInfBound;
-            } else {
-              best = std::max(best, static_cast<long long>(te.ub) + sub);
-            }
-          }
-        }
-      }
-      color[st] = 2;
-      rem_ub[st] = best;
-      return best;
-    };
-    if (maximize) {
-      for (std::size_t st : order) {
-        if (can_reach_comp[st] && color[st] == 0) {
-          calc_ub(st);
-        }
-      }
-    }
-
-    // Dijkstra-like backward shortest remaining lb for minimization.
-    std::vector<long long> rem_lb(total_states, kInfBound);
-    if (!maximize) {
-      using P = std::pair<long long, std::size_t>;
-      std::priority_queue<P, std::vector<P>, std::greater<P>> pq;
-      for (std::size_t st : order) {
-        for (const TransEdge& te : adj[st]) {
-          if (te.completes && !is_inf(te.lb)) {
-            const long long w = static_cast<long long>(std::max(0, te.lb));
-            if (w < rem_lb[st]) {
-              rem_lb[st] = w;
-            }
-          }
-        }
-        if (rem_lb[st] < kInfBound) {
-          pq.emplace(rem_lb[st], st);
-        }
-      }
-      while (!pq.empty()) {
-        const auto [d, st] = pq.top();
-        pq.pop();
-        if (d > rem_lb[st]) {
-          continue;
-        }
-        for (std::size_t prev : rev_adj[st]) {
-          for (const TransEdge& te : adj[prev]) {
-            if (!te.completes && te.next_state == st && !is_inf(te.lb)) {
-              const long long nd = d + static_cast<long long>(std::max(0, te.lb));
-              if (nd < rem_lb[prev]) {
-                rem_lb[prev] = nd;
-                pq.emplace(nd, prev);
-              }
-            }
-          }
-        }
-      }
-    }
-
-    bool has_best = false;
-    double best_obj = maximize ? -1.0 : std::numeric_limits<double>::infinity();
-    std::vector<ScgPathStep> best_steps;
-    std::size_t lp_queries = 0;
-    bool budget_exceeded = false;
-
-    std::vector<ScgPathStep> path_steps;
-    std::vector<double> path_weights;
-    std::vector<long long> stack_prefix_ub;
-    std::vector<long long> stack_prefix_lb;
-    std::unordered_map<std::size_t, std::size_t> stack_pos;
-
-    auto name_steps = [&](const std::vector<ScgPathStep>& steps) {
-      std::vector<std::string> names;
-      names.reserve(steps.size());
-      for (const ScgPathStep& step : steps) {
-        names.push_back(step.transition_id < net_.num_transitions()
-                            ? net_.transition(TransitionId{step.transition_id}).name
-                            : std::string("T") + std::to_string(step.transition_id));
-      }
-      return names;
-    };
-
-    std::size_t current_start_vertex = 0;
-
-    std::function<void(std::size_t, long long, long long)> dfs =
-        [&](std::size_t st, long long prefix_ub, long long prefix_lb) {
-          if (budget_exceeded || (maximize && res.infinite)) {
-            return;
-          }
-          if (has_best) {
-            if (maximize) {
-              if (can_reach_comp[st] && rem_ub[st] >= 0 && rem_ub[st] < kInfBound &&
-                  prefix_ub < kInfBound &&
-                  static_cast<double>(prefix_ub + rem_ub[st]) <= best_obj + 1e-6) {
-                return;
-              }
-            } else {
-              if (can_reach_comp[st] && rem_lb[st] < kInfBound &&
-                  static_cast<double>(prefix_lb + rem_lb[st]) >= best_obj - 1e-6) {
-                return;
-              }
-            }
-          }
-
-          // Order branches best-first to tighten B&B bound immediately.
-          std::vector<const TransEdge*> branches;
-          branches.reserve(adj[st].size());
-          for (const TransEdge& te : adj[st]) {
-            branches.push_back(&te);
-          }
-          if (maximize) {
-            std::stable_sort(branches.begin(), branches.end(),
-                             [&](const TransEdge* a, const TransEdge* b) {
-                               auto score = [&](const TransEdge* te) -> long long {
-                                 if (te->completes) {
-                                   return is_inf(te->ub) ? kInfBound : te->ub;
-                                 }
-                                 if (!can_reach_comp[te->next_state]) {
-                                   return -1;
-                                 }
-                                 const long long rem = rem_ub[te->next_state];
-                                 if (is_inf(te->ub) || rem >= kInfBound) {
-                                   return kInfBound;
-                                 }
-                                 return rem < 0 ? -1 : static_cast<long long>(te->ub) + rem;
-                               };
-                               if (a->completes != b->completes &&
-                                   (score(a) == score(b))) {
-                                 return a->completes;
-                               }
-                               return score(a) > score(b);
-                             });
-          } else {
-            std::stable_sort(branches.begin(), branches.end(),
-                             [&](const TransEdge* a, const TransEdge* b) {
-                               auto score = [&](const TransEdge* te) -> long long {
-                                 if (te->completes) {
-                                   return is_inf(te->lb) ? kInfBound : te->lb;
-                                 }
-                                 if (!can_reach_comp[te->next_state]) {
-                                   return kInfBound;
-                                 }
-                                 const long long rem = rem_lb[te->next_state];
-                                 if (is_inf(te->lb) || rem >= kInfBound) {
-                                   return kInfBound;
-                                 }
-                                 return static_cast<long long>(te->lb) + rem;
-                               };
-                               return score(a) < score(b);
-                             });
-          }
-
-          for (const TransEdge* te : branches) {
-            if (budget_exceeded || (maximize && res.infinite)) {
-              return;
-            }
-            const ScgPathStep step{st / k, te->edge.target,
-                                   static_cast<std::size_t>(te->edge.transition_id)};
-
-            if (te->completes) {
-              const long long leaf_ub =
-                  (is_inf(te->ub) || prefix_ub >= kInfBound)
-                      ? kInfBound
-                      : prefix_ub + static_cast<long long>(te->ub);
-              const long long leaf_lb =
-                  (is_inf(te->lb) || prefix_lb >= kInfBound)
-                      ? kInfBound
-                      : prefix_lb + static_cast<long long>(te->lb);
-              if (has_best) {
-                if (maximize && leaf_ub < kInfBound &&
-                    static_cast<double>(leaf_ub) <= best_obj + 1e-6) {
-                  continue;
-                }
-                if (!maximize && leaf_lb < kInfBound &&
-                    static_cast<double>(leaf_lb) >= best_obj - 1e-6) {
-                  continue;
-                }
-              }
-
-              if (lp_queries >= kMaxLpQueriesPerObjective) {
-                budget_exceeded = true;
-                return;
-              }
-              path_steps.push_back(step);
-              path_weights.push_back(te->weight);
-              ++lp_queries;
-              const PathTimingResult lp = solve_scg_window_lp(
-                  net_, graph_, trace_, current_start_vertex, path_steps, 0, path_weights,
-                  !maximize, maximize);
-              if (lp.feasible) {
-                res.reachable = true;
-                if (maximize) {
-                  if (lp.unbounded) {
-                    res.infinite = true;
-                    if (track_witness) {
-                      res.witness_path = name_steps(path_steps);
-                    }
-                    path_steps.pop_back();
-                    path_weights.pop_back();
-                    return;
-                  }
-                  if (!has_best || lp.max_response > best_obj) {
-                    has_best = true;
-                    best_obj = lp.max_response;
-                    if (track_witness) {
-                      best_steps = path_steps;
-                    }
-                  }
-                } else {
-                  if (!has_best || lp.min_response < best_obj) {
-                    has_best = true;
-                    best_obj = lp.min_response;
-                  }
-                }
-              }
-              path_steps.pop_back();
-              path_weights.pop_back();
-              continue;
-            }
-
-            // Internal edge to te->next_state.
-            const auto sit = stack_pos.find(te->next_state);
-            if (sit != stack_pos.end()) {
-              // Cycle detected inside in-flight subgraph!
-              if (!maximize) {
-                continue;
-              }
-              const std::size_t cyc_start = sit->second;
-              // Check if cycle can contribute positive objective weight.
-              bool has_pos_ub = !is_inf(te->ub) ? (te->ub > 0) : true;
-              if (!has_pos_ub) {
-                for (std::size_t j = cyc_start; j < path_weights.size(); ++j) {
-                  if (path_weights[j] > 0.0) {
-                    has_pos_ub = true;
-                    break;
-                  }
-                }
-              }
-              if (!has_pos_ub) {
-                continue;
-              }
-              if (lp_queries >= kMaxLpQueriesPerObjective) {
-                budget_exceeded = true;
-                return;
-              }
-              std::vector<ScgPathStep> cyc_test = path_steps;
-              cyc_test.push_back(step);
-              std::vector<double> cyc_weights(cyc_test.size(), 0.0);
-              for (std::size_t j = cyc_start; j < path_weights.size(); ++j) {
-                cyc_weights[j] = path_weights[j];
-              }
-              cyc_weights.back() = te->weight;
-
-              ++lp_queries;
-              const PathTimingResult lp1 = solve_scg_window_lp(
-                  net_, graph_, trace_, current_start_vertex, cyc_test, 0, cyc_weights, false,
-                  true);
-              if (lp1.feasible && (lp1.unbounded || lp1.max_response > 1e-6)) {
-                // Verify second unroll of the cycle is also feasible with positive duration.
-                const std::size_t cyc_len = cyc_test.size() - cyc_start;
-                std::vector<ScgPathStep> cyc2 = cyc_test;
-                std::vector<double> cyc2_weights(cyc_test.size() + cyc_len, 0.0);
-                for (std::size_t j = 0; j < cyc_len; ++j) {
-                  cyc2.push_back(cyc_test[cyc_start + j]);
-                  cyc2_weights[cyc_test.size() + j] = cyc_weights[cyc_start + j];
-                }
-                ++lp_queries;
-                const PathTimingResult lp2 = solve_scg_window_lp(
-                    net_, graph_, trace_, current_start_vertex, cyc2, 0, cyc2_weights, false, true);
-                if (lp2.feasible && (lp2.unbounded || lp2.max_response > 1e-6)) {
-                  res.reachable = true;
-                  res.infinite = true;
-                  if (track_witness) {
-                    res.witness_path = name_steps(cyc_test);
-                  }
-                  return;
-                }
-              }
-              continue;
-            }
-
-            // If we're minimizing or no cycle was requested here, prune states that cannot reach completion.
-            if (!can_reach_comp[te->next_state] && !maximize) {
-              continue;
-            }
-            // Note: even when maximize is true, if !can_reach_comp[te->next_state], the branch can only
-            // matter if it leads to a starvation cycle; if it ends in a dead-end with no cycle,
-            // exploring active edges catches any starvation cycle.
-            const long long next_ub =
-                (is_inf(te->ub) || prefix_ub >= kInfBound)
-                    ? kInfBound
-                    : prefix_ub + static_cast<long long>(te->ub);
-            const long long next_lb =
-                (is_inf(te->lb) || prefix_lb >= kInfBound)
-                    ? kInfBound
-                    : prefix_lb + static_cast<long long>(te->lb);
-
-            const std::size_t pos = path_steps.size();
-            path_steps.push_back(step);
-            path_weights.push_back(te->weight);
-            stack_pos[te->next_state] = pos + 1;
-            dfs(te->next_state, next_ub, next_lb);
-            stack_pos.erase(te->next_state);
-            path_steps.pop_back();
-            path_weights.pop_back();
-          }
-        };
-
-    for (std::size_t s : starts) {
-      if (s >= num_vertices_ || (maximize && res.infinite) || budget_exceeded) {
-        break;
-      }
-      current_start_vertex = s;
-      const std::size_t start_st = enc(s, 0);
-      stack_pos.clear();
-      path_steps.clear();
-      path_weights.clear();
-      stack_pos[start_st] = 0;
-      dfs(start_st, 0, 0);
-      stack_pos.erase(start_st);
-    }
-
-    res.exact = !budget_exceeded;
-    if (res.infinite) {
-      return res;
-    }
-    if (has_best) {
-      res.value = maximize ? static_cast<long long>(std::ceil(best_obj - 1e-6))
-                           : static_cast<long long>(std::floor(best_obj + 1e-6));
-      if (res.value < 0) {
-        res.value = 0;
-      }
-      if (track_witness && res.witness_path.empty()) {
-        res.witness_path = name_steps(best_steps);
-      }
-    }
-    return res;
-  };
-
   for (const TaskTopology& task : tasks_) {
     TaskMetrics tm;
     tm.name = task.name;
@@ -719,33 +1169,8 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
       }
     }
 
-    std::vector<std::size_t> release_states;
-    if (task.has_entry || !task.entry_places.empty()) {
-      std::set<std::size_t> uniq;
-      bool released_at_zero = false;
-      for (engine::SCVertex initial : initial_vertices_) {
-        const std::size_t v = graph_.compact_vertex(initial).id;
-        if (v >= discrete_of_.size() || discrete_of_[v] == nullptr) {
-          continue;
-        }
-        if (task_at_entry(task, v)) {
-          uniq.insert(v);
-          released_at_zero = true;
-        }
-      }
-      if (released_at_zero) {
-        tm.activations++;
-      }
-      for (std::size_t v = 0; v < num_vertices_; ++v) {
-        for (const Edge& e : out_edges_[v]) {
-          if (edge_releases_task(task, v, e)) {
-            uniq.insert(e.target);
-            tm.activations++;
-          }
-        }
-      }
-      release_states.assign(uniq.begin(), uniq.end());
-    }
+    const std::vector<std::size_t> release_states =
+        collect_release_states(task, &tm.activations);
     tm.observed = !release_states.empty();
 
     for (std::size_t v = 0; v < num_vertices_; ++v) {
@@ -773,9 +1198,9 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
 
       bool observation_used = false;
       bool scg_lp_used = false;
-      bool scg_lp_exact = true;
       bool capped = false;
       bool infinite_proven = false;
+      bool upper_bound_complete = true;
 
       if (observation_usable) {
         int cap = kInfTime;
@@ -789,7 +1214,10 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
         observation_used = true;
         if (!obs.has_completion) {
           tm.wcrt.infinite = true;
-          infinite_proven = graph_complete();
+          upper_bound_complete = false;
+          infinite_proven = false;
+          tm.wcrt_evidence = "undecided";
+          tm.undecided_reason = "no_completion_observed";
         } else if (obs.infinite) {
           tm.wcrt.infinite = true;
           infinite_proven = true;
@@ -837,49 +1265,64 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
           if (capped || !tm.wcrt.infinite) {
             tm.wcrt_lb.value = tm.wcrt.value;
             tm.wcrt_lb.infinite = false;
+            tm.has_completed_wcrt_lb = true;
+            tm.completed_wcrt_lb = tm.wcrt_lb;
           } else {
             tm.wcrt_lb.infinite = true;
           }
+        }
+        if (!tm.wcrt.infinite) {
+          tm.has_completed_wcrt_ub = true;
+          tm.completed_wcrt_ub = tm.wcrt;
+        }
+        tm.wcrt_interval_tight = wcrt_lb_valid_ && !tm.wcrt.infinite && !tm.wcrt_lb.infinite &&
+                                 tm.wcrt.value == tm.wcrt_lb.value;
+        tm.wcrt_exact = !capped && !tm.wcrt.infinite && exact_;
+        if (tm.wcrt_evidence.empty()) {
+          tm.wcrt_evidence = tm.wcrt_exact ? "exact_observation"
+                                           : (capped ? "observation_capped" : "bounded_interval");
+        }
+        if (!tm.wcrt_exact && tm.undecided_reason.empty()) {
+          tm.undecided_reason =
+              capped ? "observation_capped"
+                     : (!graph_complete() ? "graph_truncated" : "dbm_overapproximation");
         }
       } else if (exact_wcrt_ && has_zones && wcrt_lb_valid_) {
         scg_lp_used = true;
         const auto unit_w = [](std::size_t, const Edge&) { return 1.0; };
         const WindowEvalResult wcrt_res = evaluate_window_lp(
-            {&task}, release_states, unit_w, w_dwell_max, w_dwell_min, true, true);
-        scg_lp_exact = wcrt_res.exact;
-        if (!wcrt_res.reachable || wcrt_res.infinite) {
-          tm.wcrt.infinite = true;
-          tm.wcrt_lb.infinite = true;
-          infinite_proven = graph_complete();
-          tm.worst_case_path = wcrt_res.witness_path;
-        } else {
-          tm.wcrt.value = wcrt_res.value;
-          tm.wcrt_lb.value = wcrt_res.value;
-          tm.worst_case_path = wcrt_res.witness_path;
-        }
+            {&task}, release_states, unit_w, w_dwell_max, w_dwell_min, true, true, true, true);
+        apply_lp_wcrt_fields(tm, wcrt_res, graph_complete(), exact_, wcrt_lb_valid_,
+                             infinite_proven, upper_bound_complete);
       } else {
         tm.wcrt = to_time(run_dp(task, w_dwell_max, true, release_states));
         if (wcrt_lb_valid_) {
           tm.wcrt_lb = to_time(run_dp(task, w_dwell_min, true, release_states));
         }
-        infinite_proven = tm.wcrt.infinite;
-      }
-
-      tm.wcrt_interval_tight = wcrt_lb_valid_ && !tm.wcrt.infinite && !tm.wcrt_lb.infinite &&
-                               tm.wcrt.value == tm.wcrt_lb.value;
-      if (observation_used) {
-        tm.wcrt_exact = !capped && !tm.wcrt.infinite && exact_;
-      } else if (scg_lp_used) {
-        tm.wcrt_exact = !tm.wcrt.infinite && exact_ && scg_lp_exact;
-      } else {
-        tm.wcrt_exact = tm.wcrt_interval_tight && exact_;
+        // Uncertified symbolic cycles in pure DBM DP must not claim proven infinity.
+        infinite_proven = false;
+        upper_bound_complete = !tm.wcrt.infinite;
+        tm.has_completed_wcrt_lb = wcrt_lb_valid_ && !tm.wcrt_lb.infinite;
+        tm.completed_wcrt_lb = tm.wcrt_lb;
+        tm.has_completed_wcrt_ub = !tm.wcrt.infinite;
+        tm.completed_wcrt_ub = tm.wcrt;
+        tm.wcrt_interval_tight = wcrt_lb_valid_ && !tm.wcrt.infinite && !tm.wcrt_lb.infinite &&
+                                 tm.wcrt.value == tm.wcrt_lb.value;
+        tm.wcrt_exact = tm.wcrt_interval_tight && exact_ && graph_complete();
+        tm.wcrt_evidence =
+            tm.wcrt_exact ? "exact_dbm" : (tm.wcrt.infinite ? "undecided" : "bounded_interval");
+        if (!tm.wcrt_exact) {
+          tm.undecided_reason =
+              tm.wcrt.infinite ? "unverified_cycle"
+                               : (!graph_complete() ? "graph_truncated" : "dbm_overapproximation");
+        }
       }
 
       if (scg_lp_used) {
         const auto unit_w = [](std::size_t, const Edge&) { return 1.0; };
         const WindowEvalResult bcrt_res = evaluate_window_lp(
-            {&task}, release_states, unit_w, w_dwell_max, w_dwell_min, false, false);
-        if (!bcrt_res.reachable || bcrt_res.infinite) {
+            {&task}, release_states, unit_w, w_dwell_max, w_dwell_min, false, false, false, false);
+        if (!bcrt_res.reachable || !bcrt_res.has_upper_bound) {
           tm.bcrt.infinite = true;
         } else {
           tm.bcrt.value = bcrt_res.value;
@@ -890,22 +1333,22 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
         };
         const auto zero_lb = [](std::size_t, const Edge&) { return 0; };
         const WindowEvalResult interf_res = evaluate_window_lp(
-            {&task}, release_states, interf_w, w_interf, zero_lb, true, false);
+            {&task}, release_states, interf_w, w_interf, zero_lb, true, false, false, true);
         if (interf_res.infinite) {
           tm.worst_interference.infinite = true;
-        } else if (interf_res.reachable) {
-          tm.worst_interference.value = interf_res.value;
+        } else if (interf_res.reachable && interf_res.has_upper_bound) {
+          tm.worst_interference.value = interf_res.upper_bound;
         }
 
         const auto block_w = [&](std::size_t v, const Edge&) {
           return task_blocked_by_lower(task, v) ? 1.0 : 0.0;
         };
         const WindowEvalResult block_res = evaluate_window_lp(
-            {&task}, release_states, block_w, w_block, zero_lb, true, false);
+            {&task}, release_states, block_w, w_block, zero_lb, true, false, false, true);
         if (block_res.infinite) {
           tm.worst_blocking.infinite = true;
-        } else if (block_res.reachable) {
-          tm.worst_blocking.value = block_res.value;
+        } else if (block_res.reachable && block_res.has_upper_bound) {
+          tm.worst_blocking.value = block_res.upper_bound;
         }
       } else {
         tm.bcrt = to_time(run_dp(task, w_dwell_min, false, release_states));
@@ -925,7 +1368,7 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
 
       if (tm.has_deadline) {
         tm.verdict = deadline_verdict_from_bounds(tm, graph_complete(), wcrt_lb_valid_,
-                                                  infinite_proven);
+                                                  infinite_proven, upper_bound_complete);
         tm.deadline_missed = tm.verdict == DeadlineVerdict::Misses;
         tm.slack.infinite = tm.wcrt.infinite;
         if (!tm.wcrt.infinite) {
@@ -979,25 +1422,7 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport& report) {
     }
 
     const TaskTopology& first_task = *stage_tasks.front();
-    std::vector<std::size_t> release_states;
-    if (first_task.has_entry || !first_task.entry_places.empty()) {
-      std::set<std::size_t> uniq;
-      for (engine::SCVertex initial : initial_vertices_) {
-        const std::size_t v = graph_.compact_vertex(initial).id;
-        if (v < discrete_of_.size() && discrete_of_[v] != nullptr &&
-            task_at_entry(first_task, v)) {
-          uniq.insert(v);
-        }
-      }
-      for (std::size_t v = 0; v < num_vertices_; ++v) {
-        for (const Edge& e : out_edges_[v]) {
-          if (edge_releases_task(first_task, v, e)) {
-            uniq.insert(e.target);
-          }
-        }
-      }
-      release_states.assign(uniq.begin(), uniq.end());
-    }
+    const std::vector<std::size_t> release_states = collect_release_states(first_task);
     cm.observed = !release_states.empty();
     if (!cm.observed) {
       report.chains.push_back(std::move(cm));
@@ -1072,366 +1497,47 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport& report) {
       return overall;
     };
 
+    bool infinite_proven = false;
+    bool upper_bound_complete = true;
     if (use_lp) {
-      // Reuse multi-stage SCG-LP B&B over `(v, stage)`.
-      auto enc = [&](std::size_t v, std::size_t stage) { return v * k + stage; };
-      const std::size_t total_states = num_vertices_ * k;
-      struct ChainEdge {
-        std::size_t next_state = 0;
-        bool completes = false;
-        Edge edge;
-      };
-      std::vector<char> active(total_states, 0);
-      std::vector<std::size_t> order;
-      std::vector<std::vector<ChainEdge>> adj(total_states);
-      std::vector<std::vector<std::size_t>> rev_adj(total_states);
-      std::vector<char> has_comp(total_states, 0);
-      std::queue<std::size_t> bfs;
-      for (std::size_t s : release_states) {
-        const std::size_t st = enc(s, 0);
-        if (!active[st]) {
-          active[st] = 1;
-          bfs.push(st);
-        }
-      }
-      while (!bfs.empty()) {
-        const std::size_t st = bfs.front();
-        bfs.pop();
-        order.push_back(st);
-        const std::size_t v = st / k;
-        const std::size_t s = st % k;
-        for (const Edge& e : out_edges_[v]) {
-          const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
-          if (s + 1 == k && completes_stage) {
-            adj[st].push_back({0, true, e});
-            has_comp[st] = 1;
-            continue;
-          }
-          const std::size_t next_s = (completes_stage && s + 1 < k) ? (s + 1) : s;
-          if (next_s == 0 && !task_pending(*stage_tasks[0], e.target)) {
-            continue;
-          }
-          const std::size_t nst = enc(e.target, next_s);
-          adj[st].push_back({nst, false, e});
-          rev_adj[nst].push_back(st);
-          if (!active[nst]) {
-            active[nst] = 1;
-            bfs.push(nst);
-          }
-        }
-      }
-      std::vector<char> can_reach(total_states, 0);
-      std::queue<std::size_t> rbfs;
-      for (std::size_t st : order) {
-        if (has_comp[st]) {
-          can_reach[st] = 1;
-          rbfs.push(st);
-        }
-      }
-      while (!rbfs.empty()) {
-        const std::size_t st = rbfs.front();
-        rbfs.pop();
-        for (std::size_t prev : rev_adj[st]) {
-          if (!can_reach[prev]) {
-            can_reach[prev] = 1;
-            rbfs.push(prev);
-          }
-        }
-      }
+      const auto unit_w = [](std::size_t, const Edge&) { return 1.0; };
+      const auto w_dwell_max = [](std::size_t, const Edge& e) { return e.dwell_max; };
+      const auto w_dwell_min = [](std::size_t, const Edge& e) { return e.dwell_min; };
+      const WindowEvalResult max_res = evaluate_window_lp(
+          stage_tasks, release_states, unit_w, w_dwell_max, w_dwell_min, true, true, true, true);
+      apply_lp_wcrt_fields(cm, max_res, graph_complete(), exact_, wcrt_lb_valid_,
+                           infinite_proven, upper_bound_complete);
 
-      constexpr long long kInfBound = std::numeric_limits<long long>::max() / 4;
-      std::vector<int> color(total_states, 0);
-      std::vector<long long> rem_ub(total_states, -1);
-      std::function<long long(std::size_t)> calc_ub = [&](std::size_t st) -> long long {
-        if (!can_reach[st]) {
-          return -1;
-        }
-        if (color[st] == 2) {
-          return rem_ub[st];
-        }
-        if (color[st] == 1) {
-          return kInfBound;
-        }
-        color[st] = 1;
-        long long best = -1;
-        for (const ChainEdge& ce : adj[st]) {
-          if (ce.completes) {
-            best = std::max(best, is_inf(ce.edge.dwell_max)
-                                      ? kInfBound
-                                      : static_cast<long long>(ce.edge.dwell_max));
-          } else if (can_reach[ce.next_state]) {
-            const long long sub = calc_ub(ce.next_state);
-            if (sub >= 0) {
-              best = (is_inf(ce.edge.dwell_max) || sub >= kInfBound)
-                         ? kInfBound
-                         : std::max(best, static_cast<long long>(ce.edge.dwell_max) + sub);
-            }
-          }
-        }
-        color[st] = 2;
-        rem_ub[st] = best;
-        return best;
-      };
-      for (std::size_t st : order) {
-        if (can_reach[st] && color[st] == 0) {
-          calc_ub(st);
-        }
-      }
-
-      std::vector<long long> rem_lb(total_states, kInfBound);
-      {
-        using P = std::pair<long long, std::size_t>;
-        std::priority_queue<P, std::vector<P>, std::greater<P>> pq;
-        for (std::size_t st : order) {
-          for (const ChainEdge& ce : adj[st]) {
-            if (ce.completes && !is_inf(ce.edge.dwell_min)) {
-              rem_lb[st] = std::min(rem_lb[st], static_cast<long long>(std::max(0, ce.edge.dwell_min)));
-            }
-          }
-          if (rem_lb[st] < kInfBound) {
-            pq.emplace(rem_lb[st], st);
-          }
-        }
-        while (!pq.empty()) {
-          const auto [d, st] = pq.top();
-          pq.pop();
-          if (d > rem_lb[st]) {
-            continue;
-          }
-          for (std::size_t prev : rev_adj[st]) {
-            for (const ChainEdge& ce : adj[prev]) {
-              if (!ce.completes && ce.next_state == st && !is_inf(ce.edge.dwell_min)) {
-                const long long nd = d + static_cast<long long>(std::max(0, ce.edge.dwell_min));
-                if (nd < rem_lb[prev]) {
-                  rem_lb[prev] = nd;
-                  pq.emplace(nd, prev);
-                }
-              }
-            }
-          }
-        }
-      }
-
-      auto run_chain_lp = [&](bool maximize) -> WindowEvalResult {
-        WindowEvalResult out;
-        bool has_best = false;
-        double best_obj = maximize ? -1.0 : std::numeric_limits<double>::infinity();
-        std::vector<ScgPathStep> best_steps;
-        std::size_t queries = 0;
-        bool budget_exceeded = false;
-        std::size_t start_v = 0;
-        std::vector<ScgPathStep> steps;
-        std::unordered_map<std::size_t, std::size_t> on_stack;
-
-        auto name_steps = [&](const std::vector<ScgPathStep>& vec) {
-          std::vector<std::string> names;
-          names.reserve(vec.size());
-          for (const ScgPathStep& step : vec) {
-            names.push_back(step.transition_id < net_.num_transitions()
-                                ? net_.transition(TransitionId{step.transition_id}).name
-                                : std::string("T") + std::to_string(step.transition_id));
-          }
-          return names;
-        };
-
-        std::function<void(std::size_t, long long, long long)> dfs =
-            [&](std::size_t st, long long pub, long long plb) {
-              if (budget_exceeded || (maximize && out.infinite)) {
-                return;
-              }
-              if (has_best) {
-                if (maximize && can_reach[st] && rem_ub[st] >= 0 && rem_ub[st] < kInfBound &&
-                    pub < kInfBound &&
-                    static_cast<double>(pub + rem_ub[st]) <= best_obj + 1e-6) {
-                  return;
-                }
-                if (!maximize && can_reach[st] && rem_lb[st] < kInfBound &&
-                    static_cast<double>(plb + rem_lb[st]) >= best_obj - 1e-6) {
-                  return;
-                }
-              }
-              std::vector<const ChainEdge*> branches;
-              branches.reserve(adj[st].size());
-              for (const ChainEdge& ce : adj[st]) {
-                branches.push_back(&ce);
-              }
-              if (maximize) {
-                std::stable_sort(branches.begin(), branches.end(),
-                                 [&](const ChainEdge* a, const ChainEdge* b) {
-                                   auto sc = [&](const ChainEdge* ce) -> long long {
-                                     if (ce->completes) {
-                                       return is_inf(ce->edge.dwell_max) ? kInfBound : ce->edge.dwell_max;
-                                     }
-                                     if (!can_reach[ce->next_state]) {
-                                       return -1;
-                                     }
-                                     const long long r = rem_ub[ce->next_state];
-                                     return (is_inf(ce->edge.dwell_max) || r >= kInfBound)
-                                                ? kInfBound
-                                                : (r < 0 ? -1 : ce->edge.dwell_max + r);
-                                   };
-                                   return sc(a) > sc(b);
-                                 });
-              } else {
-                std::stable_sort(branches.begin(), branches.end(),
-                                 [&](const ChainEdge* a, const ChainEdge* b) {
-                                   auto sc = [&](const ChainEdge* ce) -> long long {
-                                     if (ce->completes) {
-                                       return is_inf(ce->edge.dwell_min) ? kInfBound : ce->edge.dwell_min;
-                                     }
-                                     if (!can_reach[ce->next_state]) {
-                                       return kInfBound;
-                                     }
-                                     const long long r = rem_lb[ce->next_state];
-                                     return (is_inf(ce->edge.dwell_min) || r >= kInfBound)
-                                                ? kInfBound
-                                                : ce->edge.dwell_min + r;
-                                   };
-                                   return sc(a) < sc(b);
-                                 });
-              }
-
-              for (const ChainEdge* ce : branches) {
-                if (budget_exceeded || (maximize && out.infinite)) {
-                  return;
-                }
-                const ScgPathStep step{st / k, ce->edge.target,
-                                       static_cast<std::size_t>(ce->edge.transition_id)};
-                if (ce->completes) {
-                  if (queries >= kMaxLpQueriesPerObjective) {
-                    budget_exceeded = true;
-                    return;
-                  }
-                  steps.push_back(step);
-                  ++queries;
-                  const PathTimingResult lp = solve_scg_window_lp(
-                      net_, graph_, trace_, start_v, steps, 0, {}, !maximize, maximize);
-                  if (lp.feasible) {
-                    out.reachable = true;
-                    if (maximize) {
-                      if (lp.unbounded) {
-                        out.infinite = true;
-                        out.witness_path = name_steps(steps);
-                        steps.pop_back();
-                        return;
-                      }
-                      if (!has_best || lp.max_response > best_obj) {
-                        has_best = true;
-                        best_obj = lp.max_response;
-                        best_steps = steps;
-                      }
-                    } else if (!has_best || lp.min_response < best_obj) {
-                      has_best = true;
-                      best_obj = lp.min_response;
-                    }
-                  }
-                  steps.pop_back();
-                  continue;
-                }
-                const auto it = on_stack.find(ce->next_state);
-                if (it != on_stack.end()) {
-                  if (!maximize) {
-                    continue;
-                  }
-                  if (queries >= kMaxLpQueriesPerObjective) {
-                    budget_exceeded = true;
-                    return;
-                  }
-                  const std::size_t cstart = it->second;
-                  std::vector<ScgPathStep> cyc = steps;
-                  cyc.push_back(step);
-                  std::vector<double> w1(cyc.size(), 0.0);
-                  for (std::size_t j = cstart; j < w1.size(); ++j) {
-                    w1[j] = 1.0;
-                  }
-                  ++queries;
-                  const PathTimingResult lp1 =
-                      solve_scg_window_lp(net_, graph_, trace_, start_v, cyc, 0, w1, false, true);
-                  if (lp1.feasible && (lp1.unbounded || lp1.max_response > 1e-6)) {
-                    const std::size_t clen = cyc.size() - cstart;
-                    std::vector<ScgPathStep> cyc2 = cyc;
-                    std::vector<double> w2(cyc.size() + clen, 0.0);
-                    for (std::size_t j = 0; j < clen; ++j) {
-                      cyc2.push_back(cyc[cstart + j]);
-                      w2[cyc.size() + j] = 1.0;
-                    }
-                    ++queries;
-                    const PathTimingResult lp2 = solve_scg_window_lp(
-                        net_, graph_, trace_, start_v, cyc2, 0, w2, false, true);
-                    if (lp2.feasible && (lp2.unbounded || lp2.max_response > 1e-6)) {
-                      out.reachable = true;
-                      out.infinite = true;
-                      out.witness_path = name_steps(cyc);
-                      return;
-                    }
-                  }
-                  continue;
-                }
-                if (!can_reach[ce->next_state] && !maximize) {
-                  continue;
-                }
-                const long long nub = (is_inf(ce->edge.dwell_max) || pub >= kInfBound)
-                                          ? kInfBound
-                                          : pub + ce->edge.dwell_max;
-                const long long nlb = (is_inf(ce->edge.dwell_min) || plb >= kInfBound)
-                                          ? kInfBound
-                                          : plb + ce->edge.dwell_min;
-                const std::size_t pos = steps.size();
-                steps.push_back(step);
-                on_stack[ce->next_state] = pos + 1;
-                dfs(ce->next_state, nub, nlb);
-                on_stack.erase(ce->next_state);
-                steps.pop_back();
-              }
-            };
-
-        for (std::size_t s : release_states) {
-          if ((maximize && out.infinite) || budget_exceeded) {
-            break;
-          }
-          start_v = s;
-          on_stack.clear();
-          steps.clear();
-          on_stack[enc(s, 0)] = 0;
-          dfs(enc(s, 0), 0, 0);
-        }
-        out.exact = !budget_exceeded;
-        if (!out.infinite && has_best) {
-          out.value = maximize ? static_cast<long long>(std::ceil(best_obj - 1e-6))
-                               : static_cast<long long>(std::floor(best_obj + 1e-6));
-          out.value = std::max<long long>(0, out.value);
-          out.witness_path = name_steps(best_steps);
-        }
-        return out;
-      };
-
-      const WindowEvalResult max_res = run_chain_lp(true);
-      const WindowEvalResult min_res = run_chain_lp(false);
-      if (!max_res.reachable || max_res.infinite) {
-        cm.wcrt.infinite = true;
-        cm.wcrt_lb.infinite = true;
-      } else {
-        cm.wcrt.value = max_res.value;
-        cm.wcrt_lb.value = max_res.value;
-      }
-      cm.worst_case_path = max_res.witness_path;
-      if (!min_res.reachable || min_res.infinite) {
+      const WindowEvalResult min_res = evaluate_window_lp(
+          stage_tasks, release_states, unit_w, w_dwell_max, w_dwell_min, false, false, false, false);
+      if (!min_res.reachable || !min_res.has_upper_bound) {
         cm.bcrt.infinite = true;
       } else {
         cm.bcrt.value = min_res.value;
       }
-      cm.wcrt_interval_tight = !cm.wcrt.infinite;
-      cm.wcrt_exact = exact_ && !cm.wcrt.infinite && max_res.exact;
     } else {
       cm.wcrt = to_time(run_chain_dp(true, false));
       if (wcrt_lb_valid_) {
         cm.wcrt_lb = to_time(run_chain_dp(true, true));
       }
       cm.bcrt = to_time(run_chain_dp(false, true));
+      infinite_proven = false;
+      upper_bound_complete = !cm.wcrt.infinite;
+      cm.has_completed_wcrt_lb = wcrt_lb_valid_ && !cm.wcrt_lb.infinite;
+      cm.completed_wcrt_lb = cm.wcrt_lb;
+      cm.has_completed_wcrt_ub = !cm.wcrt.infinite;
+      cm.completed_wcrt_ub = cm.wcrt;
       cm.wcrt_interval_tight =
           wcrt_lb_valid_ && !cm.wcrt.infinite && !cm.wcrt_lb.infinite &&
           cm.wcrt.value == cm.wcrt_lb.value;
-      cm.wcrt_exact = cm.wcrt_interval_tight && exact_;
+      cm.wcrt_exact = cm.wcrt_interval_tight && exact_ && graph_complete();
+      cm.wcrt_evidence =
+          cm.wcrt_exact ? "exact_dbm" : (cm.wcrt.infinite ? "undecided" : "bounded_interval");
+      if (!cm.wcrt_exact) {
+        cm.undecided_reason =
+            cm.wcrt.infinite ? "unverified_cycle"
+                             : (!graph_complete() ? "graph_truncated" : "dbm_overapproximation");
+      }
     }
 
     cm.jitter.infinite = cm.wcrt.infinite;
@@ -1440,14 +1546,9 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport& report) {
     }
 
     if (cm.has_deadline) {
-      if ((wcrt_lb_valid_ && !cm.wcrt_lb.infinite && cm.wcrt_lb.value > cm.deadline) ||
-          (cm.wcrt.infinite && graph_complete())) {
-        cm.verdict = DeadlineVerdict::Misses;
-      } else if (!cm.wcrt.infinite && cm.wcrt.value <= cm.deadline && graph_complete()) {
-        cm.verdict = DeadlineVerdict::Meets;
-      } else {
-        cm.verdict = DeadlineVerdict::Unknown;
-      }
+      cm.verdict = compute_deadline_verdict(cm.has_deadline, cm.deadline, cm.wcrt, cm.wcrt_lb,
+                                            cm.non_completion_certified, graph_complete(),
+                                            wcrt_lb_valid_, infinite_proven, upper_bound_complete);
       cm.deadline_missed = cm.verdict == DeadlineVerdict::Misses;
       cm.slack.infinite = cm.wcrt.infinite;
       if (!cm.wcrt.infinite) {

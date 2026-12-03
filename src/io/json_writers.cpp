@@ -259,6 +259,22 @@ std::string format_periodic_noncompletion_json(const verify::MetricsReport& repo
   return out.str();
 }
 
+nlohmann::json non_completion_certificate_to_json(const verify::NonCompletionCertificate& cert) {
+  auto steps_json = [](const std::vector<verify::NonCompletionStep>& steps) {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& step : steps) {
+      arr.push_back({{"transition_id", step.transition_id},
+                     {"transition", step.transition},
+                     {"delay", step.delay}});
+    }
+    return arr;
+  };
+  return nlohmann::json{{"initial_state", cert.initial_state},
+                        {"cycle_duration", cert.cycle_duration},
+                        {"prefix", steps_json(cert.prefix)},
+                        {"cycle", steps_json(cert.cycle)}};
+}
+
 std::string format_metrics_json(const verify::MetricsReport& report) {
   std::ostringstream out;
   if (!report.response_task.empty()) {
@@ -349,6 +365,25 @@ std::string format_metrics_json(const verify::MetricsReport& report) {
         << ((report.wcrt_lb_valid && t.wcrt_interval_tight) ? "true" : "false") << ",\n";
     out << "      \"wcrt_exact\": " << (t.wcrt_exact ? "true" : "false") << ",\n";
     out << "      \"wcrt_capped\": " << (t.wcrt_capped ? "true" : "false") << ",\n";
+    out << "      \"wcrt_evidence\": \"" << json_escape(t.wcrt_evidence) << "\",\n";
+    if (!t.undecided_reason.empty()) {
+      out << "      \"undecided_reason\": \"" << json_escape(t.undecided_reason) << "\",\n";
+    }
+    out << "      \"non_completion_certified\": "
+        << (t.non_completion_certified ? "true" : "false") << ",\n";
+    if (t.observed) {
+      out << "      \"completed_wcrt_lb\": "
+          << ((report.wcrt_lb_valid && t.has_completed_wcrt_lb) ? time_json(t.completed_wcrt_lb)
+                                                                : std::string("null"))
+          << ",\n";
+      out << "      \"completed_wcrt_ub\": "
+          << (t.has_completed_wcrt_ub ? time_json(t.completed_wcrt_ub) : std::string("null"))
+          << ",\n";
+    }
+    if (t.non_completion_certificate.has_value()) {
+      out << "      \"non_completion_certificate\": "
+          << non_completion_certificate_to_json(*t.non_completion_certificate).dump() << ",\n";
+    }
     out << "      \"bcrt\": " << time_json(t.bcrt) << ",\n";
     out << "      \"jitter\": " << time_json(t.jitter) << ",\n";
     out << "      \"worst_interference\": " << time_json(t.worst_interference) << ",\n";
@@ -407,6 +442,26 @@ std::string format_metrics_json(const verify::MetricsReport& report) {
         out << "      \"wcrt_lb\": " << time_json(c.wcrt_lb) << ",\n";
       }
       out << "      \"wcrt_exact\": " << (c.wcrt_exact ? "true" : "false") << ",\n";
+      out << "      \"wcrt_evidence\": \"" << json_escape(c.wcrt_evidence) << "\",\n";
+      if (!c.undecided_reason.empty()) {
+        out << "      \"undecided_reason\": \"" << json_escape(c.undecided_reason) << "\",\n";
+      }
+      out << "      \"non_completion_certified\": "
+          << (c.non_completion_certified ? "true" : "false") << ",\n";
+      if (c.observed) {
+        out << "      \"completed_wcrt_lb\": "
+            << ((report.wcrt_lb_valid && c.has_completed_wcrt_lb)
+                    ? time_json(c.completed_wcrt_lb)
+                    : std::string("null"))
+            << ",\n";
+        out << "      \"completed_wcrt_ub\": "
+            << (c.has_completed_wcrt_ub ? time_json(c.completed_wcrt_ub) : std::string("null"))
+            << ",\n";
+      }
+      if (c.non_completion_certificate.has_value()) {
+        out << "      \"non_completion_certificate\": "
+            << non_completion_certificate_to_json(*c.non_completion_certificate).dump() << ",\n";
+      }
       out << "      \"bcrt\": " << time_json(c.bcrt) << ",\n";
       out << "      \"jitter\": " << time_json(c.jitter) << ",\n";
       out << "      \"slack\": " << (c.has_deadline ? time_json(c.slack) : std::string("null"))
@@ -856,6 +911,23 @@ void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
       entry["wcrt_lb"] = task.wcrt_lb.value;
     }
     entry["wcrt_exact"] = task.wcrt_exact;
+    entry["wcrt_evidence"] = task.wcrt_evidence;
+    if (!task.undecided_reason.empty()) {
+      entry["undecided_reason"] = task.undecided_reason;
+    }
+    entry["non_completion_certified"] = task.non_completion_certified;
+    entry["completed_wcrt_lb"] =
+        (report.wcrt_lb_valid && task.has_completed_wcrt_lb && !task.completed_wcrt_lb.infinite)
+            ? nlohmann::json(task.completed_wcrt_lb.value)
+            : nlohmann::json(nullptr);
+    entry["completed_wcrt_ub"] =
+        (task.has_completed_wcrt_ub && !task.completed_wcrt_ub.infinite)
+            ? nlohmann::json(task.completed_wcrt_ub.value)
+            : nlohmann::json(nullptr);
+    if (task.non_completion_certificate.has_value()) {
+      entry["non_completion_certificate"] =
+          non_completion_certificate_to_json(*task.non_completion_certificate);
+    }
     if (task.wcrt_capped) {
       entry["wcrt_capped"] = true;
     }
@@ -901,6 +973,24 @@ void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
         centry["wcrt_lb"] = chain.wcrt_lb.value;
       }
       centry["wcrt_exact"] = chain.wcrt_exact;
+      centry["wcrt_evidence"] = chain.wcrt_evidence;
+      if (!chain.undecided_reason.empty()) {
+        centry["undecided_reason"] = chain.undecided_reason;
+      }
+      centry["non_completion_certified"] = chain.non_completion_certified;
+      centry["completed_wcrt_lb"] =
+          (report.wcrt_lb_valid && chain.has_completed_wcrt_lb &&
+           !chain.completed_wcrt_lb.infinite)
+              ? nlohmann::json(chain.completed_wcrt_lb.value)
+              : nlohmann::json(nullptr);
+      centry["completed_wcrt_ub"] =
+          (chain.has_completed_wcrt_ub && !chain.completed_wcrt_ub.infinite)
+              ? nlohmann::json(chain.completed_wcrt_ub.value)
+              : nlohmann::json(nullptr);
+      if (chain.non_completion_certificate.has_value()) {
+        centry["non_completion_certificate"] =
+            non_completion_certificate_to_json(*chain.non_completion_certificate);
+      }
       centry["bcrt"] =
           chain.bcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.bcrt.value);
       centry["jitter"] =

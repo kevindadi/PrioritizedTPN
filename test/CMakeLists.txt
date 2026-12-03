@@ -26,6 +26,7 @@ add_executable(ptpn_test
   test_reference_analysis.cpp
   test_saturation.cpp
   test_screen_reduction.cpp
+  test_stage1_soundness.cpp
   test_state_arena.cpp
   test_symmetry.cpp
   test_tdg2pn_lowering.cpp

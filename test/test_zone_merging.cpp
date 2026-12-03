@@ -67,7 +67,13 @@ TEST(ResponseDominance, PreservesTargetResponseAcrossDifferentCompletionOrders) 
   const auto original = std::find_if(full_tasks.begin(), full_tasks.end(),
                                      [](const auto& task) { return task.at("task") == "A"; });
   ASSERT_NE(original, full_tasks.end());
-  EXPECT_EQ(*original, tasks[0]);
+  EXPECT_EQ(original->at("wcrt_evidence"), "exact_lp");
+  EXPECT_EQ(tasks[0].at("wcrt_evidence"), "exact_observation");
+  nlohmann::json original_cmp = *original;
+  nlohmann::json reduced_cmp = tasks[0];
+  original_cmp.erase("wcrt_evidence");
+  reduced_cmp.erase("wcrt_evidence");
+  EXPECT_EQ(original_cmp, reduced_cmp);
   EXPECT_LT(reduced.at("states").get<std::size_t>(), baseline.at("states").get<std::size_t>());
   EXPECT_TRUE(reduced.at("deadlock").is_null());
 }

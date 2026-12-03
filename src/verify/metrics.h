@@ -2,6 +2,7 @@
 #define PTPN_VERIFY_METRICS_H
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -50,6 +51,19 @@ enum class Schedulability { Schedulable, Unschedulable, Unknown };
   }
 }
 
+struct NonCompletionStep {
+  std::size_t transition_id = 0;
+  std::string transition;
+  double delay = 0.0;
+};
+
+struct NonCompletionCertificate {
+  std::size_t initial_state = 0;
+  std::vector<NonCompletionStep> prefix;
+  std::vector<NonCompletionStep> cycle;
+  double cycle_duration = 0.0;
+};
+
 struct TaskMetrics {
   std::string name;
   int core = kControlCore;
@@ -67,6 +81,14 @@ struct TaskMetrics {
   bool wcrt_interval_tight = false;
   bool wcrt_exact = false;
   bool wcrt_capped = false;
+  bool has_completed_wcrt_lb = false;
+  TimeValue completed_wcrt_lb;
+  bool has_completed_wcrt_ub = false;
+  TimeValue completed_wcrt_ub;
+  bool non_completion_certified = false;
+  std::optional<NonCompletionCertificate> non_completion_certificate;
+  std::string wcrt_evidence;
+  std::string undecided_reason;
   TimeValue bcrt;
   TimeValue jitter;
   TimeValue worst_interference;
@@ -132,6 +154,14 @@ struct ChainMetrics {
   TimeValue slack;
   bool wcrt_exact = false;
   bool wcrt_interval_tight = false;
+  bool has_completed_wcrt_lb = false;
+  TimeValue completed_wcrt_lb;
+  bool has_completed_wcrt_ub = false;
+  TimeValue completed_wcrt_ub;
+  bool non_completion_certified = false;
+  std::optional<NonCompletionCertificate> non_completion_certificate;
+  std::string wcrt_evidence;
+  std::string undecided_reason;
   DeadlineVerdict verdict = DeadlineVerdict::Unknown;
   bool deadline_missed = false;
   std::vector<std::string> worst_case_path;
@@ -176,20 +206,18 @@ struct MetricsReport {
 
 [[nodiscard]] inline DeadlineVerdict deadline_verdict_from_bounds(
     const TaskMetrics& task, bool graph_complete, bool wcrt_lb_valid,
-    bool infinite_proven = false) noexcept {
+    bool infinite_proven = false, bool upper_bound_complete = true) noexcept {
   if (!task.has_deadline) {
     return DeadlineVerdict::Unknown;
   }
-  if (infinite_proven) {
+  if (infinite_proven || task.non_completion_certified) {
     return DeadlineVerdict::Misses;
   }
   if (wcrt_lb_valid && !task.wcrt_lb.infinite && task.wcrt_lb.value > task.deadline) {
     return DeadlineVerdict::Misses;
   }
-  if (task.wcrt.infinite) {
-    return graph_complete ? DeadlineVerdict::Misses : DeadlineVerdict::Unknown;
-  }
-  if (graph_complete && task.wcrt.value <= task.deadline) {
+  if (graph_complete && upper_bound_complete && !task.wcrt.infinite &&
+      task.wcrt.value <= task.deadline) {
     return DeadlineVerdict::Meets;
   }
   return DeadlineVerdict::Unknown;
@@ -215,6 +243,7 @@ class MetricsAnalyzer {
   void set_horizon_info(HorizonInfo info);
   void set_completion_observation(bool enabled, bool saturate = true);
   void set_exact_wcrt(bool enabled);
+  void set_lp_query_budget(std::size_t max_queries);
   void set_graph_truncated(bool truncated);
   void set_certified_deadlock_vertex(std::optional<engine::SCVertex> vertex);
   void set_periodic_certification(bool enabled);
@@ -265,6 +294,24 @@ class MetricsAnalyzer {
     std::size_t witness_transition = 0;
   };
 
+  struct WindowEvalResult {
+    bool reachable = false;
+    bool infinite = false;
+    bool exact = true;
+    long long value = 0;
+    std::vector<std::string> witness_path;
+    bool has_verified_lb = false;
+    long long verified_lb = 0;
+    bool has_upper_bound = false;
+    long long upper_bound = 0;
+    bool unbounded_completing = false;
+    bool non_completion_certified = false;
+    std::optional<NonCompletionCertificate> non_completion_certificate;
+    bool budget_exceeded = false;
+    bool prefix_unverified = false;
+    bool unverified_cycle = false;
+  };
+
   const engine::ZoneGraph& graph_;
   const petri::Net& net_;
   const lower::LoweringTrace* trace_ = nullptr;
@@ -272,6 +319,7 @@ class MetricsAnalyzer {
   bool exact_ = true;
   bool wcrt_lb_valid_ = true;
   bool exact_wcrt_ = true;
+  std::size_t lp_query_budget_ = 4096;
   HorizonInfo horizon_;
   bool observation_ = false;
   bool saturate_observation_ = true;
@@ -322,6 +370,15 @@ class MetricsAnalyzer {
                                                           int cap) const;
   [[nodiscard]] std::vector<std::string> build_witness_path(
       const std::vector<std::size_t>& release_states, std::size_t target_vertex) const;
+  [[nodiscard]] std::vector<std::size_t> collect_release_states(const TaskTopology& task,
+                                                                int* activations_out = nullptr) const;
+  [[nodiscard]] WindowEvalResult evaluate_window_lp(
+      const std::vector<const TaskTopology*>& stage_tasks,
+      const std::vector<std::size_t>& starts,
+      const std::function<double(std::size_t, const Edge&)>& weight_fn,
+      const std::function<int(std::size_t, const Edge&)>& ub_fn,
+      const std::function<int(std::size_t, const Edge&)>& lb_fn, bool maximize,
+      bool track_witness, bool verify_prefixes, bool certify_cycles) const;
 };
 
 }  // namespace ptpn::verify

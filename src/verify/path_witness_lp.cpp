@@ -1,7 +1,9 @@
 #include "verify/path_witness_lp.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 
 #include "common/ids.h"
@@ -70,6 +72,40 @@ void add_diff_row(LinearProgram& lp, const ClockExpr& lhs, const ClockExpr& rhs,
   lp.rows.push_back(std::move(row));
 }
 
+bool add_eq_row(LinearProgram& lp, const ClockExpr& lhs, const ClockExpr& rhs) {
+  // lhs - rhs == 0
+  std::unordered_map<int, double> acc;
+  if (lhs.init_col >= 0) {
+    acc[lhs.init_col] += 1.0;
+  }
+  for (const int col : lhs.step_cols) {
+    acc[col] += 1.0;
+  }
+  if (rhs.init_col >= 0) {
+    acc[rhs.init_col] -= 1.0;
+  }
+  for (const int col : rhs.step_cols) {
+    acc[col] -= 1.0;
+  }
+  const double rhs_const = rhs.init_const - lhs.init_const;
+  SparseRow row;
+  row.cols.reserve(acc.size());
+  row.coeffs.reserve(acc.size());
+  for (const auto& [c, coeff] : acc) {
+    if (coeff != 0.0) {
+      row.cols.push_back(c);
+      row.coeffs.push_back(coeff);
+    }
+  }
+  if (row.cols.empty()) {
+    return std::abs(rhs_const) <= 1e-9;
+  }
+  row.lower = rhs_const;
+  row.upper = rhs_const;
+  lp.rows.push_back(std::move(row));
+  return true;
+}
+
 bool contains_sorted(const std::vector<std::size_t>& sorted, std::size_t val) noexcept {
   return std::binary_search(sorted.begin(), sorted.end(), val);
 }
@@ -99,6 +135,335 @@ bool task_is_in_flight_marking(const lower::TaskTrace& task, std::span<const int
     }
   }
   return false;
+}
+
+struct ScgPathLpContext {
+  bool valid = false;
+  LinearProgram lp;
+  std::vector<engine::SCVertex> compact_to_vertex;
+  std::vector<ClockExpr> exec_expr;
+  std::vector<ClockExpr> job_expr;
+  std::vector<ClockExpr> anchor_exec_in;
+  std::vector<ClockExpr> anchor_job_in;
+  std::vector<bool> fired_in_cycle;
+  std::size_t n_steps = 0;
+  std::size_t n_trans = 0;
+  std::size_t n_tasks = 0;
+  bool has_edf = false;
+  bool has_llf = false;
+};
+
+std::vector<engine::SCVertex> build_compact_to_vertex_map(const engine::ZoneGraph& graph) {
+  std::vector<engine::SCVertex> compact_to_vertex(graph.num_vertices(), 0);
+  for (std::size_t v = 0; v < graph.num_vertices(); ++v) {
+    const std::size_t cid = graph.compact_vertex(v).id;
+    if (cid < compact_to_vertex.size()) {
+      compact_to_vertex[cid] = static_cast<engine::SCVertex>(v);
+    }
+  }
+  return compact_to_vertex;
+}
+
+bool has_exact_point_clocks(const engine::StateClass& state) {
+  const std::size_t n_clocks = state.clock_vars.size();
+  if (n_clocks > 1 && state.zone.size() < n_clocks) {
+    return false;
+  }
+  for (std::size_t idx = 1; idx < n_clocks; ++idx) {
+    const int low_raw = state.zone.get_constraint(0, idx);
+    const int high_raw = state.zone.get_constraint(idx, 0);
+    if (low_raw == engine::INF_TIME || high_raw == engine::INF_TIME || -low_raw != high_raw) {
+      return false;
+    }
+  }
+  return true;
+}
+
+ScgPathLpContext build_scg_path_lp(const petri::Net& net, const engine::ZoneGraph& graph,
+                                   const lower::LoweringTrace* trace,
+                                   std::size_t start_compact_id,
+                                   const std::vector<ScgPathStep>& steps,
+                                   std::optional<std::size_t> anchor_step) {
+  ScgPathLpContext ctx;
+  ctx.compact_to_vertex = build_compact_to_vertex_map(graph);
+  if (start_compact_id >= ctx.compact_to_vertex.size()) {
+    return ctx;
+  }
+
+  const std::size_t n_steps = steps.size();
+  ctx.n_steps = n_steps;
+  const engine::StateClass start_state = graph.vertex(ctx.compact_to_vertex[start_compact_id]);
+  const std::size_t n_clocks = start_state.clock_vars.size();
+  if (n_clocks > 1 && start_state.zone.size() < n_clocks) {
+    return ctx;
+  }
+  const std::size_t init_clock_vars = n_clocks > 1 ? (n_clocks - 1) : 0;
+  const std::size_t total_vars = n_steps + init_clock_vars;
+
+  ctx.lp.num_vars = total_vars;
+  ctx.lp.col_lower.assign(total_vars, 0.0);
+  ctx.lp.col_upper.assign(total_vars, std::numeric_limits<double>::infinity());
+
+  for (std::size_t idx = 1; idx < n_clocks; ++idx) {
+    const int col = static_cast<int>(n_steps + idx - 1);
+    const auto& cv = start_state.clock_vars[idx];
+    if (cv.kind == engine::ClockKind::Laxity) {
+      ctx.lp.col_lower[static_cast<std::size_t>(col)] = -std::numeric_limits<double>::infinity();
+    }
+    const int low_raw = start_state.zone.get_constraint(0, idx);
+    if (low_raw != engine::INF_TIME) {
+      const double lb = static_cast<double>(-low_raw);
+      ctx.lp.col_lower[static_cast<std::size_t>(col)] =
+          std::max(ctx.lp.col_lower[static_cast<std::size_t>(col)], lb);
+    }
+    const int high_raw = start_state.zone.get_constraint(idx, 0);
+    if (high_raw != engine::INF_TIME) {
+      ctx.lp.col_upper[static_cast<std::size_t>(col)] = static_cast<double>(high_raw);
+    }
+  }
+  for (std::size_t i = 1; i < n_clocks; ++i) {
+    for (std::size_t j = 1; j < n_clocks; ++j) {
+      if (i == j) {
+        continue;
+      }
+      const int diff = start_state.zone.get_constraint(i, j);
+      if (diff == engine::INF_TIME) {
+        continue;
+      }
+      SparseRow diff_row;
+      diff_row.cols = {static_cast<int>(n_steps + i - 1), static_cast<int>(n_steps + j - 1)};
+      diff_row.coeffs = {1.0, -1.0};
+      diff_row.upper = static_cast<double>(diff);
+      ctx.lp.rows.push_back(std::move(diff_row));
+    }
+  }
+
+  ctx.n_trans = net.num_transitions();
+  ctx.exec_expr.resize(ctx.n_trans);
+  ctx.fired_in_cycle.assign(ctx.n_trans, false);
+  for (std::size_t t = 0; t < ctx.n_trans; ++t) {
+    const int cidx = start_state.exec_index(t);
+    if (cidx > 0 && static_cast<std::size_t>(cidx) < n_clocks) {
+      ctx.exec_expr[t].init_col = static_cast<int>(n_steps + static_cast<std::size_t>(cidx) - 1);
+      ctx.exec_expr[t].active_expr = true;
+    } else if (contains_sorted(start_state.struct_enabled, t)) {
+      ctx.exec_expr[t].active_expr = true;
+    }
+  }
+
+  ctx.n_tasks = trace != nullptr ? trace->tasks.size() : 0;
+  std::vector<int> task_of_trans(ctx.n_trans, -1);
+  if (trace != nullptr) {
+    for (std::size_t ti = 0; ti < ctx.n_tasks; ++ti) {
+      const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
+      if (cp == tdg::SchedulePolicy::Edf) {
+        ctx.has_edf = true;
+      } else if (cp == tdg::SchedulePolicy::Llf) {
+        ctx.has_llf = true;
+      }
+      for (const TransitionId tid : trace->tasks[ti].all_transitions) {
+        if (tid.index() < ctx.n_trans) {
+          task_of_trans[tid.index()] = static_cast<int>(ti);
+        }
+      }
+    }
+  }
+  ctx.job_expr.resize(ctx.n_tasks);
+  if (ctx.has_edf || ctx.has_llf) {
+    for (std::size_t ti = 0; ti < ctx.n_tasks; ++ti) {
+      const int cidx = ctx.has_llf ? start_state.laxity_index(ti) : start_state.release_index(ti);
+      if (cidx > 0 && static_cast<std::size_t>(cidx) < n_clocks) {
+        ctx.job_expr[ti].init_col = static_cast<int>(n_steps + static_cast<std::size_t>(cidx) - 1);
+        ctx.job_expr[ti].active_expr = true;
+      } else if (task_is_in_flight_marking(trace->tasks[ti], start_state.marking)) {
+        ctx.job_expr[ti].active_expr = true;
+        if (ctx.has_llf) {
+          ctx.job_expr[ti].init_const =
+              static_cast<double>(trace->tasks[ti].wcet - trace->tasks[ti].deadline);
+        }
+      }
+    }
+  }
+
+  for (std::size_t step = 0; step < n_steps; ++step) {
+    if (anchor_step.has_value() && step == *anchor_step) {
+      ctx.anchor_exec_in = ctx.exec_expr;
+      ctx.anchor_job_in = ctx.job_expr;
+    }
+
+    const ScgPathStep& st = steps[step];
+    if (st.source_compact_id >= ctx.compact_to_vertex.size() ||
+        st.target_compact_id >= ctx.compact_to_vertex.size() || st.transition_id >= ctx.n_trans) {
+      return ctx;
+    }
+    const auto& src_disc = graph.discrete(ctx.compact_to_vertex[st.source_compact_id]);
+    const auto& dst_disc = graph.discrete(ctx.compact_to_vertex[st.target_compact_id]);
+    const std::size_t fired = st.transition_id;
+    const int step_col = static_cast<int>(step);
+    if (!contains_sorted(src_disc.priority_enabled, fired)) {
+      return ctx;
+    }
+    if (anchor_step.has_value() && step >= *anchor_step) {
+      ctx.fired_in_cycle[fired] = true;
+    }
+
+    if (ctx.has_edf || ctx.has_llf) {
+      std::unordered_map<int, std::size_t> winner_task_on_core;
+      std::unordered_map<int, std::vector<std::size_t>> in_flight_on_core;
+      for (const std::size_t active_t : src_disc.priority_enabled) {
+        const int ti = task_of_trans[active_t];
+        if (ti >= 0) {
+          winner_task_on_core[trace->tasks[static_cast<std::size_t>(ti)].core] =
+              static_cast<std::size_t>(ti);
+        }
+      }
+      for (std::size_t ti = 0; ti < ctx.n_tasks; ++ti) {
+        if (task_is_in_flight_marking(trace->tasks[ti], src_disc.marking)) {
+          in_flight_on_core[trace->tasks[ti].core].push_back(ti);
+        }
+      }
+      for (const auto& [core, winner_ti] : winner_task_on_core) {
+        const tdg::SchedulePolicy cp = trace->policy_for_core(core);
+        if (cp != tdg::SchedulePolicy::Edf && cp != tdg::SchedulePolicy::Llf) {
+          continue;
+        }
+        const auto it = in_flight_on_core.find(core);
+        if (it == in_flight_on_core.end()) {
+          continue;
+        }
+        for (const std::size_t other_ti : it->second) {
+          if (other_ti == winner_ti) {
+            continue;
+          }
+          if (cp == tdg::SchedulePolicy::Edf) {
+            const double bound = static_cast<double>(trace->tasks[other_ti].deadline -
+                                                     trace->tasks[winner_ti].deadline);
+            add_diff_row(ctx.lp, ctx.job_expr[other_ti], ctx.job_expr[winner_ti], bound);
+          } else {
+            add_diff_row(ctx.lp, ctx.job_expr[other_ti], ctx.job_expr[winner_ti], 0.0);
+          }
+        }
+      }
+    }
+
+    for (const std::size_t act_t : src_disc.priority_enabled) {
+      ctx.exec_expr[act_t].step_cols.push_back(step_col);
+      ctx.exec_expr[act_t].active_expr = true;
+    }
+
+    if (ctx.has_edf || ctx.has_llf) {
+      std::vector<bool> executing_task(ctx.n_tasks, false);
+      if (ctx.has_llf) {
+        for (const std::size_t act_t : src_disc.priority_enabled) {
+          const int ti = task_of_trans[act_t];
+          if (ti >= 0) {
+            executing_task[static_cast<std::size_t>(ti)] = true;
+          }
+        }
+      }
+      for (std::size_t ti = 0; ti < ctx.n_tasks; ++ti) {
+        if (!ctx.job_expr[ti].active_expr) {
+          continue;
+        }
+        const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
+        if (cp == tdg::SchedulePolicy::Edf ||
+            (cp == tdg::SchedulePolicy::Llf && !executing_task[ti])) {
+          ctx.job_expr[ti].step_cols.push_back(step_col);
+        }
+      }
+    }
+
+    for (const std::size_t act_t : src_disc.priority_enabled) {
+      if (act_t == fired) {
+        continue;
+      }
+      const int up = net.transition(TransitionId{act_t}).time_interval.effective_latest();
+      if (up != kInfTime) {
+        SparseRow cap_row;
+        append_clock_expr(ctx.exec_expr[act_t], cap_row, 1.0);
+        if (!cap_row.cols.empty()) {
+          cap_row.upper = static_cast<double>(up);
+          ctx.lp.rows.push_back(std::move(cap_row));
+        }
+      }
+    }
+
+    const auto& interval = net.transition(TransitionId{fired}).time_interval;
+    const int earliest = interval.effective_earliest();
+    const int latest = interval.effective_latest();
+    SparseRow fire_row;
+    append_clock_expr(ctx.exec_expr[fired], fire_row, 1.0);
+    if (!fire_row.cols.empty()) {
+      fire_row.lower = static_cast<double>(std::max(0, earliest));
+      if (latest != kInfTime) {
+        fire_row.upper = static_cast<double>(latest);
+      }
+      ctx.lp.rows.push_back(std::move(fire_row));
+    } else if (earliest > 0) {
+      return ctx;
+    }
+
+    ctx.exec_expr[fired] = ClockExpr{};
+    if (contains_sorted(dst_disc.struct_enabled, fired)) {
+      ctx.exec_expr[fired].active_expr = true;
+    }
+    for (std::size_t u = 0; u < ctx.n_trans; ++u) {
+      if (u == fired) {
+        continue;
+      }
+      if (!contains_sorted(dst_disc.struct_enabled, u)) {
+        ctx.exec_expr[u] = ClockExpr{};
+        continue;
+      }
+      bool reset_restart = false;
+      if (trace != nullptr && net.transition(TransitionId{u}).suspendable &&
+          !contains_sorted(dst_disc.priority_enabled, u)) {
+        const tdg::SchedulePolicy eff_pol =
+            trace->policy_for_core(net.transition(TransitionId{u}).core);
+        if (eff_pol == tdg::SchedulePolicy::FixedRestart) {
+          reset_restart = true;
+        }
+      }
+      if (reset_restart || !ctx.exec_expr[u].active_expr) {
+        ctx.exec_expr[u] = ClockExpr{};
+        ctx.exec_expr[u].active_expr = true;
+      }
+    }
+
+    if (ctx.has_edf || ctx.has_llf) {
+      for (std::size_t ti = 0; ti < ctx.n_tasks; ++ti) {
+        const bool was_in = task_is_in_flight_marking(trace->tasks[ti], src_disc.marking);
+        const bool now_in = task_is_in_flight_marking(trace->tasks[ti], dst_disc.marking);
+        if (!now_in) {
+          ctx.job_expr[ti] = ClockExpr{};
+        } else if (!was_in ||
+                   (trace->tasks[ti].periodic_transition.has_value() &&
+                    trace->tasks[ti].periodic_transition->index() == fired)) {
+          ctx.job_expr[ti] = ClockExpr{};
+          ctx.job_expr[ti].active_expr = true;
+          if (ctx.has_llf) {
+            ctx.job_expr[ti].init_const =
+                static_cast<double>(trace->tasks[ti].wcet - trace->tasks[ti].deadline);
+          }
+        }
+      }
+    }
+  }
+
+  ctx.valid = true;
+  return ctx;
+}
+
+bool steps_connected_from(std::size_t start_id, const std::vector<ScgPathStep>& steps,
+                          std::size_t end_id) {
+  std::size_t cur = start_id;
+  for (const ScgPathStep& st : steps) {
+    if (st.source_compact_id != cur) {
+      return false;
+    }
+    cur = st.target_compact_id;
+  }
+  return cur == end_id;
 }
 
 }  // namespace
@@ -257,273 +622,14 @@ PathTimingResult solve_scg_window_lp(
     return result;
   }
 
-  // Build compact_id -> vertex index map once per call (usually small; graph.num_vertices() <= 1e5).
-  std::vector<engine::SCVertex> compact_to_vertex(graph.num_vertices(), 0);
-  for (std::size_t v = 0; v < graph.num_vertices(); ++v) {
-    const std::size_t cid = graph.compact_vertex(v).id;
-    if (cid < compact_to_vertex.size()) {
-      compact_to_vertex[cid] = static_cast<engine::SCVertex>(v);
-    }
-  }
-  if (start_compact_id >= compact_to_vertex.size()) {
+  ScgPathLpContext ctx =
+      build_scg_path_lp(net, graph, trace, start_compact_id, steps, std::nullopt);
+  if (!ctx.valid) {
     return result;
   }
 
-  const engine::StateClass start_state = graph.vertex(compact_to_vertex[start_compact_id]);
-  const std::size_t n_clocks = start_state.clock_vars.size();
-  const std::size_t init_clock_vars = n_clocks > 1 ? (n_clocks - 1) : 0;
-  const std::size_t total_vars = n_steps + init_clock_vars;
-
-  LinearProgram base;
-  base.num_vars = total_vars;
-  base.col_lower.assign(total_vars, 0.0);
-  base.col_upper.assign(total_vars, std::numeric_limits<double>::infinity());
-
-  // Constrain initial clock variables c_1, ..., c_{K-1} by start_state.zone.
-  for (std::size_t idx = 1; idx < n_clocks; ++idx) {
-    const int col = static_cast<int>(n_steps + idx - 1);
-    const auto& cv = start_state.clock_vars[idx];
-    if (cv.kind == engine::ClockKind::Laxity) {
-      base.col_lower[static_cast<std::size_t>(col)] = -std::numeric_limits<double>::infinity();
-    }
-    const int low_raw = start_state.zone.get_constraint(0, idx);
-    if (low_raw != engine::INF_TIME) {
-      const double lb = static_cast<double>(-low_raw);
-      base.col_lower[static_cast<std::size_t>(col)] =
-          std::max(base.col_lower[static_cast<std::size_t>(col)], lb);
-    }
-    const int high_raw = start_state.zone.get_constraint(idx, 0);
-    if (high_raw != engine::INF_TIME) {
-      base.col_upper[static_cast<std::size_t>(col)] = static_cast<double>(high_raw);
-    }
-  }
-  for (std::size_t i = 1; i < n_clocks; ++i) {
-    for (std::size_t j = 1; j < n_clocks; ++j) {
-      if (i == j) {
-        continue;
-      }
-      const int diff = start_state.zone.get_constraint(i, j);
-      if (diff == engine::INF_TIME) {
-        continue;
-      }
-      SparseRow diff_row;
-      diff_row.cols = {static_cast<int>(n_steps + i - 1), static_cast<int>(n_steps + j - 1)};
-      diff_row.coeffs = {1.0, -1.0};
-      diff_row.upper = static_cast<double>(diff);
-      base.rows.push_back(std::move(diff_row));
-    }
-  }
-
-  const std::size_t n_trans = net.num_transitions();
-  std::vector<ClockExpr> exec_expr(n_trans);
-  for (std::size_t t = 0; t < n_trans; ++t) {
-    const int cidx = start_state.exec_index(t);
-    if (cidx > 0 && static_cast<std::size_t>(cidx) < n_clocks) {
-      exec_expr[t].init_col = static_cast<int>(n_steps + static_cast<std::size_t>(cidx) - 1);
-      exec_expr[t].active_expr = true;
-    } else if (contains_sorted(start_state.struct_enabled, t)) {
-      exec_expr[t].active_expr = true;
-    }
-  }
-
-  // Optional dynamic job-clock tracking for EDF / LLF cores.
-  const std::size_t n_tasks = trace != nullptr ? trace->tasks.size() : 0;
-  std::vector<int> task_of_trans(n_trans, -1);
-  bool has_edf = false;
-  bool has_llf = false;
-  if (trace != nullptr) {
-    for (std::size_t ti = 0; ti < n_tasks; ++ti) {
-      const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
-      if (cp == tdg::SchedulePolicy::Edf) {
-        has_edf = true;
-      } else if (cp == tdg::SchedulePolicy::Llf) {
-        has_llf = true;
-      }
-      for (const TransitionId tid : trace->tasks[ti].all_transitions) {
-        if (tid.index() < n_trans) {
-          task_of_trans[tid.index()] = static_cast<int>(ti);
-        }
-      }
-    }
-  }
-  std::vector<ClockExpr> job_expr(n_tasks);
-  if (has_edf || has_llf) {
-    for (std::size_t ti = 0; ti < n_tasks; ++ti) {
-      const int cidx = has_llf ? start_state.laxity_index(ti) : start_state.release_index(ti);
-      if (cidx > 0 && static_cast<std::size_t>(cidx) < n_clocks) {
-        job_expr[ti].init_col = static_cast<int>(n_steps + static_cast<std::size_t>(cidx) - 1);
-        job_expr[ti].active_expr = true;
-      } else if (task_is_in_flight_marking(trace->tasks[ti], start_state.marking)) {
-        job_expr[ti].active_expr = true;
-        if (has_llf) {
-          job_expr[ti].init_const =
-              static_cast<double>(trace->tasks[ti].wcet - trace->tasks[ti].deadline);
-        }
-      }
-    }
-  }
-
-  for (std::size_t step = 0; step < n_steps; ++step) {
-    const ScgPathStep& st = steps[step];
-    if (st.source_compact_id >= compact_to_vertex.size() ||
-        st.target_compact_id >= compact_to_vertex.size() || st.transition_id >= n_trans) {
-      return result;
-    }
-    const auto& src_disc = graph.discrete(compact_to_vertex[st.source_compact_id]);
-    const auto& dst_disc = graph.discrete(compact_to_vertex[st.target_compact_id]);
-    const std::size_t fired = st.transition_id;
-    const int step_col = static_cast<int>(step);
-
-    // Dynamic scheduler branch guards before time elapse / firing.
-    if (has_edf || has_llf) {
-      std::unordered_map<int, std::size_t> winner_task_on_core;
-      std::unordered_map<int, std::vector<std::size_t>> in_flight_on_core;
-      for (const std::size_t active_t : src_disc.priority_enabled) {
-        const int ti = task_of_trans[active_t];
-        if (ti >= 0) {
-          winner_task_on_core[trace->tasks[static_cast<std::size_t>(ti)].core] =
-              static_cast<std::size_t>(ti);
-        }
-      }
-      for (std::size_t ti = 0; ti < n_tasks; ++ti) {
-        if (task_is_in_flight_marking(trace->tasks[ti], src_disc.marking)) {
-          in_flight_on_core[trace->tasks[ti].core].push_back(ti);
-        }
-      }
-      for (const auto& [core, winner_ti] : winner_task_on_core) {
-        const tdg::SchedulePolicy cp = trace->policy_for_core(core);
-        if (cp != tdg::SchedulePolicy::Edf && cp != tdg::SchedulePolicy::Llf) {
-          continue;
-        }
-        const auto it = in_flight_on_core.find(core);
-        if (it == in_flight_on_core.end()) {
-          continue;
-        }
-        for (const std::size_t other_ti : it->second) {
-          if (other_ti == winner_ti) {
-            continue;
-          }
-          if (cp == tdg::SchedulePolicy::Edf) {
-            const double bound = static_cast<double>(trace->tasks[other_ti].deadline -
-                                                     trace->tasks[winner_ti].deadline);
-            add_diff_row(base, job_expr[other_ti], job_expr[winner_ti], bound);
-          } else {
-            // LLF: l_other - l_winner <= 0 (winner has >= chi).
-            add_diff_row(base, job_expr[other_ti], job_expr[winner_ti], 0.0);
-          }
-        }
-      }
-    }
-
-    // Advance active execution clocks during step.
-    for (const std::size_t act_t : src_disc.priority_enabled) {
-      exec_expr[act_t].step_cols.push_back(step_col);
-      exec_expr[act_t].active_expr = true;
-    }
-
-    // Advance job clocks (EDF release clocks advance unconditionally; LLF laxity
-    // clocks advance only when the task is NOT executing on its core).
-    if (has_edf || has_llf) {
-      std::vector<bool> executing_task(n_tasks, false);
-      if (has_llf) {
-        for (const std::size_t act_t : src_disc.priority_enabled) {
-          const int ti = task_of_trans[act_t];
-          if (ti >= 0) {
-            executing_task[static_cast<std::size_t>(ti)] = true;
-          }
-        }
-      }
-      for (std::size_t ti = 0; ti < n_tasks; ++ti) {
-        if (!job_expr[ti].active_expr) {
-          continue;
-        }
-        const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
-        if (cp == tdg::SchedulePolicy::Edf || (cp == tdg::SchedulePolicy::Llf && !executing_task[ti])) {
-          job_expr[ti].step_cols.push_back(step_col);
-        }
-      }
-    }
-
-    // Strong time urgency: active transitions != fired cannot exceed latest bound.
-    for (const std::size_t act_t : src_disc.priority_enabled) {
-      if (act_t == fired) {
-        continue;
-      }
-      const int up = net.transition(TransitionId{act_t}).time_interval.effective_latest();
-      if (up != kInfTime) {
-        SparseRow cap_row;
-        append_clock_expr(exec_expr[act_t], cap_row, 1.0);
-        if (!cap_row.cols.empty()) {
-          cap_row.upper = static_cast<double>(up);
-          base.rows.push_back(std::move(cap_row));
-        }
-      }
-    }
-
-    // Firing guard for `fired`.
-    const auto& interval = net.transition(TransitionId{fired}).time_interval;
-    const int earliest = interval.effective_earliest();
-    const int latest = interval.effective_latest();
-    SparseRow fire_row;
-    append_clock_expr(exec_expr[fired], fire_row, 1.0);
-    if (!fire_row.cols.empty()) {
-      fire_row.lower = static_cast<double>(std::max(0, earliest));
-      if (latest != kInfTime) {
-        fire_row.upper = static_cast<double>(latest);
-      }
-      base.rows.push_back(std::move(fire_row));
-    } else if (earliest > 0) {
-      return result;
-    }
-
-    // Update clock expressions across the firing transition into dst_disc.
-    exec_expr[fired] = ClockExpr{};
-    if (contains_sorted(dst_disc.struct_enabled, fired)) {
-      exec_expr[fired].active_expr = true;
-    }
-    for (std::size_t u = 0; u < n_trans; ++u) {
-      if (u == fired) {
-        continue;
-      }
-      if (!contains_sorted(dst_disc.struct_enabled, u)) {
-        exec_expr[u] = ClockExpr{};
-        continue;
-      }
-      bool reset_restart = false;
-      if (trace != nullptr && net.transition(TransitionId{u}).suspendable &&
-          !contains_sorted(dst_disc.priority_enabled, u)) {
-        const tdg::SchedulePolicy eff_pol = trace->policy_for_core(net.transition(TransitionId{u}).core);
-        if (eff_pol == tdg::SchedulePolicy::FixedRestart) {
-          reset_restart = true;
-        }
-      }
-      if (reset_restart) {
-        exec_expr[u] = ClockExpr{};
-        exec_expr[u].active_expr = true;
-      }
-    }
-
-    if (has_edf || has_llf) {
-      for (std::size_t ti = 0; ti < n_tasks; ++ti) {
-        const bool was_in = task_is_in_flight_marking(trace->tasks[ti], src_disc.marking);
-        const bool now_in = task_is_in_flight_marking(trace->tasks[ti], dst_disc.marking);
-        if (!now_in) {
-          job_expr[ti] = ClockExpr{};
-        } else if (!was_in ||
-                   (trace->tasks[ti].periodic_transition.has_value() &&
-                    trace->tasks[ti].periodic_transition->index() == fired)) {
-          job_expr[ti] = ClockExpr{};
-          job_expr[ti].active_expr = true;
-          if (has_llf) {
-            job_expr[ti].init_const =
-                static_cast<double>(trace->tasks[ti].wcet - trace->tasks[ti].deadline);
-          }
-        }
-      }
-    }
-  }
-
-  base.obj.assign(total_vars, 0.0);
+  LinearProgram& base = ctx.lp;
+  base.obj.assign(base.num_vars, 0.0);
   if (!step_weights.empty()) {
     for (std::size_t s = 0; s < n_steps; ++s) {
       base.obj[s] = step_weights[s];
@@ -567,6 +673,402 @@ PathTimingResult solve_scg_window_lp(
       result.feasible = false;
     }
   }
+  return result;
+}
+
+bool verify_periodic_cycle_replay(
+    const petri::Net& net, const engine::ZoneGraph& graph, const lower::LoweringTrace* trace,
+    std::size_t initial_compact_id, const std::vector<ScgPathStep>& prefix_steps,
+    const std::vector<double>& prefix_durations, const std::vector<ScgPathStep>& cycle_steps,
+    const std::vector<double>& cycle_durations, std::size_t unrolls) {
+  if (cycle_steps.empty() || unrolls == 0 || prefix_steps.size() != prefix_durations.size() ||
+      cycle_steps.size() != cycle_durations.size()) {
+    return false;
+  }
+  const std::size_t anchor_id = cycle_steps.front().source_compact_id;
+  if (!steps_connected_from(initial_compact_id, prefix_steps, anchor_id) ||
+      !steps_connected_from(anchor_id, cycle_steps, anchor_id)) {
+    return false;
+  }
+
+  const std::vector<engine::SCVertex> compact_to_vertex = build_compact_to_vertex_map(graph);
+  if (initial_compact_id >= compact_to_vertex.size() || anchor_id >= compact_to_vertex.size()) {
+    return false;
+  }
+  const engine::StateClass initial_state = graph.vertex(compact_to_vertex[initial_compact_id]);
+  if (!has_exact_point_clocks(initial_state)) {
+    return false;
+  }
+
+  double cycle_dur = 0.0;
+  for (double d : cycle_durations) {
+    if (!std::isfinite(d) || d < -1e-7) {
+      return false;
+    }
+    cycle_dur += std::max(0.0, d);
+  }
+  if (cycle_dur <= 1e-6) {
+    return false;
+  }
+
+  const std::size_t n_trans = net.num_transitions();
+  const std::size_t n_clocks = initial_state.clock_vars.size();
+  std::vector<double> exec_clock(n_trans, 0.0);
+  std::vector<bool> exec_active(n_trans, false);
+  for (std::size_t t = 0; t < n_trans; ++t) {
+    const int cidx = initial_state.exec_index(t);
+    if (cidx > 0 && static_cast<std::size_t>(cidx) < n_clocks) {
+      exec_clock[t] =
+          static_cast<double>(initial_state.zone.get_constraint(static_cast<std::size_t>(cidx), 0));
+      exec_active[t] = true;
+    } else if (contains_sorted(initial_state.struct_enabled, t)) {
+      exec_active[t] = true;
+    }
+  }
+
+  const std::size_t n_tasks = trace != nullptr ? trace->tasks.size() : 0;
+  std::vector<int> task_of_trans(n_trans, -1);
+  bool has_edf = false;
+  bool has_llf = false;
+  if (trace != nullptr) {
+    for (std::size_t ti = 0; ti < n_tasks; ++ti) {
+      const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
+      if (cp == tdg::SchedulePolicy::Edf) {
+        has_edf = true;
+      } else if (cp == tdg::SchedulePolicy::Llf) {
+        has_llf = true;
+      }
+      for (const TransitionId tid : trace->tasks[ti].all_transitions) {
+        if (tid.index() < n_trans) {
+          task_of_trans[tid.index()] = static_cast<int>(ti);
+        }
+      }
+    }
+  }
+  std::vector<double> job_clock(n_tasks, 0.0);
+  std::vector<bool> job_active(n_tasks, false);
+  if (has_edf || has_llf) {
+    for (std::size_t ti = 0; ti < n_tasks; ++ti) {
+      const int cidx =
+          has_llf ? initial_state.laxity_index(ti) : initial_state.release_index(ti);
+      if (cidx > 0 && static_cast<std::size_t>(cidx) < n_clocks) {
+        job_clock[ti] = static_cast<double>(
+            initial_state.zone.get_constraint(static_cast<std::size_t>(cidx), 0));
+        job_active[ti] = true;
+      } else if (task_is_in_flight_marking(trace->tasks[ti], initial_state.marking)) {
+        job_active[ti] = true;
+        if (has_llf) {
+          job_clock[ti] = static_cast<double>(trace->tasks[ti].wcet - trace->tasks[ti].deadline);
+        }
+      }
+    }
+  }
+
+  constexpr double kTol = 1e-5;
+  auto step_replay = [&](const ScgPathStep& st, double raw_delay) -> bool {
+    if (!std::isfinite(raw_delay) || raw_delay < -1e-7) {
+      return false;
+    }
+    const double d = std::max(0.0, raw_delay);
+    if (st.source_compact_id >= compact_to_vertex.size() ||
+        st.target_compact_id >= compact_to_vertex.size() || st.transition_id >= n_trans) {
+      return false;
+    }
+    const auto& src_disc = graph.discrete(compact_to_vertex[st.source_compact_id]);
+    const auto& dst_disc = graph.discrete(compact_to_vertex[st.target_compact_id]);
+    const std::size_t fired = st.transition_id;
+    if (!contains_sorted(src_disc.priority_enabled, fired) || !exec_active[fired]) {
+      return false;
+    }
+
+    if (has_edf || has_llf) {
+      std::unordered_map<int, std::size_t> winner_task_on_core;
+      std::unordered_map<int, std::vector<std::size_t>> in_flight_on_core;
+      for (const std::size_t active_t : src_disc.priority_enabled) {
+        const int ti = task_of_trans[active_t];
+        if (ti >= 0) {
+          winner_task_on_core[trace->tasks[static_cast<std::size_t>(ti)].core] =
+              static_cast<std::size_t>(ti);
+        }
+      }
+      for (std::size_t ti = 0; ti < n_tasks; ++ti) {
+        if (task_is_in_flight_marking(trace->tasks[ti], src_disc.marking)) {
+          in_flight_on_core[trace->tasks[ti].core].push_back(ti);
+        }
+      }
+      for (const auto& [core, winner_ti] : winner_task_on_core) {
+        const tdg::SchedulePolicy cp = trace->policy_for_core(core);
+        if (cp != tdg::SchedulePolicy::Edf && cp != tdg::SchedulePolicy::Llf) {
+          continue;
+        }
+        const auto it = in_flight_on_core.find(core);
+        if (it == in_flight_on_core.end()) {
+          continue;
+        }
+        for (const std::size_t other_ti : it->second) {
+          if (other_ti == winner_ti) {
+            continue;
+          }
+          if (!job_active[other_ti] || !job_active[winner_ti]) {
+            return false;
+          }
+          const double bound = (cp == tdg::SchedulePolicy::Edf)
+                                   ? static_cast<double>(trace->tasks[other_ti].deadline -
+                                                         trace->tasks[winner_ti].deadline)
+                                   : 0.0;
+          if (job_clock[other_ti] - job_clock[winner_ti] > bound + kTol) {
+            return false;
+          }
+        }
+      }
+    }
+
+    for (const std::size_t act_t : src_disc.priority_enabled) {
+      exec_clock[act_t] += d;
+      exec_active[act_t] = true;
+    }
+    if (has_edf || has_llf) {
+      std::vector<bool> executing_task(n_tasks, false);
+      if (has_llf) {
+        for (const std::size_t act_t : src_disc.priority_enabled) {
+          const int ti = task_of_trans[act_t];
+          if (ti >= 0) {
+            executing_task[static_cast<std::size_t>(ti)] = true;
+          }
+        }
+      }
+      for (std::size_t ti = 0; ti < n_tasks; ++ti) {
+        if (!job_active[ti]) {
+          continue;
+        }
+        const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
+        if (cp == tdg::SchedulePolicy::Edf ||
+            (cp == tdg::SchedulePolicy::Llf && !executing_task[ti])) {
+          job_clock[ti] += d;
+        }
+      }
+    }
+
+    for (const std::size_t act_t : src_disc.priority_enabled) {
+      if (act_t == fired) {
+        continue;
+      }
+      const int up = net.transition(TransitionId{act_t}).time_interval.effective_latest();
+      if (up != kInfTime && exec_clock[act_t] > static_cast<double>(up) + kTol) {
+        return false;
+      }
+    }
+    const auto& interval = net.transition(TransitionId{fired}).time_interval;
+    const int earliest = interval.effective_earliest();
+    const int latest = interval.effective_latest();
+    if (exec_clock[fired] < static_cast<double>(std::max(0, earliest)) - kTol) {
+      return false;
+    }
+    if (latest != kInfTime && exec_clock[fired] > static_cast<double>(latest) + kTol) {
+      return false;
+    }
+
+    exec_clock[fired] = 0.0;
+    exec_active[fired] = contains_sorted(dst_disc.struct_enabled, fired);
+    for (std::size_t u = 0; u < n_trans; ++u) {
+      if (u == fired) {
+        continue;
+      }
+      if (!contains_sorted(dst_disc.struct_enabled, u)) {
+        exec_clock[u] = 0.0;
+        exec_active[u] = false;
+        continue;
+      }
+      bool reset_restart = false;
+      if (trace != nullptr && net.transition(TransitionId{u}).suspendable &&
+          !contains_sorted(dst_disc.priority_enabled, u)) {
+        const tdg::SchedulePolicy eff_pol =
+            trace->policy_for_core(net.transition(TransitionId{u}).core);
+        if (eff_pol == tdg::SchedulePolicy::FixedRestart) {
+          reset_restart = true;
+        }
+      }
+      if (reset_restart || !exec_active[u]) {
+        exec_clock[u] = 0.0;
+        exec_active[u] = true;
+      }
+    }
+    if (has_edf || has_llf) {
+      for (std::size_t ti = 0; ti < n_tasks; ++ti) {
+        const bool was_in = task_is_in_flight_marking(trace->tasks[ti], src_disc.marking);
+        const bool now_in = task_is_in_flight_marking(trace->tasks[ti], dst_disc.marking);
+        if (!now_in) {
+          job_clock[ti] = 0.0;
+          job_active[ti] = false;
+        } else if (!was_in ||
+                   (trace->tasks[ti].periodic_transition.has_value() &&
+                    trace->tasks[ti].periodic_transition->index() == fired)) {
+          job_clock[ti] =
+              has_llf ? static_cast<double>(trace->tasks[ti].wcet - trace->tasks[ti].deadline) : 0.0;
+          job_active[ti] = true;
+        }
+      }
+    }
+    return true;
+  };
+
+  for (std::size_t i = 0; i < prefix_steps.size(); ++i) {
+    if (!step_replay(prefix_steps[i], prefix_durations[i])) {
+      return false;
+    }
+  }
+
+  std::vector<bool> fired_in_cycle(n_trans, false);
+  for (const ScgPathStep& st : cycle_steps) {
+    if (st.transition_id < n_trans) {
+      fired_in_cycle[st.transition_id] = true;
+    }
+  }
+  const auto& anchor_disc = graph.discrete(compact_to_vertex[anchor_id]);
+  const std::vector<double> anchor_exec = exec_clock;
+  const std::vector<bool> anchor_exec_active = exec_active;
+  const std::vector<double> anchor_job = job_clock;
+  const std::vector<bool> anchor_job_active = job_active;
+
+  for (std::size_t iter = 0; iter < unrolls; ++iter) {
+    for (std::size_t i = 0; i < cycle_steps.size(); ++i) {
+      if (!step_replay(cycle_steps[i], cycle_durations[i])) {
+        return false;
+      }
+    }
+    for (const std::size_t t : anchor_disc.struct_enabled) {
+      if (!exec_active[t] || !anchor_exec_active[t]) {
+        return false;
+      }
+      if (net.transition(TransitionId{t}).time_interval.effective_latest() != kInfTime ||
+          fired_in_cycle[t]) {
+        if (std::abs(exec_clock[t] - anchor_exec[t]) > kTol) {
+          return false;
+        }
+      }
+    }
+    if (has_edf || has_llf) {
+      for (std::size_t ti = 0; ti < n_tasks; ++ti) {
+        if (task_is_in_flight_marking(trace->tasks[ti], anchor_disc.marking)) {
+          if (!job_active[ti] || !anchor_job_active[ti] ||
+              std::abs(job_clock[ti] - anchor_job[ti]) > kTol) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+PeriodicCycleLpResult solve_scg_periodic_cycle_lp(
+    const petri::Net& net, const engine::ZoneGraph& graph, const lower::LoweringTrace* trace,
+    std::size_t initial_compact_id, const std::vector<ScgPathStep>& prefix_steps,
+    const std::vector<ScgPathStep>& cycle_steps, const std::vector<double>& cycle_weights) {
+  PeriodicCycleLpResult result;
+  if (cycle_steps.empty() ||
+      (!cycle_weights.empty() && cycle_weights.size() != cycle_steps.size())) {
+    return result;
+  }
+  const std::size_t anchor_id = cycle_steps.front().source_compact_id;
+  if (cycle_steps.back().target_compact_id != anchor_id ||
+      !steps_connected_from(initial_compact_id, prefix_steps, anchor_id) ||
+      !steps_connected_from(anchor_id, cycle_steps, anchor_id)) {
+    return result;
+  }
+
+  const std::vector<engine::SCVertex> compact_to_vertex = build_compact_to_vertex_map(graph);
+  if (initial_compact_id >= compact_to_vertex.size() || anchor_id >= compact_to_vertex.size()) {
+    return result;
+  }
+  if (!has_exact_point_clocks(graph.vertex(compact_to_vertex[initial_compact_id]))) {
+    return result;
+  }
+
+  std::vector<ScgPathStep> full_steps;
+  full_steps.reserve(prefix_steps.size() + cycle_steps.size());
+  full_steps.insert(full_steps.end(), prefix_steps.begin(), prefix_steps.end());
+  full_steps.insert(full_steps.end(), cycle_steps.begin(), cycle_steps.end());
+  const std::size_t anchor_step = prefix_steps.size();
+
+  ScgPathLpContext ctx =
+      build_scg_path_lp(net, graph, trace, initial_compact_id, full_steps, anchor_step);
+  if (!ctx.valid) {
+    return result;
+  }
+
+  const auto& anchor_disc = graph.discrete(ctx.compact_to_vertex[anchor_id]);
+  for (const std::size_t t : anchor_disc.struct_enabled) {
+    if (net.transition(TransitionId{t}).time_interval.effective_latest() != kInfTime ||
+        ctx.fired_in_cycle[t]) {
+      if (!add_eq_row(ctx.lp, ctx.exec_expr[t], ctx.anchor_exec_in[t])) {
+        return result;
+      }
+    }
+  }
+  if (ctx.has_edf || ctx.has_llf) {
+    for (std::size_t ti = 0; ti < ctx.n_tasks; ++ti) {
+      if (task_is_in_flight_marking(trace->tasks[ti], anchor_disc.marking)) {
+        if (!add_eq_row(ctx.lp, ctx.job_expr[ti], ctx.anchor_job_in[ti])) {
+          return result;
+        }
+      }
+    }
+  }
+
+  SparseRow pos_row;
+  pos_row.cols.reserve(cycle_steps.size());
+  pos_row.coeffs.assign(cycle_steps.size(), 1.0);
+  for (std::size_t s = anchor_step; s < ctx.n_steps; ++s) {
+    pos_row.cols.push_back(static_cast<int>(s));
+  }
+  pos_row.lower = 1e-3;
+  ctx.lp.rows.push_back(std::move(pos_row));
+
+  ctx.lp.obj.assign(ctx.lp.num_vars, 0.0);
+  for (std::size_t j = 0; j < cycle_steps.size(); ++j) {
+    ctx.lp.obj[anchor_step + j] = cycle_weights.empty() ? 1.0 : cycle_weights[j];
+  }
+
+  ctx.lp.maximize = true;
+  SolveResult sol = solve_linear_program(ctx.lp);
+  if (sol.unbounded) {
+    SparseRow cap_row;
+    cap_row.cols.reserve(ctx.n_steps);
+    cap_row.coeffs.assign(ctx.n_steps, 1.0);
+    for (std::size_t s = 0; s < ctx.n_steps; ++s) {
+      cap_row.cols.push_back(static_cast<int>(s));
+    }
+    cap_row.upper = 1e6;
+    ctx.lp.rows.push_back(std::move(cap_row));
+    sol = solve_linear_program(ctx.lp);
+  }
+  if (!sol.optimal || sol.objective <= 1e-6 || sol.primal.size() < ctx.n_steps) {
+    return result;
+  }
+
+  std::vector<double> prefix_durations(sol.primal.begin(),
+                                       sol.primal.begin() + static_cast<std::ptrdiff_t>(anchor_step));
+  std::vector<double> cycle_durations(sol.primal.begin() + static_cast<std::ptrdiff_t>(anchor_step),
+                                      sol.primal.begin() + static_cast<std::ptrdiff_t>(ctx.n_steps));
+  double cycle_dur = 0.0;
+  for (double d : cycle_durations) {
+    cycle_dur += std::max(0.0, d);
+  }
+  if (cycle_dur <= 1e-6) {
+    return result;
+  }
+
+  if (!verify_periodic_cycle_replay(net, graph, trace, initial_compact_id, prefix_steps,
+                                    prefix_durations, cycle_steps, cycle_durations, 3)) {
+    return result;
+  }
+
+  result.certified = true;
+  result.cycle_duration = cycle_dur;
+  result.prefix_durations = std::move(prefix_durations);
+  result.cycle_durations = std::move(cycle_durations);
   return result;
 }
 

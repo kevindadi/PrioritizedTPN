@@ -75,6 +75,10 @@ void MetricsAnalyzer::set_exact_wcrt(bool enabled) {
   exact_wcrt_ = enabled;
 }
 
+void MetricsAnalyzer::set_lp_query_budget(std::size_t max_queries) {
+  lp_query_budget_ = max_queries;
+}
+
 void MetricsAnalyzer::set_graph_truncated(bool truncated) {
   graph_truncated_ = truncated;
 }
@@ -441,7 +445,7 @@ void MetricsAnalyzer::compute_schedulability(MetricsReport& report) {
   bool unschedulable = !report.deadlock_states.empty();
   bool unknown = !report.deadlock_analysis_certified || report.periodic_certification;
   for (const auto& task : report.tasks) {
-    if (task.local_deadlock) {
+    if (task.local_deadlock || task.non_completion_certified) {
       unschedulable = true;
       continue;
     }
@@ -460,7 +464,14 @@ void MetricsAnalyzer::compute_schedulability(MetricsReport& report) {
     }
   }
   for (const auto& chain : report.chains) {
-    if (!chain.observed || !chain.has_deadline) {
+    if (!chain.observed) {
+      continue;
+    }
+    if (chain.non_completion_certified) {
+      unschedulable = true;
+      continue;
+    }
+    if (!chain.has_deadline) {
       continue;
     }
     switch (chain.verdict) {
@@ -697,19 +708,32 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport& report) {
 
     bool any_observed = false;
     bool any_local_deadlock = false;
+    bool any_non_completion = false;
+    bool any_comp_lb = false;
+    bool all_comp_ub = true;
+    bool all_wcrt_exact = true;
     int max_activations = 0;
     int max_in_flight = 0;
     int max_preemptions = 0;
     std::size_t max_scc = 0;
     TimeValue pooled_wcrt;
     TimeValue pooled_wcrt_lb;
+    TimeValue pooled_comp_lb;
+    TimeValue pooled_comp_ub;
     TimeValue pooled_bcrt;
     TimeValue pooled_interference;
     TimeValue pooled_blocking;
+    std::optional<NonCompletionCertificate> pooled_cert;
+    std::string pooled_evidence;
+    std::string pooled_reason;
     for (std::size_t member : members) {
       const TaskMetrics& task = report.tasks[member];
       any_observed = any_observed || task.observed;
       any_local_deadlock = any_local_deadlock || task.local_deadlock;
+      any_non_completion = any_non_completion || task.non_completion_certified;
+      if (!pooled_cert && task.non_completion_certificate) {
+        pooled_cert = task.non_completion_certificate;
+      }
       max_activations = std::max(max_activations, task.activations);
       max_in_flight = std::max(max_in_flight, task.max_in_flight);
       max_preemptions = (max_preemptions < 0 || task.max_preemptions < 0)
@@ -721,6 +745,22 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport& report) {
       }
       pooled_wcrt = time_max(pooled_wcrt, task.wcrt);
       pooled_wcrt_lb = time_max(pooled_wcrt_lb, task.wcrt_lb);
+      if (task.has_completed_wcrt_lb) {
+        any_comp_lb = true;
+        pooled_comp_lb = time_max(pooled_comp_lb, task.completed_wcrt_lb);
+      }
+      if (task.has_completed_wcrt_ub) {
+        pooled_comp_ub = time_max(pooled_comp_ub, task.completed_wcrt_ub);
+      } else {
+        all_comp_ub = false;
+      }
+      all_wcrt_exact = all_wcrt_exact && task.wcrt_exact;
+      if (pooled_evidence.empty() && !task.wcrt_evidence.empty()) {
+        pooled_evidence = task.wcrt_evidence;
+      }
+      if (pooled_reason.empty() && !task.undecided_reason.empty()) {
+        pooled_reason = task.undecided_reason;
+      }
       pooled_bcrt = time_max(pooled_bcrt, task.bcrt);
       pooled_interference = time_max(pooled_interference, task.worst_interference);
       pooled_blocking = time_max(pooled_blocking, task.worst_blocking);
@@ -740,17 +780,39 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport& report) {
       }
       task.wcrt = pooled_wcrt;
       task.wcrt_lb = pooled_wcrt_lb;
+      task.has_completed_wcrt_lb = any_comp_lb;
+      task.completed_wcrt_lb = pooled_comp_lb;
+      task.has_completed_wcrt_ub = all_comp_ub && !any_non_completion;
+      task.completed_wcrt_ub =
+          task.has_completed_wcrt_ub ? pooled_comp_ub : TimeValue{0, true};
+      task.non_completion_certified = any_non_completion;
+      task.non_completion_certificate = pooled_cert;
       task.bcrt = pooled_bcrt;
       task.worst_interference = pooled_interference;
       task.worst_blocking = pooled_blocking;
-      task.wcrt_interval_tight = is_time_equal(pooled_wcrt, pooled_wcrt_lb);
-      task.wcrt_exact = task.wcrt_interval_tight;
+      task.wcrt_interval_tight =
+          wcrt_lb_valid_ && is_time_equal(pooled_wcrt, pooled_wcrt_lb);
+      task.wcrt_exact = all_wcrt_exact && task.wcrt_interval_tight;
+      if (any_non_completion) {
+        task.wcrt_evidence = "non_completion_certificate";
+        task.undecided_reason.clear();
+      } else if (task.wcrt_exact) {
+        task.wcrt_evidence = pooled_evidence.empty() ? "exact_lp" : pooled_evidence;
+        task.undecided_reason.clear();
+      } else {
+        task.wcrt_evidence = pooled_evidence.empty() ? "undecided" : pooled_evidence;
+        if (!pooled_reason.empty()) {
+          task.undecided_reason = pooled_reason;
+        }
+      }
       task.jitter.infinite = pooled_wcrt.infinite;
       if (!pooled_wcrt.infinite && !pooled_bcrt.infinite) {
         task.jitter.value = std::max<long long>(0, pooled_wcrt.value - pooled_bcrt.value);
       }
       if (task.has_deadline) {
-        task.verdict = deadline_verdict_from_bounds(task, graph_complete(), wcrt_lb_valid_);
+        task.verdict = deadline_verdict_from_bounds(
+            task, graph_complete(), wcrt_lb_valid_, any_non_completion,
+            task.has_completed_wcrt_ub);
         task.deadline_missed = task.verdict == DeadlineVerdict::Misses;
         task.slack.infinite = pooled_wcrt.infinite;
         if (!pooled_wcrt.infinite) {
@@ -794,7 +856,7 @@ MetricsReport MetricsAnalyzer::analyze() {
       }
       const bool finite_miss = report.wcrt_lb_valid && !task.wcrt_lb.infinite &&
                                task.wcrt_lb.value > task.deadline;
-      if (task.periodic_certificate) {
+      if (task.periodic_certificate || task.non_completion_certified) {
         task.verdict = DeadlineVerdict::Misses;
       } else if (task.wcrt.infinite && !finite_miss) {
         task.verdict = DeadlineVerdict::Unknown;
