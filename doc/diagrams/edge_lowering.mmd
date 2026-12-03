@@ -1,0 +1,41 @@
+flowchart LR
+  subgraph ZeroDelay["1. Zero-Delay [0, 0] Precedence (Direct Post-Arc Fusion & AND-Broadcast)"]
+    direction LR
+    A_EX["src_exec"] -->|1| B_RD(("dst1_ready"))
+    A_EX -->|1| C_RD(("dst2_ready"))
+  end
+
+  subgraph Delayed["2. Delayed [a, b] Precedence Bridge"]
+    direction LR
+    S_EX["src_exec"] -->|1| BUF(("src_to_dst_buf"))
+    BUF -->|1| BR["src_to_dst\nSI=[a, b], core=-1"]
+    BR -->|1| D_RD(("dst_ready"))
+  end
+
+  subgraph BranchXor["3. Mutually Exclusive XOR Branch (kind: branch)"]
+    direction LR
+    P_EX["src_exec"] -->|1| BP(("src_branch"))
+    BP -->|1| B1["src_branch_X_idx\nSI=interval, core=-1"]
+    BP -->|1| B2["src_branch_Y_idx\nSI=interval, core=-1"]
+    B1 -->|1| X_RD(("X_ready"))
+    B2 -->|1| Y_RD(("Y_ready"))
+  end
+
+  subgraph AndJoin["4. Conjunctive AND-Join (join_policy: and / Collapsed Join)"]
+    direction LR
+    U1_EX["U1_exec"] -->|1| IN1(("dst_in_1"))
+    U2_EX["U2_exec"] -->|1| IN2(("dst_in_2"))
+    IN1 -->|1| J_EX["dst_exec"]
+    IN2 -->|1| J_EX
+  end
+
+  subgraph SyncWiring["5. Non-Collapsed Sync / Empty Wiring"]
+    direction LR
+    T_SRC["src_exec"] -->|1| SBUF(("src_to_sync_buf"))
+    SBUF -->|"[0, 0]"| ST["ForkN / JoinN"]
+    SBUF -->|"[a, b]"| SDLY["src_to_sync [a, b]"]
+    SDLY -->|1| SRDY(("src_to_sync_ready"))
+    SRDY -->|1| ST
+    EMP(("EmptyN")) -->|1| EBR["EmptyN_to_dst [a, b]"]
+    EBR -->|1| EDST(("dst_ready"))
+  end

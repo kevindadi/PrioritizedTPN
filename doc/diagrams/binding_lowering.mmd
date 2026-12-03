@@ -1,0 +1,33 @@
+flowchart LR
+  subgraph Start["1. Start Binding"]
+    direction LR
+    S_EP(("T_ready / T_in_i\nM0 = start.tokens"))
+  end
+
+  subgraph Periodic["2. Periodic / Sporadic / Jitter / Offset Release"]
+    direction LR
+    OP(("T_offset_p\nM0=1 (if offset>0)")) -->|1| OT["T_offset_fire\n[O, O+J] or [O, inf), core=-1"]
+    OT -->|1| PP(("T_period\nM0=0 if offset>0 else 1"))
+    PP -->|1| FT["T_fire\n[P, P] or [P, inf), core=-1"]
+    FT -->|1| PP
+    OT -->|"jitter>0 & !sporadic"| JP(("T_jitter_p"))
+    FT -->|"jitter>0 & !sporadic"| JP
+    JP -->|1| JT["T_jitter\n[0, J], core=-1"]
+    JT -->|1| EP(("T_ready"))
+    OT -->|"else direct"| EP
+    FT -->|"else direct"| EP
+  end
+
+  subgraph Locks["3. Shared Lock Place (mutex / spinlock)"]
+    direction LR
+    LP(("lock_name\nM0=1, cap=1")) -->|1| ACQ["T_acq_j\n[0, 0], core=task.core"]
+    REL["T_exec_{2k-j}\n(LIFO release)"] -->|1| LP
+  end
+
+  subgraph CoreBind["4. Native Core Attachment (Zero CPU Places)"]
+    direction LR
+    TASK_T["All T_exec_* & T_acq_*\ncore = task.core\nprio = task.priority (or RM/DM rank)"]
+    CTRL_T["All _fire / _jitter / _offset_fire / _to_ / _branch_\ncore = kControlCore (-1)"]
+    PAR["Net::set_core_parallelism(cpu, cores_per_cpu)"]
+    TASK_T --- PAR
+  end

@@ -1,0 +1,31 @@
+flowchart LR
+  subgraph Task0["Task (k = 0 locks)"]
+    direction LR
+    T_RD(("T_ready\ncap=kappa, sat=true")) -->|1| T_EX["T_exec\nSI=[a0, b0], prio, core, susp"]
+    T_EX -.->|"empty post-set if sink"| SINK(["consumed"])
+  end
+
+  subgraph TaskK["Task (k = 2 nested locks: L1, L2 -> 2k+1 = 5 segments)"]
+    direction LR
+    RD(("T_ready")) -->|1| E1["T_exec_1\nseg 0"]
+    E1 -->|1| R1(("T_req_1"))
+    R1 -->|1| A1["T_acq_1\n[0, 0], susp=false"]
+    A1 -->|1| H1(("T_hold_1"))
+    H1 -->|1| E2["T_exec_2\nseg 1"]
+    E2 -->|1| R2(("T_req_2"))
+    R2 -->|1| A2["T_acq_2\n[0, 0], susp=false"]
+    A2 -->|1| H2(("T_hold_2"))
+    H2 -->|1| E3["T_exec_3\nseg 2 (rel L2)"]
+    E3 -->|1| SD3(("T_seg_3_done"))
+    SD3 -->|1| E4["T_exec_4\nseg 3 (rel L1)"]
+    E4 -->|1| SD4(("T_seg_4_done"))
+    SD4 -->|1| E5["T_exec_5\nseg 4 (complete)"]
+  end
+
+  subgraph SyncNodes["Sync Nodes (Fork / Join / Empty)"]
+    direction LR
+    S_FORK["Non-collapsed Fork\nForkN [min, max], prio, core"]
+    S_JOIN["Non-collapsed Join\nJoinN [min, max], prio, core"]
+    S_EMPTY(("EmptyN\ncap=1"))
+    S_COL["Pure [0, 0] Fork/Join\ncollapses into direct arcs or conjunctive entry_places"]
+  end
