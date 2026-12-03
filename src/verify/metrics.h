@@ -93,6 +93,7 @@ struct TaskMetrics {
   TimeValue jitter;
   TimeValue worst_interference;
   TimeValue worst_blocking;
+  TimeValue worst_spin_wait;
   int max_preemptions = 0;
   int max_in_flight = 0;
 
@@ -270,6 +271,8 @@ class MetricsAnalyzer {
     std::vector<std::size_t> all_transitions;
     std::vector<std::size_t> exec_transitions;
     std::vector<std::size_t> completion_transitions;
+    std::vector<std::size_t> spin_wait_places;
+    std::vector<std::size_t> spin_acquire_transitions;
     std::size_t entry_place = 0;
     std::size_t end_place = 0;
     bool has_entry = false;
@@ -354,6 +357,7 @@ class MetricsAnalyzer {
   [[nodiscard]] bool task_pending(const TaskTopology& task, std::size_t v) const;
   [[nodiscard]] bool task_active(const TaskTopology& task, std::size_t v) const;
   [[nodiscard]] bool task_suspended(const TaskTopology& task, std::size_t v) const;
+  [[nodiscard]] bool task_spinning(const TaskTopology& task, std::size_t v) const;
   [[nodiscard]] bool core_busy(int core, std::size_t v) const;
   [[nodiscard]] bool task_blocked_by_lower(const TaskTopology& task, std::size_t v) const;
 

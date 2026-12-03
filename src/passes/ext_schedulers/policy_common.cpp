@@ -34,6 +34,21 @@ void inherit_priorities(std::vector<int>& effective,
 }
 
 std::size_t count_task_tokens(const lower::TaskTrace& task, std::span<const int> marking) {
+  if (task.entry_places.size() > 1) {
+    std::size_t max_entry = 0;
+    for (const PlaceId p : task.entry_places) {
+      if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0) {
+        max_entry = std::max(max_entry, static_cast<std::size_t>(marking[p.index()]));
+      }
+    }
+    std::size_t admitted_sum = 0;
+    for (const PlaceId p : task.admitted_places) {
+      if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0) {
+        admitted_sum += static_cast<std::size_t>(marking[p.index()]);
+      }
+    }
+    return max_entry + admitted_sum;
+  }
   std::size_t count = 0;
   for (const PlaceId p : task.all_places) {
     if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0) {
@@ -44,6 +59,24 @@ std::size_t count_task_tokens(const lower::TaskTrace& task, std::span<const int>
 }
 
 bool task_is_in_flight(const lower::TaskTrace& task, std::span<const int> marking) {
+  if (task.entry_places.size() > 1) {
+    bool all_entries = true;
+    for (const PlaceId p : task.entry_places) {
+      if (!p.is_valid() || p.index() >= marking.size() || marking[p.index()] <= 0) {
+        all_entries = false;
+        break;
+      }
+    }
+    if (all_entries) {
+      return true;
+    }
+    for (const PlaceId p : task.admitted_places) {
+      if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
   for (const PlaceId p : task.in_flight_places) {
     if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0) {
       return true;
@@ -69,6 +102,7 @@ ReleaseTaskIndex build_release_task_index(const petri::Net& net,
   }
   index.task_of_transition.assign(net.num_transitions(), -1);
   index.task_of_periodic_transition.assign(net.num_transitions(), -1);
+  index.task_of_release_transition.assign(net.num_transitions(), -1);
 
   if (!trace.lock_places.empty()) {
     throw std::invalid_argument(
@@ -222,19 +256,76 @@ ReleaseTaskIndex build_release_task_index(const petri::Net& net,
           "' declares a period but the net has no periodic release transition");
     }
 
+    for (const TransitionId rtid : task.release_transitions) {
+      if (!rtid.is_valid() || rtid.index() >= net.num_transitions()) {
+        throw std::invalid_argument(name + " task '" + task.name +
+                                    "' has an out-of-range release transition");
+      }
+      if (net.transition(rtid).core >= 0) {
+        throw std::invalid_argument(name + " release transition for task '" + task.name +
+                                    "' must be a control transition (core < 0), got core " +
+                                    std::to_string(net.transition(rtid).core));
+      }
+      if (index.task_of_release_transition[rtid.index()] >= 0 &&
+          index.task_of_release_transition[rtid.index()] != static_cast<int>(ordinal)) {
+        throw std::invalid_argument(name + " release transition T" +
+                                    std::to_string(rtid.index()) + " is shared by multiple tasks");
+      }
+      index.task_of_release_transition[rtid.index()] = static_cast<int>(ordinal);
+    }
+
     const std::size_t chain_tokens = count_task_tokens(task, initial);
     if (chain_tokens > 1) {
       throw std::invalid_argument(name + " supports at most one initial job per task; task '" +
                                   task.name + "' starts " + std::to_string(chain_tokens) +
                                   " tokens");
     }
-    if (chain_tokens == 1 && initial[task.entry_place.index()] <= 0) {
+    const bool at_initial_entry = [&]() {
+      if (task.entry_places.size() > 1) {
+        for (const PlaceId ep : task.entry_places) {
+          if (!ep.is_valid() || ep.index() >= initial.size() || initial[ep.index()] <= 0) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return initial[task.entry_place.index()] > 0;
+    }();
+    if (chain_tokens == 1 && !at_initial_entry) {
       throw std::invalid_argument(name + " initial job for task '" + task.name +
                                   "' must be at the task entry");
     }
     if (!task.periodic_transition.has_value() && chain_tokens == 0) {
-      throw std::invalid_argument(name + " task '" + task.name +
-                                  "' is neither periodic nor started at time 0");
+      if (!options.allow_dependencies) {
+        throw std::invalid_argument(name + " task '" + task.name +
+                                    "' is neither periodic nor started at time 0");
+      }
+      auto has_incoming_arc = [&](PlaceId target_place) {
+        for (std::size_t tid = 0; tid < net.num_transitions(); ++tid) {
+          for (const petri::PlaceArc& arc : net.post_arcs(TransitionId{tid})) {
+            if (arc.place == target_place) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+      bool all_entries_driven = true;
+      if (!task.entry_places.empty()) {
+        for (const PlaceId ep : task.entry_places) {
+          if (!has_incoming_arc(ep)) {
+            all_entries_driven = false;
+            break;
+          }
+        }
+      } else {
+        all_entries_driven = has_incoming_arc(task.entry_place);
+      }
+      if (!all_entries_driven) {
+        throw std::invalid_argument(
+            name + " task '" + task.name +
+            "' is neither periodic, started at time 0, nor released by a dependency");
+      }
     }
   }
 
@@ -261,24 +352,34 @@ ReleaseTaskIndex build_release_task_index(const petri::Net& net,
     }
   }
 
-  for (std::size_t t = 0; t < net.num_transitions(); ++t) {
-    if (net.transition(TransitionId{t}).core >= 0) {
-      continue;
-    }
-    const int periodic_task = index.task_of_periodic_transition[t];
-    for (const petri::PlaceArc& arc : net.post_arcs(TransitionId{t})) {
-      for (std::size_t ordinal = 0; ordinal < index.tasks.size(); ++ordinal) {
-        if (arc.place != index.tasks[ordinal].entry_place) {
-          continue;
+  if (!options.allow_dependencies) {
+    for (std::size_t t = 0; t < net.num_transitions(); ++t) {
+      if (net.transition(TransitionId{t}).core >= 0) {
+        continue;
+      }
+      const int periodic_task = index.task_of_periodic_transition[t];
+      const int release_task = index.task_of_release_transition[t];
+      for (const petri::PlaceArc& arc : net.post_arcs(TransitionId{t})) {
+        for (std::size_t ordinal = 0; ordinal < index.tasks.size(); ++ordinal) {
+          const lower::TaskTrace& task = index.tasks[ordinal];
+          const bool matches_entry =
+              !task.entry_places.empty()
+                  ? std::find(task.entry_places.begin(), task.entry_places.end(), arc.place) !=
+                        task.entry_places.end()
+                  : (arc.place == task.entry_place);
+          if (!matches_entry) {
+            continue;
+          }
+          if (periodic_task == static_cast<int>(ordinal) ||
+              release_task == static_cast<int>(ordinal)) {
+            continue;
+          }
+          throw std::invalid_argument(
+              name + " supported class does not include dependency-driven releases: control "
+                     "transition T" +
+              std::to_string(t) + " releases task '" + task.name +
+              "' without being its periodic release transition");
         }
-        if (periodic_task == static_cast<int>(ordinal)) {
-          continue;
-        }
-        throw std::invalid_argument(
-            name + " supported class does not include dependency-driven releases: control "
-                   "transition T" +
-            std::to_string(t) + " releases task '" + index.tasks[ordinal].name +
-            "' without being its periodic release transition");
       }
     }
   }

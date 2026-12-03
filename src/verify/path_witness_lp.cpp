@@ -110,6 +110,18 @@ bool contains_sorted(const std::vector<std::size_t>& sorted, std::size_t val) no
   return std::binary_search(sorted.begin(), sorted.end(), val);
 }
 
+bool is_task_release_transition(const lower::TaskTrace& task, std::size_t tid) noexcept {
+  if (task.periodic_transition.has_value() && task.periodic_transition->index() == tid) {
+    return true;
+  }
+  for (const TransitionId rt : task.release_transitions) {
+    if (rt.is_valid() && rt.index() == tid) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool task_is_in_flight_marking(const lower::TaskTrace& task, std::span<const int> marking) {
   if (task.entry_places.size() > 1) {
     bool all_entries = true;
@@ -285,6 +297,8 @@ ScgPathLpContext build_scg_path_lp(const petri::Net& net, const engine::ZoneGrap
     }
   }
 
+  std::vector<std::size_t> prev_priority_enabled;
+  std::size_t prev_fired = static_cast<std::size_t>(-1);
   for (std::size_t step = 0; step < n_steps; ++step) {
     if (anchor_step.has_value() && step == *anchor_step) {
       ctx.anchor_exec_in = ctx.exec_expr;
@@ -308,13 +322,13 @@ ScgPathLpContext build_scg_path_lp(const petri::Net& net, const engine::ZoneGrap
     }
 
     if (ctx.has_edf || ctx.has_llf) {
-      std::unordered_map<int, std::size_t> winner_task_on_core;
+      std::unordered_map<int, std::pair<std::size_t, std::size_t>> winner_task_on_core;
       std::unordered_map<int, std::vector<std::size_t>> in_flight_on_core;
       for (const std::size_t active_t : src_disc.priority_enabled) {
         const int ti = task_of_trans[active_t];
         if (ti >= 0) {
           winner_task_on_core[trace->tasks[static_cast<std::size_t>(ti)].core] =
-              static_cast<std::size_t>(ti);
+              {static_cast<std::size_t>(ti), active_t};
         }
       }
       for (std::size_t ti = 0; ti < ctx.n_tasks; ++ti) {
@@ -322,10 +336,25 @@ ScgPathLpContext build_scg_path_lp(const petri::Net& net, const engine::ZoneGrap
           in_flight_on_core[trace->tasks[ti].core].push_back(ti);
         }
       }
-      for (const auto& [core, winner_ti] : winner_task_on_core) {
+      for (const auto& [core, winner_pair] : winner_task_on_core) {
+        const std::size_t winner_ti = winner_pair.first;
+        const std::size_t winner_trans = winner_pair.second;
         const tdg::SchedulePolicy cp = trace->policy_for_core(core);
         if (cp != tdg::SchedulePolicy::Edf && cp != tdg::SchedulePolicy::Llf) {
           continue;
+        }
+        if (cp == tdg::SchedulePolicy::Edf &&
+            !net.transition(TransitionId{winner_trans}).suspendable) {
+          const bool continued_from_prev =
+              step > 0 && prev_fired != winner_trans &&
+              contains_sorted(prev_priority_enabled, winner_trans);
+          const int init_cidx = step == 0 ? start_state.exec_index(winner_trans) : -1;
+          const bool running_at_start =
+              step == 0 && ctx.exec_expr[winner_trans].init_col >= 0 && init_cidx > 0 &&
+              start_state.zone.get_constraint(0, static_cast<std::size_t>(init_cidx)) < 0;
+          if (continued_from_prev || running_at_start) {
+            continue;
+          }
         }
         const auto it = in_flight_on_core.find(core);
         if (it == in_flight_on_core.end()) {
@@ -436,9 +465,7 @@ ScgPathLpContext build_scg_path_lp(const petri::Net& net, const engine::ZoneGrap
         const bool now_in = task_is_in_flight_marking(trace->tasks[ti], dst_disc.marking);
         if (!now_in) {
           ctx.job_expr[ti] = ClockExpr{};
-        } else if (!was_in ||
-                   (trace->tasks[ti].periodic_transition.has_value() &&
-                    trace->tasks[ti].periodic_transition->index() == fired)) {
+        } else if (!was_in || is_task_release_transition(trace->tasks[ti], fired)) {
           ctx.job_expr[ti] = ClockExpr{};
           ctx.job_expr[ti].active_expr = true;
           if (ctx.has_llf) {
@@ -448,6 +475,8 @@ ScgPathLpContext build_scg_path_lp(const petri::Net& net, const engine::ZoneGrap
         }
       }
     }
+    prev_priority_enabled = src_disc.priority_enabled;
+    prev_fired = fired;
   }
 
   ctx.valid = true;
@@ -765,6 +794,9 @@ bool verify_periodic_cycle_replay(
   }
 
   constexpr double kTol = 1e-5;
+  bool has_prev_step = false;
+  std::vector<std::size_t> prev_priority_enabled;
+  std::size_t prev_fired = static_cast<std::size_t>(-1);
   auto step_replay = [&](const ScgPathStep& st, double raw_delay) -> bool {
     if (!std::isfinite(raw_delay) || raw_delay < -1e-7) {
       return false;
@@ -782,13 +814,13 @@ bool verify_periodic_cycle_replay(
     }
 
     if (has_edf || has_llf) {
-      std::unordered_map<int, std::size_t> winner_task_on_core;
+      std::unordered_map<int, std::pair<std::size_t, std::size_t>> winner_task_on_core;
       std::unordered_map<int, std::vector<std::size_t>> in_flight_on_core;
       for (const std::size_t active_t : src_disc.priority_enabled) {
         const int ti = task_of_trans[active_t];
         if (ti >= 0) {
           winner_task_on_core[trace->tasks[static_cast<std::size_t>(ti)].core] =
-              static_cast<std::size_t>(ti);
+              {static_cast<std::size_t>(ti), active_t};
         }
       }
       for (std::size_t ti = 0; ti < n_tasks; ++ti) {
@@ -796,9 +828,16 @@ bool verify_periodic_cycle_replay(
           in_flight_on_core[trace->tasks[ti].core].push_back(ti);
         }
       }
-      for (const auto& [core, winner_ti] : winner_task_on_core) {
+      for (const auto& [core, winner_pair] : winner_task_on_core) {
+        const std::size_t winner_ti = winner_pair.first;
+        const std::size_t winner_trans = winner_pair.second;
         const tdg::SchedulePolicy cp = trace->policy_for_core(core);
         if (cp != tdg::SchedulePolicy::Edf && cp != tdg::SchedulePolicy::Llf) {
+          continue;
+        }
+        if (cp == tdg::SchedulePolicy::Edf &&
+            !net.transition(TransitionId{winner_trans}).suspendable && has_prev_step &&
+            prev_fired != winner_trans && contains_sorted(prev_priority_enabled, winner_trans)) {
           continue;
         }
         const auto it = in_flight_on_core.find(core);
@@ -900,15 +939,16 @@ bool verify_periodic_cycle_replay(
         if (!now_in) {
           job_clock[ti] = 0.0;
           job_active[ti] = false;
-        } else if (!was_in ||
-                   (trace->tasks[ti].periodic_transition.has_value() &&
-                    trace->tasks[ti].periodic_transition->index() == fired)) {
+        } else if (!was_in || is_task_release_transition(trace->tasks[ti], fired)) {
           job_clock[ti] =
               has_llf ? static_cast<double>(trace->tasks[ti].wcet - trace->tasks[ti].deadline) : 0.0;
           job_active[ti] = true;
         }
       }
     }
+    has_prev_step = true;
+    prev_priority_enabled = src_disc.priority_enabled;
+    prev_fired = fired;
     return true;
   };
 

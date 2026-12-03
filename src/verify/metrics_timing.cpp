@@ -1192,6 +1192,9 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
       const auto w_block = [&](std::size_t v, const Edge& e) {
         return task_blocked_by_lower(task, v) ? e.dwell_max : 0;
       };
+      const auto w_spin = [&](std::size_t v, const Edge& e) {
+        return task_spinning(task, v) ? e.dwell_max : 0;
+      };
       const auto w_preempt = [&](std::size_t v, const Edge& e) {
         return (task_active(task, v) && task_suspended(task, e.target)) ? 1 : 0;
       };
@@ -1350,10 +1353,26 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport& report) {
         } else if (block_res.reachable && block_res.has_upper_bound) {
           tm.worst_blocking.value = block_res.upper_bound;
         }
+
+        if (!task.spin_wait_places.empty()) {
+          const auto spin_w = [&](std::size_t v, const Edge&) {
+            return task_spinning(task, v) ? 1.0 : 0.0;
+          };
+          const WindowEvalResult spin_res = evaluate_window_lp(
+              {&task}, release_states, spin_w, w_spin, zero_lb, true, false, false, true);
+          if (spin_res.infinite) {
+            tm.worst_spin_wait.infinite = true;
+          } else if (spin_res.reachable && spin_res.has_upper_bound) {
+            tm.worst_spin_wait.value = spin_res.upper_bound;
+          }
+        }
       } else {
         tm.bcrt = to_time(run_dp(task, w_dwell_min, false, release_states));
         tm.worst_interference = to_time(run_dp(task, w_interf, true, release_states));
         tm.worst_blocking = to_time(run_dp(task, w_block, true, release_states));
+        if (!task.spin_wait_places.empty()) {
+          tm.worst_spin_wait = to_time(run_dp(task, w_spin, true, release_states));
+        }
       }
 
       if (!tm.bcrt.infinite && tm.bcet > tm.bcrt.value) {

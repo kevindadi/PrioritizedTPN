@@ -388,6 +388,7 @@ std::string format_metrics_json(const verify::MetricsReport& report) {
     out << "      \"jitter\": " << time_json(t.jitter) << ",\n";
     out << "      \"worst_interference\": " << time_json(t.worst_interference) << ",\n";
     out << "      \"worst_blocking\": " << time_json(t.worst_blocking) << ",\n";
+    out << "      \"worst_spin_wait\": " << time_json(t.worst_spin_wait) << ",\n";
     out << "      \"max_preemptions\": " << t.max_preemptions << ",\n";
     out << "      \"max_in_flight\": " << t.max_in_flight << ",\n";
     out << "      \"slack\": " << (t.has_deadline ? time_json(t.slack) : std::string("null"))
@@ -930,6 +931,11 @@ void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
     }
     if (task.wcrt_capped) {
       entry["wcrt_capped"] = true;
+    }
+    if (task.worst_spin_wait.infinite || task.worst_spin_wait.value > 0) {
+      entry["worst_spin_wait"] = task.worst_spin_wait.infinite
+                                     ? nlohmann::json(nullptr)
+                                     : nlohmann::json(task.worst_spin_wait.value);
     }
     if (task.has_deadline) {
       entry["deadline"] = task.deadline;

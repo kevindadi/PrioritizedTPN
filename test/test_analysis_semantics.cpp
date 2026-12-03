@@ -487,6 +487,7 @@ TEST(PtpnAnalysisTest, SuspensionClockProjectionPreservesMetrics) {
     expect_time_value_equal(a.jitter, b.jitter, "jitter");
     expect_time_value_equal(a.worst_interference, b.worst_interference, "worst_interference");
     expect_time_value_equal(a.worst_blocking, b.worst_blocking, "worst_blocking");
+    expect_time_value_equal(a.worst_spin_wait, b.worst_spin_wait, "worst_spin_wait");
     expect_time_value_equal(a.slack, b.slack, "slack");
     EXPECT_EQ(a.deadline_missed, b.deadline_missed);
     EXPECT_EQ(a.local_deadlock, b.local_deadlock);

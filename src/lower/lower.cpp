@@ -25,6 +25,7 @@ petri::TimeInterval immediate_interval() {
 
 struct SupportedClassFeatures {
   bool independent_tasks = false;
+  bool allow_dependencies = false;
   bool requires_deadline_or_period = false;
   bool requires_deterministic_segments = false;
   bool single_job_chain = false;
@@ -34,6 +35,7 @@ const SupportedClassFeatures* supported_class_features(tdg::SchedulePolicy polic
   static const std::map<tdg::SchedulePolicy, SupportedClassFeatures> table = [] {
     SupportedClassFeatures edf;
     edf.independent_tasks = true;
+    edf.allow_dependencies = true;
     edf.requires_deadline_or_period = true;
 
     SupportedClassFeatures fifo;
@@ -100,11 +102,26 @@ void validate_independent_tasks_for_policy(const tdg::Graph& graph, const std::s
     }
   }
 
+  std::set<std::string> has_incoming_edge;
+  for (const tdg::EdgeSpec& edge : graph.edges) {
+    if (!edge.is_self_loop() && !edge.is_dashed()) {
+      has_incoming_edge.insert(edge.target);
+    }
+  }
+
   for (const tdg::Node& node : graph.nodes()) {
-    if (tdg::is_fork_or_join(node)) {
-      if (graph.policy == target_policy && graph.core_policies.empty()) {
+    if (const auto* sync = tdg::as_sync(node)) {
+      if (!features.allow_dependencies) {
+        if (graph.policy == target_policy && graph.core_policies.empty()) {
+          throw UnsupportedClassError(
+              name + " supported class does not include fork/join nodes: " + tdg::node_id(node),
+              "node:" + tdg::node_id(node));
+        }
+      } else if (sync->has_core && sync->core >= 0 &&
+                 graph.policy_for_core(sync->core) == target_policy) {
         throw UnsupportedClassError(
-            name + " supported class does not include fork/join nodes: " + tdg::node_id(node),
+            name + " supported class does not include core-bound fork/join nodes: " +
+                tdg::node_id(node),
             "node:" + tdg::node_id(node));
       }
       continue;
@@ -131,7 +148,9 @@ void validate_independent_tasks_for_policy(const tdg::Graph& graph, const std::s
           name + " requires a positive absolute deadline or period for task '" + task->id + "'",
           "task:" + task->id);
     }
-    if (period <= 0 && !started.contains(task->id)) {
+    const bool has_dependency_release =
+        features.allow_dependencies && has_incoming_edge.contains(task->id);
+    if (period <= 0 && !started.contains(task->id) && !has_dependency_release) {
       throw UnsupportedClassError(
           name + " task '" + task->id +
               "' is neither periodic (released by _fire) nor started at time 0",
@@ -161,22 +180,24 @@ void validate_independent_tasks_for_policy(const tdg::Graph& graph, const std::s
     }
   }
 
-  for (const tdg::EdgeSpec& edge : graph.edges) {
-    if (edge.is_self_loop() || edge.is_dashed()) {
-      continue;
-    }
-    const tdg::Node* src = graph.find_node(edge.source);
-    const tdg::Node* dst = graph.find_node(edge.target);
-    if (src != nullptr && dst != nullptr) {
-      const auto* dst_task = tdg::as_task(*dst);
-      const auto* src_task = tdg::as_task(*src);
-      if (src_task != nullptr && dst_task != nullptr &&
-          graph.policy_for_core(dst_task->core) == target_policy) {
-        throw UnsupportedClassError(
-            name + " supported class does not include dependency-driven releases: edge " +
-                edge.source + " -> " + edge.target +
-                " connects two tasks (independent periodic/one-shot tasks only)",
-            "edge:" + edge.source + "->" + edge.target);
+  if (!features.allow_dependencies) {
+    for (const tdg::EdgeSpec& edge : graph.edges) {
+      if (edge.is_self_loop() || edge.is_dashed()) {
+        continue;
+      }
+      const tdg::Node* src = graph.find_node(edge.source);
+      const tdg::Node* dst = graph.find_node(edge.target);
+      if (src != nullptr && dst != nullptr) {
+        const auto* dst_task = tdg::as_task(*dst);
+        const auto* src_task = tdg::as_task(*src);
+        if (src_task != nullptr && dst_task != nullptr &&
+            graph.policy_for_core(dst_task->core) == target_policy) {
+          throw UnsupportedClassError(
+              name + " supported class does not include dependency-driven releases: edge " +
+                  edge.source + " -> " + edge.target +
+                  " connects two tasks (independent periodic/one-shot tasks only)",
+              "edge:" + edge.source + "->" + edge.target);
+        }
       }
     }
   }

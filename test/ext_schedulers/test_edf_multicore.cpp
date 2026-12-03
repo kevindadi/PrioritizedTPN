@@ -532,21 +532,8 @@ TEST(EdfMultiCoreTest, RejectsUnsupportedMultiCoreModels) {
   })",
                   "does not include locks");
 
-  // Dependency-driven release between tasks on different cores.
-  expect_rejected(R"({
-    "graph": {"name": "EdfDependencyMultiCore"},
-    "configuration": {"num_cpus": 2, "cores_per_cpu": 1, "policy": "edf",
-                      "periodic": [{"task": "A", "period": 10},
-                                   {"task": "B", "period": 10}]},
-    "nodes": [
-      {"id": "A", "type": "task", "priority": 0, "core": 0,
-       "time": [[1, 1]], "locks": []},
-      {"id": "B", "type": "task", "priority": 0, "core": 1,
-       "time": [[1, 1]], "locks": []}
-    ],
-    "edges": [{"source": "A", "target": "B", "label": "10"}]
-  })",
-                  "dependency-driven releases");
+  // Dependency-driven EDF chains across fixed cores are supported as lock-free
+  // single-in-flight chains and are tested in test_stage2_schedulers_and_locks.cpp.
 
   // Capacity above one (queued jobs are outside the supported class).
   expect_rejected(R"({

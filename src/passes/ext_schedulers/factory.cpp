@@ -125,11 +125,6 @@ class CompositeCoreSchedulerRule final : public engine::ISchedulerRule {
 
   void on_transition_fired(const engine::StateClass& source, std::size_t transition,
                            const petri::Net& net) const override {
-    const int core = transition < transition_core_.size() ? transition_core_[transition] : kControlCore;
-    if (core >= 0) {
-      rule_for(core).on_transition_fired(source, transition, net);
-      return;
-    }
     default_rule_->on_transition_fired(source, transition, net);
     for (const auto& [c, rule] : rules_by_core_) {
       (void)c;

@@ -14,19 +14,52 @@ namespace ptpn::passes::ext {
 
 namespace {
 
-void check_periodic_overlap(const char* label, const std::vector<lower::TaskTrace>& tasks,
-                            const std::vector<int>& task_of_periodic_transition,
-                            const engine::StateClass& source, std::size_t transition) {
-  const int pt = transition < task_of_periodic_transition.size()
-                     ? task_of_periodic_transition[transition]
+void check_release_or_entry_overlap(const char* label, const std::vector<lower::TaskTrace>& tasks,
+                                    const std::vector<int>& task_of_release_transition,
+                                    const engine::StateClass& source, std::size_t transition,
+                                    const petri::Net& net) {
+  const int rt = transition < task_of_release_transition.size()
+                     ? task_of_release_transition[transition]
                      : -1;
-  if (pt >= 0 && pt < static_cast<int>(tasks.size()) &&
-      task_is_in_flight(tasks[static_cast<std::size_t>(pt)], source.marking)) {
+  if (rt >= 0 && rt < static_cast<int>(tasks.size()) &&
+      task_is_in_flight(tasks[static_cast<std::size_t>(rt)], source.marking)) {
     throw UnsupportedClassError(
         std::string(label) + " job layout is ambiguous: task '" +
-            tasks[static_cast<std::size_t>(pt)].name +
+            tasks[static_cast<std::size_t>(rt)].name +
             "' released a new periodic job while the previous job was still in flight",
-        "task:" + tasks[static_cast<std::size_t>(pt)].name);
+        "task:" + tasks[static_cast<std::size_t>(rt)].name);
+  }
+  if (transition >= net.num_transitions()) {
+    return;
+  }
+  for (const petri::PlaceArc& arc : net.post_arcs(TransitionId{transition})) {
+    for (const lower::TaskTrace& task : tasks) {
+      const bool posts_to_entry =
+          !task.entry_places.empty()
+              ? std::find(task.entry_places.begin(), task.entry_places.end(), arc.place) !=
+                    task.entry_places.end()
+              : (arc.place == task.entry_place);
+      if (!posts_to_entry) {
+        continue;
+      }
+      const bool is_own_completion =
+          std::find(task.completion_transitions.begin(), task.completion_transitions.end(),
+                    TransitionId{transition}) != task.completion_transitions.end();
+      if (!is_own_completion && task_is_in_flight(task, source.marking)) {
+        throw UnsupportedClassError(
+            std::string(label) + " job layout is ambiguous: task '" + task.name +
+                "' received a new release while the previous job was still in flight",
+            "task:" + task.name);
+      }
+      if (!is_own_completion && task.entry_places.size() > 1 &&
+          arc.place.is_valid() && arc.place.index() < source.marking.size() &&
+          source.marking[arc.place.index()] > 0) {
+        throw UnsupportedClassError(
+            std::string(label) + " job layout is ambiguous: task '" + task.name +
+                "' received a duplicate join input while a prior input token was still waiting",
+            "task:" + task.name);
+      }
+    }
   }
 }
 
@@ -71,10 +104,12 @@ EdfRule::EdfRule(const petri::Net& net, const lower::LoweringTrace& trace) {
   ReleaseClassOptions options;
   options.label = "EDF";
   options.require_deadline = true;
+  options.allow_dependencies = true;
   ReleaseTaskIndex index = build_release_task_index(net, trace, options);
   tasks_ = std::move(index.tasks);
   task_of_transition_ = std::move(index.task_of_transition);
   task_of_periodic_transition_ = std::move(index.task_of_periodic_transition);
+  task_of_release_transition_ = std::move(index.task_of_release_transition);
 }
 
 int EdfRule::effective_priority(const engine::PolicyContext& /*context*/,
@@ -85,8 +120,9 @@ int EdfRule::effective_priority(const engine::PolicyContext& /*context*/,
 }
 
 void EdfRule::on_transition_fired(const engine::StateClass& source, std::size_t transition,
-                                  const petri::Net& /*net*/) const {
-  check_periodic_overlap("EDF", tasks_, task_of_periodic_transition_, source, transition);
+                                  const petri::Net& net) const {
+  check_release_or_entry_overlap("EDF", tasks_, task_of_release_transition_, source, transition,
+                                 net);
 }
 
 std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet& struct_enabled,
@@ -243,6 +279,7 @@ FifoRule::FifoRule(const petri::Net& net, const lower::LoweringTrace& trace) {
   tasks_ = std::move(index.tasks);
   task_of_transition_ = std::move(index.task_of_transition);
   task_of_periodic_transition_ = std::move(index.task_of_periodic_transition);
+  task_of_release_transition_ = std::move(index.task_of_release_transition);
 }
 
 int FifoRule::effective_priority(const engine::PolicyContext& /*context*/,
@@ -253,8 +290,9 @@ int FifoRule::effective_priority(const engine::PolicyContext& /*context*/,
 }
 
 void FifoRule::on_transition_fired(const engine::StateClass& source, std::size_t transition,
-                                   const petri::Net& /*net*/) const {
-  check_periodic_overlap("FIFO", tasks_, task_of_periodic_transition_, source, transition);
+                                   const petri::Net& net) const {
+  check_release_or_entry_overlap("FIFO", tasks_, task_of_release_transition_, source, transition,
+                                 net);
 }
 
 std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet& struct_enabled,
@@ -431,6 +469,7 @@ LlfRule::LlfRule(const petri::Net& net, const lower::LoweringTrace& trace) {
   tasks_ = std::move(index.tasks);
   task_of_transition_ = std::move(index.task_of_transition);
   task_of_periodic_transition_ = std::move(index.task_of_periodic_transition);
+  task_of_release_transition_ = std::move(index.task_of_release_transition);
 }
 
 int LlfRule::effective_priority(const engine::PolicyContext& /*context*/,
@@ -441,8 +480,9 @@ int LlfRule::effective_priority(const engine::PolicyContext& /*context*/,
 }
 
 void LlfRule::on_transition_fired(const engine::StateClass& source, std::size_t transition,
-                                  const petri::Net& /*net*/) const {
-  check_periodic_overlap("LLF", tasks_, task_of_periodic_transition_, source, transition);
+                                  const petri::Net& net) const {
+  check_release_or_entry_overlap("LLF", tasks_, task_of_release_transition_, source, transition,
+                                 net);
 }
 
 std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet& struct_enabled,

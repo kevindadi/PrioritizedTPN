@@ -36,6 +36,7 @@ class EdfRule final : public engine::ISchedulerRule {
   std::vector<lower::TaskTrace> tasks_;
   std::vector<int> task_of_transition_;
   std::vector<int> task_of_periodic_transition_;
+  std::vector<int> task_of_release_transition_;
 };
 
 class FifoRule final : public engine::ISchedulerRule {
@@ -64,6 +65,7 @@ class FifoRule final : public engine::ISchedulerRule {
   std::vector<lower::TaskTrace> tasks_;
   std::vector<int> task_of_transition_;
   std::vector<int> task_of_periodic_transition_;
+  std::vector<int> task_of_release_transition_;
 };
 
 class LlfRule final : public engine::ISchedulerRule {
@@ -92,6 +94,7 @@ class LlfRule final : public engine::ISchedulerRule {
   std::vector<lower::TaskTrace> tasks_;
   std::vector<int> task_of_transition_;
   std::vector<int> task_of_periodic_transition_;
+  std::vector<int> task_of_release_transition_;
 };
 
 }  // namespace ptpn::passes::ext

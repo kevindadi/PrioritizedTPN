@@ -207,6 +207,18 @@ void MetricsAnalyzer::build_topology() {
         topo.completion_transitions.push_back(tid.index());
       }
     }
+    for (const lower::LockSpanTrace& span : src.lock_spans) {
+      if (!span.is_spin) {
+        continue;
+      }
+      const std::size_t n = std::min(span.request_places.size(), span.acquire_transitions.size());
+      for (std::size_t i = 0; i < n; ++i) {
+        if (span.request_places[i].is_valid() && span.acquire_transitions[i].is_valid()) {
+          topo.spin_wait_places.push_back(span.request_places[i].index());
+          topo.spin_acquire_transitions.push_back(span.acquire_transitions[i].index());
+        }
+      }
+    }
 
     if (src.entry_place.is_valid()) {
       topo.entry_place = src.entry_place.index();
@@ -334,6 +346,24 @@ bool MetricsAnalyzer::task_suspended(const TaskTopology& task, std::size_t v) co
   return false;
 }
 
+bool MetricsAnalyzer::task_spinning(const TaskTopology& task, std::size_t v) const {
+  if (task.spin_wait_places.empty()) {
+    return false;
+  }
+  const std::vector<int>& m = discrete_of_[v]->marking;
+  const engine::TransitionSet& active = discrete_of_[v]->priority_enabled;
+  for (std::size_t i = 0; i < task.spin_wait_places.size(); ++i) {
+    const std::size_t wp = task.spin_wait_places[i];
+    if (wp < m.size() && m[wp] > 0) {
+      if (i >= task.spin_acquire_transitions.size() ||
+          !engine::contains(active, task.spin_acquire_transitions[i])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool MetricsAnalyzer::core_busy(int core, std::size_t v) const {
   if (core < 0) {
     return false;
@@ -341,6 +371,11 @@ bool MetricsAnalyzer::core_busy(int core, std::size_t v) const {
   for (std::size_t t : discrete_of_[v]->priority_enabled) {
     if (t < transition_is_exec_.size() && transition_is_exec_[t] &&
         net_.transition(TransitionId{t}).core == core) {
+      return true;
+    }
+  }
+  for (const TaskTopology& task : tasks_) {
+    if (task.core == core && task_spinning(task, v)) {
       return true;
     }
   }
@@ -723,6 +758,7 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport& report) {
     TimeValue pooled_bcrt;
     TimeValue pooled_interference;
     TimeValue pooled_blocking;
+    TimeValue pooled_spin_wait;
     std::optional<NonCompletionCertificate> pooled_cert;
     std::string pooled_evidence;
     std::string pooled_reason;
@@ -764,6 +800,7 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport& report) {
       pooled_bcrt = time_max(pooled_bcrt, task.bcrt);
       pooled_interference = time_max(pooled_interference, task.worst_interference);
       pooled_blocking = time_max(pooled_blocking, task.worst_blocking);
+      pooled_spin_wait = time_max(pooled_spin_wait, task.worst_spin_wait);
     }
 
     for (std::size_t member : members) {
@@ -790,6 +827,7 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport& report) {
       task.bcrt = pooled_bcrt;
       task.worst_interference = pooled_interference;
       task.worst_blocking = pooled_blocking;
+      task.worst_spin_wait = pooled_spin_wait;
       task.wcrt_interval_tight =
           wcrt_lb_valid_ && is_time_equal(pooled_wcrt, pooled_wcrt_lb);
       task.wcrt_exact = all_wcrt_exact && task.wcrt_interval_tight;
