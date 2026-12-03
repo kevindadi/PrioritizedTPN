@@ -40,7 +40,7 @@ Does `PrioritizedTPN` avoid DBMs during state exploration? **No**—and understa
 
 **Boundary of This Solution**:
 - **Solved**: Per-task `BCRT`, `WCRT`, interference/deadline verdicts, and concrete witnesses over bounded paths (within LP query budget `kMaxLpQueriesPerObjective = 4096`) are **polyhedrally exact**—completely eliminating DBM stopwatch widening on response times.
-- **Not Solved at Raw Graph Level**: Raw SCG state/transition counts, untimed reachability/deadlock checks along unpruned DBM-spurious branches, and periodic starvation cycles requiring more than 2 loop unrolls to refute remain subject to Stage 1 DBM over-approximation.
+- **Not Solved at Raw Graph Level**: Raw SCG state/transition counts, untimed reachability/deadlock checks along unpruned DBM-spurious branches, and uncertified symbolic cycles (which are conservatively reported as undecided rather than claiming proven non-completion; periodic non-completion is certified only via periodic fixed-point LP plus 3-unroll continuous concrete replay) remain subject to Stage 1 DBM over-approximation.
 
 ### 2.3 Concrete Counterexample: `hw_jitter_cancel` (Exact `[11, 11]` vs. UPPAAL `[6, 13]`)
 
