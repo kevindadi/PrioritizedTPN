@@ -1,0 +1,74 @@
+{
+  "graph": {
+    "name": "Exp2_Case3b_ExplicitRequest"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "Req"
+    ],
+    "end": [
+      "H",
+      "L"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "Req",
+      "type": "task",
+      "priority": 3,
+      "core": 0,
+      "time": [
+        [
+          0,
+          0,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          4,
+          4,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": [
+    {
+      "source": "Req",
+      "target": "L",
+      "label": "0"
+    },
+    {
+      "source": "Req",
+      "target": "H",
+      "label": "0"
+    }
+  ]
+}

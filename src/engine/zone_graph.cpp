@@ -61,6 +61,7 @@ StateClass ZoneGraph::vertex(SCVertex v) const
     s.struct_enabled = layout.struct_enabled;
     s.priority_enabled = layout.priority_enabled;
     s.suspended = layout.suspended;
+    s.observer_phase = layout.observer_phase;
     s.clock_vars = layout.clock_vars;
     s.exec_clock_of_transition = layout.exec_clock_of_transition;
     s.susp_clock_of_transition = layout.susp_clock_of_transition;

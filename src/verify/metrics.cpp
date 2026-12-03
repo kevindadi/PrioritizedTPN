@@ -116,6 +116,26 @@ void MetricsAnalyzer::set_symmetry_task_groups(std::vector<std::vector<std::stri
     symmetry_task_groups_ = std::move(groups);
 }
 
+void MetricsAnalyzer::set_suspension_clocks_projected(bool projected)
+{
+    suspension_clocks_projected_ = projected;
+}
+
+void MetricsAnalyzer::set_check_max_suspension(bool enabled)
+{
+    check_max_suspension_ = enabled;
+}
+
+void MetricsAnalyzer::set_suspension_threshold(std::optional<double> threshold)
+{
+    suspension_threshold_ = threshold;
+}
+
+void MetricsAnalyzer::set_suspension_focus_task(std::string task_name)
+{
+    suspension_focus_task_ = std::move(task_name);
+}
+
 void MetricsAnalyzer::flatten_graph()
 {
     num_vertices_ = graph_.num_vertices();
@@ -1186,6 +1206,7 @@ MetricsReport MetricsAnalyzer::analyze()
     }
     compute_locks(report);
     compute_utilisation(report);
+    compute_suspension_metrics(report);
     return report;
 }
 

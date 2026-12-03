@@ -1,0 +1,28 @@
+case_id,target_task,threshold,extra_flags,mode,verdict,verdict_reason,max_continuous_lb,max_continuous_ub,attainment,raw_clock_ub,raw_vs_merged_discrepancy,lp_queries_used,prefix_verified,scg_states,scg_edges,peak_clock_dim,peak_projected_susp_dims,peak_kept_susp_dims,wall_ms_median
+01_deadline_met_susp_violated,L,1.0,,projected_lp,violated,threshold_exceeded_with_witness,2.0,2.0,achievable_max,,False,1,True,5,5,5,1,0,22.963
+01_deadline_met_susp_violated,L,1.0,,keep_susp_clocks,violated,threshold_exceeded_with_witness,2.0,2.0,achievable_max,2.0,False,1,True,5,5,6,0,1,23.041
+01_deadline_met_susp_violated,L,1.0,,passive_observer,violated,threshold_exceeded_with_witness,2.0,2.0,achievable_max,2.0,False,1,True,5,5,6,0,1,22.83
+01_deadline_met_susp_violated,L,2.0,,projected_lp,safe,complete_coverage_within_threshold,2.0,2.0,achievable_max,,False,1,True,5,5,5,1,0,23.104
+01_deadline_met_susp_violated,L,2.0,,keep_susp_clocks,safe,complete_coverage_within_threshold,2.0,2.0,achievable_max,2.0,False,1,True,5,5,6,0,1,23.63
+01_deadline_met_susp_violated,L,2.0,,passive_observer,safe,complete_coverage_within_threshold,2.0,2.0,achievable_max,2.0,False,1,True,5,5,6,0,1,24.383
+02_cumulative_vs_single_max,L,1.0,,projected_lp,safe,complete_coverage_within_threshold,1.0,1.0,achievable_max,,False,1,True,9,9,6,1,0,24.852
+02_cumulative_vs_single_max,L,1.0,,keep_susp_clocks,safe,complete_coverage_within_threshold,1.0,1.0,achievable_max,1.0,False,1,True,9,9,7,0,1,25.574
+02_cumulative_vs_single_max,L,1.0,,passive_observer,safe,complete_coverage_within_threshold,1.0,1.0,achievable_max,1.0,False,1,True,9,9,7,0,1,24.936
+02_cumulative_vs_single_max,L,0.5,,projected_lp,violated,threshold_exceeded_with_witness,1.0,1.0,achievable_max,,False,1,True,9,9,6,1,0,25.093
+02_cumulative_vs_single_max,L,0.5,,keep_susp_clocks,violated,threshold_exceeded_with_witness,1.0,1.0,achievable_max,1.0,False,1,True,9,9,7,0,1,24.325
+02_cumulative_vs_single_max,L,0.5,,passive_observer,violated,threshold_exceeded_with_witness,1.0,1.0,achievable_max,1.0,False,1,True,9,9,7,0,1,24.776
+03a_simultaneous_direct_LH,L,0.0,,projected_lp,safe,complete_coverage_within_threshold,0.0,0.0,achievable_max,,False,0,True,3,2,3,1,0,22.841
+03a_simultaneous_direct_LH,L,0.0,,keep_susp_clocks,safe,complete_coverage_within_threshold,0.0,0.0,achievable_max,,False,0,True,3,2,4,0,1,22.681
+03a_simultaneous_direct_LH,L,0.0,,passive_observer,safe,complete_coverage_within_threshold,0.0,0.0,achievable_max,,False,0,True,3,2,3,1,0,22.851
+03b_explicit_req_LH,L,0.0,,projected_lp,safe,complete_coverage_within_threshold,0.0,0.0,achievable_max,,False,0,True,4,3,3,1,0,23.125
+03b_explicit_req_LH,L,0.0,,keep_susp_clocks,safe,complete_coverage_within_threshold,0.0,0.0,achievable_max,,False,0,True,4,3,4,0,1,24.269
+03b_explicit_req_LH,L,0.0,,passive_observer,safe,complete_coverage_within_threshold,0.0,0.0,achievable_max,,False,0,True,4,3,3,1,0,23.191
+04_zero_duration_merge,L,1.5,,projected_lp,violated,threshold_exceeded_with_witness,2.0,2.0,achievable_max,,False,2,True,7,7,5,1,0,25.806
+04_zero_duration_merge,L,1.5,,keep_susp_clocks,violated,threshold_exceeded_with_witness,2.0,2.0,achievable_max,1.0,True,2,True,7,7,6,0,1,25.086
+04_zero_duration_merge,L,1.5,,passive_observer,violated,threshold_exceeded_with_witness,2.0,2.0,achievable_max,1.0,True,2,True,7,7,6,0,1,25.212
+05_permanent_suspension,L,10.0,,projected_lp,violated,permanent_suspension_certified,20.0,inf,unbounded,,False,6,False,75,95,5,1,0,27.279
+05_permanent_suspension,L,10.0,,keep_susp_clocks,violated,permanent_suspension_certified,20.0,inf,unbounded,4.0,True,6,False,77,98,6,0,1,27.662
+05_permanent_suspension,L,10.0,,passive_observer,violated,permanent_suspension_certified,20.0,inf,unbounded,4.0,True,6,False,75,95,6,1,1,27.814
+05_permanent_suspension,L,10.0,--max-states 2,projected_lp,undecided,graph_truncated,0.0,inf,none,,False,0,True,2,1,5,1,0,21.177
+05_permanent_suspension,L,10.0,--max-states 2,keep_susp_clocks,undecided,graph_truncated,0.0,inf,none,0.0,False,0,True,2,1,6,0,1,20.384
+05_permanent_suspension,L,10.0,--max-states 2,passive_observer,undecided,graph_truncated,0.0,inf,none,0.0,False,0,True,2,1,6,0,1,21.127

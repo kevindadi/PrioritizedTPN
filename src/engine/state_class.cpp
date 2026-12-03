@@ -123,7 +123,8 @@ const char *clock_kind_label(ClockKind kind) noexcept
 
 void build_clock_layout(StateClass &state, std::size_t num_transitions, std::span<const JobClockProbe> probes,
                         bool keep_suspension_clocks, bool include_release_clocks, bool include_laxity_clocks,
-                        std::size_t release_focus)
+                        std::size_t release_focus, std::span<const std::size_t> observer_transitions,
+                        std::uint8_t observer_phase)
 {
     if (include_release_clocks && include_laxity_clocks)
     {
@@ -164,7 +165,10 @@ void build_clock_layout(StateClass &state, std::size_t num_transitions, std::spa
         state.clock_vars.push_back({ClockKind::Execution, t, NO_TASK});
         state.exec_clock_of_transition[t] = exec_idx;
 
-        if (keep_suspension_clocks && contains(state.suspended, t))
+        const bool keep_obs_susp =
+            observer_phase == 2 &&
+            std::find(observer_transitions.begin(), observer_transitions.end(), t) != observer_transitions.end();
+        if ((keep_suspension_clocks || keep_obs_susp) && contains(state.suspended, t))
         {
             const int susp_idx = static_cast<int>(state.clock_vars.size());
             state.clock_vars.push_back({ClockKind::Suspension, t, NO_TASK});
@@ -220,6 +224,7 @@ std::size_t hash_state_class(const StateClass &state) noexcept
     {
         hash_combine(seed, static_cast<std::size_t>(static_cast<long long>(index) + 1));
     }
+    hash_combine(seed, static_cast<std::size_t>(state.observer_phase));
     for (int value : state.zone.raw_matrix())
     {
         hash_combine(seed, int_hash(value));

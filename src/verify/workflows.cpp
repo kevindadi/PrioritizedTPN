@@ -421,6 +421,35 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
         cfg.reduction = upper_bound_merging ? engine::ReductionMode::UpperBound : engine::ReductionMode::None;
         cfg.extrapolation = options.extrapolation;
         cfg.project_suspension_clocks = options.project_suspension_clocks;
+        if (!options.suspension_observer_task.empty())
+        {
+            if (!has_trace)
+            {
+                throw UnsupportedClassError("--suspension-observer requires a lowered TDG trace",
+                                            "option:suspension-observer");
+            }
+            bool found_obs = false;
+            for (const auto &tt : trace.tasks)
+            {
+                if (tt.name == options.suspension_observer_task)
+                {
+                    found_obs = true;
+                    for (const TransitionId tid : tt.exec_transitions)
+                    {
+                        if (tid.is_valid())
+                        {
+                            cfg.suspension_observer_transitions.push_back(tid.index());
+                        }
+                    }
+                }
+            }
+            if (!found_obs)
+            {
+                throw UnsupportedClassError("suspension observer target '" + options.suspension_observer_task +
+                                                "' not found in analysis results",
+                                            "task:" + options.suspension_observer_task);
+            }
+        }
         cfg.time_horizon = options.time_horizon;
         cfg.completion_observation = need_metrics && observation_exact_graph && has_trace && response_dominance;
         cfg.saturate_observation = !focused_response;
@@ -463,6 +492,12 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             analyzer.set_graph_truncated(stats.truncated);
             analyzer.set_certified_deadlock_vertex(stats.certified_deadlock_vertex);
             analyzer.set_periodic_certification(options.certify_periodic);
+            analyzer.set_lp_query_budget(options.lp_query_budget);
+            analyzer.set_suspension_clocks_projected(options.project_suspension_clocks);
+            analyzer.set_check_max_suspension(options.check_max_suspension);
+            analyzer.set_suspension_threshold(options.max_suspension_threshold);
+            analyzer.set_suspension_focus_task(options.max_suspension_task.empty() ? options.suspension_observer_task
+                                                                                   : options.max_suspension_task);
             analyzer.set_overflowed_places(stats.overflowed_places);
             if (options.time_horizon.has_value())
             {

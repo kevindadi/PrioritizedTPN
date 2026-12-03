@@ -494,7 +494,8 @@ void StateClassExplorer::recompute_sets(StateClass &state, const TransitionSet &
 void StateClassExplorer::build_layout(StateClass &state) const
 {
     build_clock_layout(state, net_.num_transitions(), probes_, !config_.project_suspension_clocks,
-                       include_release_clocks(), firing_rule_->uses_laxity_clocks(), config_.response_dominance_task);
+                       include_release_clocks(), firing_rule_->uses_laxity_clocks(), config_.response_dominance_task,
+                       config_.suspension_observer_transitions, state.observer_phase);
 }
 
 DBM StateClassExplorer::build_initial_zone(const StateClass &state) const
@@ -896,6 +897,50 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         StateClass successor;
         successor.marking = marking;
         recompute_sets(successor, branch.active);
+        if (!config_.suspension_observer_transitions.empty())
+        {
+            const auto contains_any = [&](const TransitionSet &set) {
+                for (const std::size_t obs_t : config_.suspension_observer_transitions)
+                {
+                    if (contains(set, obs_t))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const bool fired_obs =
+                std::find(config_.suspension_observer_transitions.begin(), config_.suspension_observer_transitions.end(),
+                          t) != config_.suspension_observer_transitions.end();
+            if (!fired_obs && contains_any(successor.struct_enabled))
+            {
+                bool pos_service = elapsed.observer_phase >= 1;
+                if (!pos_service)
+                {
+                    for (const std::size_t obs_t : config_.suspension_observer_transitions)
+                    {
+                        if (contains(elapsed.priority_enabled, obs_t) && elapsed.has_exec_clock(obs_t) &&
+                            fired.get_constraint(static_cast<std::size_t>(elapsed.exec_index(obs_t)), 0) > 0)
+                        {
+                            pos_service = true;
+                            break;
+                        }
+                    }
+                }
+                if (!pos_service)
+                {
+                    successor.observer_phase = 0;
+                }
+                else if (contains_any(successor.priority_enabled))
+                {
+                    successor.observer_phase = 1;
+                }
+                else if (contains_any(successor.suspended))
+                {
+                    successor.observer_phase = 2;
+                }
+            }
+        }
         build_layout(successor);
         build_successor_zone(successor, fired, elapsed, t);
         if (!apply_branch_constraints(successor, branch.constraints))

@@ -1363,4 +1363,196 @@ PeriodicCycleLpResult solve_scg_periodic_cycle_lp(const petri::Net &net, const e
     return result;
 }
 
+SuspensionEpisodeLpResult solve_scg_suspension_episode_lp(
+    const petri::Net &net, const engine::ZoneGraph &graph, const lower::LoweringTrace *trace,
+    std::size_t start_compact_id, const std::vector<ScgPathStep> &steps,
+    const std::vector<std::size_t> &prior_active_indices, const std::vector<std::size_t> &episode_offcore_indices,
+    const std::vector<std::size_t> &zero_merge_indices, std::optional<double> threshold)
+{
+    SuspensionEpisodeLpResult result;
+    const std::size_t n_steps = steps.size();
+    if (n_steps == 0 || prior_active_indices.empty() || episode_offcore_indices.empty())
+    {
+        return result;
+    }
+
+    ScgPathLpContext ctx = build_scg_path_lp(net, graph, trace, start_compact_id, steps, std::nullopt);
+    if (!ctx.valid)
+    {
+        return result;
+    }
+
+    for (std::size_t s : zero_merge_indices)
+    {
+        if (s >= n_steps)
+        {
+            return result;
+        }
+        SparseRow zero_row;
+        zero_row.cols = {static_cast<int>(s)};
+        zero_row.coeffs = {1.0};
+        zero_row.lower = 0.0;
+        zero_row.upper = 0.0;
+        ctx.lp.rows.push_back(std::move(zero_row));
+    }
+
+    auto sum_indices = [&](const std::vector<double> &primal, const std::vector<std::size_t> &indices) -> double {
+        double total = 0.0;
+        for (std::size_t s : indices)
+        {
+            if (s < primal.size())
+            {
+                total += primal[s];
+            }
+        }
+        return total;
+    };
+
+    LinearProgram lp_w = ctx.lp;
+    lp_w.obj.assign(lp_w.num_vars, 0.0);
+    for (std::size_t s : episode_offcore_indices)
+    {
+        if (s >= n_steps)
+        {
+            return result;
+        }
+        lp_w.obj[s] = 1.0;
+    }
+    lp_w.maximize = true;
+
+    const SolveResult opt_w = solve_linear_program(lp_w);
+
+    LinearProgram lp_h = ctx.lp;
+    lp_h.obj.assign(lp_h.num_vars, 0.0);
+    for (std::size_t s : prior_active_indices)
+    {
+        if (s >= n_steps)
+        {
+            return result;
+        }
+        lp_h.obj[s] = 1.0;
+    }
+    lp_h.maximize = true;
+
+    if (opt_w.unbounded)
+    {
+        SolveResult sol_h = solve_linear_program(lp_h);
+        if (sol_h.unbounded)
+        {
+            SparseRow cap_row;
+            cap_row.cols.reserve(n_steps);
+            cap_row.coeffs.assign(n_steps, 1.0);
+            for (std::size_t s = 0; s < n_steps; ++s)
+            {
+                cap_row.cols.push_back(static_cast<int>(s));
+            }
+            cap_row.upper = 1e6;
+            lp_h.rows.push_back(std::move(cap_row));
+            sol_h = solve_linear_program(lp_h);
+        }
+        if (sol_h.optimal && sol_h.objective > 1e-9 && sol_h.primal.size() >= n_steps)
+        {
+            result.feasible = true;
+            result.unbounded = true;
+            result.max_duration = std::numeric_limits<double>::infinity();
+            result.witness_duration = std::numeric_limits<double>::infinity();
+            result.prior_service = sol_h.objective;
+            result.attainment = "unbounded";
+            result.step_durations.assign(sol_h.primal.begin(), sol_h.primal.begin() + static_cast<std::ptrdiff_t>(n_steps));
+        }
+        return result;
+    }
+
+    if (!opt_w.optimal || opt_w.primal.size() < n_steps)
+    {
+        return result;
+    }
+
+    const double w_opt = std::max(0.0, opt_w.objective);
+    const double h_at_opt = sum_indices(opt_w.primal, prior_active_indices);
+    if (h_at_opt > 1e-6)
+    {
+        result.feasible = true;
+        result.unbounded = false;
+        result.max_duration = w_opt;
+        result.witness_duration = w_opt;
+        result.prior_service = h_at_opt;
+        result.attainment = "achievable_max";
+        result.step_durations.assign(opt_w.primal.begin(), opt_w.primal.begin() + static_cast<std::ptrdiff_t>(n_steps));
+        return result;
+    }
+
+    // Check whether positive prior service is feasible anywhere along this path.
+    SolveResult sol_pos = solve_linear_program(lp_h);
+    if (sol_pos.unbounded)
+    {
+        SparseRow cap_row;
+        cap_row.cols.reserve(n_steps);
+        cap_row.coeffs.assign(n_steps, 1.0);
+        for (std::size_t s = 0; s < n_steps; ++s)
+        {
+            cap_row.cols.push_back(static_cast<int>(s));
+        }
+        cap_row.upper = 1e6;
+        LinearProgram lp_h_cap = lp_h;
+        lp_h_cap.rows.push_back(std::move(cap_row));
+        sol_pos = solve_linear_program(lp_h_cap);
+    }
+    if (!sol_pos.optimal || sol_pos.objective <= 1e-6 || sol_pos.primal.size() < n_steps)
+    {
+        // Pure pre-service waiting; positive prior service is infeasible.
+        return result;
+    }
+
+    // Check whether exact w_opt can be attained while keeping H_before strictly positive
+    // beyond solver feasibility tolerance (1e-6).
+    LinearProgram lp_att = lp_h;
+    SparseRow w_floor_row;
+    for (std::size_t s : episode_offcore_indices)
+    {
+        w_floor_row.cols.push_back(static_cast<int>(s));
+        w_floor_row.coeffs.push_back(1.0);
+    }
+    w_floor_row.lower = w_opt;
+    lp_att.rows.push_back(std::move(w_floor_row));
+    const SolveResult sol_att = solve_linear_program(lp_att);
+    if (sol_att.optimal && sol_att.objective > 1e-6 && sol_att.primal.size() >= n_steps)
+    {
+        const double w_att = sum_indices(sol_att.primal, episode_offcore_indices);
+        result.feasible = true;
+        result.unbounded = false;
+        result.max_duration = w_opt;
+        result.witness_duration = w_att;
+        result.prior_service = sol_att.objective;
+        result.attainment = "achievable_max";
+        result.step_durations.assign(sol_att.primal.begin(),
+                                     sol_att.primal.begin() + static_cast<std::ptrdiff_t>(n_steps));
+        return result;
+    }
+
+    // Strict supremum: take convex combination d_wit = (1 - lambda) * d_opt + lambda * d_pos
+    // so the witness strictly satisfies H_before > 0 while exceeding `threshold` if w_opt > threshold.
+    const double w_at_pos = sum_indices(sol_pos.primal, episode_offcore_indices);
+    const double gap = std::max(1e-9, w_opt - w_at_pos);
+    double lambda = 1e-4;
+    if (threshold.has_value() && w_opt > *threshold + 1e-9)
+    {
+        lambda = std::clamp((w_opt - *threshold) / (2.0 * gap), 1e-7, 0.5);
+    }
+
+    std::vector<double> d_wit(n_steps, 0.0);
+    for (std::size_t s = 0; s < n_steps; ++s)
+    {
+        d_wit[s] = (1.0 - lambda) * opt_w.primal[s] + lambda * sol_pos.primal[s];
+    }
+    result.feasible = true;
+    result.unbounded = false;
+    result.max_duration = w_opt;
+    result.witness_duration = sum_indices(d_wit, episode_offcore_indices);
+    result.prior_service = sum_indices(d_wit, prior_active_indices);
+    result.attainment = "supremum";
+    result.step_durations = std::move(d_wit);
+    return result;
+}
+
 } // namespace ptpn::verify

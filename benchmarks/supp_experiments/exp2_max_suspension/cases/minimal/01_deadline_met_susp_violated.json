@@ -1,0 +1,63 @@
+{
+  "graph": {
+    "name": "Exp2_Case1_DeadlineMetThresholdExceeded"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "L"
+    ],
+    "end": [
+      "L",
+      "H"
+    ],
+    "periodic": [
+      {
+        "task": "L",
+        "period": 20,
+        "offset": 0
+      },
+      {
+        "task": "H",
+        "period": 20,
+        "offset": 1
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "deadline": 7,
+      "time": [
+        [
+          4,
+          4,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "deadline": 3,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": []
+}

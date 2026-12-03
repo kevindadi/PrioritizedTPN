@@ -44,10 +44,15 @@ struct AnalysisOptions
 
     std::optional<int> time_horizon;
     std::size_t max_states = 500000;
+    std::size_t lp_query_budget = 4096;
     engine::ResourceBudget budget;
 
     std::string priority_wcrt_task;
     std::string response_dominance_task;
+    bool check_max_suspension = false;
+    std::optional<double> max_suspension_threshold;
+    std::string max_suspension_task;
+    std::string suspension_observer_task;
 };
 
 struct AnalysisWorkflowResult

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "engine/zone_graph.h"
@@ -69,6 +70,30 @@ PeriodicCycleLpResult solve_scg_periodic_cycle_lp(const petri::Net &net, const e
                                                   const std::vector<ScgPathStep> &prefix_steps,
                                                   const std::vector<ScgPathStep> &cycle_steps,
                                                   const std::vector<double> &cycle_weights = {});
+
+struct SuspensionEpisodeLpResult
+{
+    bool feasible = false;
+    bool unbounded = false;
+    double max_duration = 0.0;
+    double witness_duration = 0.0;
+    double prior_service = 0.0;
+    std::string attainment = "none"; // none | achievable_max | supremum | unbounded
+    std::vector<double> step_durations;
+};
+
+// Solves a single-episode continuous suspension LP over a complete ZoneGraph path
+// starting at an initial vertex `start_compact_id`:
+//   - constrains zero-duration merged scheduling transitions (`zero_merge_indices`) to d_s == 0
+//   - maximizes W = sum_{s in episode_offcore_indices} d_s
+//   - enforces strict positive prior service H_before = sum_{s in prior_active_indices} d_s > 0
+//   - distinguishes achievable maxima from strict suprema (`H_before -> 0+`) and
+//     produces a concrete LP-feasible witness with H_before > 0 whenever possible.
+SuspensionEpisodeLpResult solve_scg_suspension_episode_lp(
+    const petri::Net &net, const engine::ZoneGraph &graph, const lower::LoweringTrace *trace,
+    std::size_t start_compact_id, const std::vector<ScgPathStep> &steps,
+    const std::vector<std::size_t> &prior_active_indices, const std::vector<std::size_t> &episode_offcore_indices,
+    const std::vector<std::size_t> &zero_merge_indices, std::optional<double> threshold = std::nullopt);
 
 // Independently replays `prefix_steps` followed by `unrolls` repetitions of
 // `cycle_steps` using concrete continuous clock valuations and step durations.

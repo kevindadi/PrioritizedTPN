@@ -88,6 +88,7 @@ add_library(ptpn_verify STATIC
   src/verify/metrics.cpp
   src/verify/metrics_timing.cpp
   src/verify/metrics_deadlock.cpp
+  src/verify/metrics_suspension.cpp
   src/verify/allocation.cpp
   src/verify/workflows.cpp
 )

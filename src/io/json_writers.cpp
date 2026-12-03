@@ -365,6 +365,10 @@ std::string format_metrics_json(const verify::MetricsReport &report)
     out << "  \"lowering_ms\": " << report.lowering_ms << ",\n";
     out << "  \"exploration_ms\": " << report.exploration_ms << ",\n";
     out << "  \"metrics_ms\": " << report.metrics_ms << ",\n";
+    out << "  \"suspension_clocks_projected\": " << (report.suspension_clocks_projected ? "true" : "false") << ",\n";
+    out << "  \"peak_projected_suspension_dims\": " << report.peak_projected_suspension_dims << ",\n";
+    out << "  \"peak_kept_suspension_dims\": " << report.peak_kept_suspension_dims << ",\n";
+    out << "  \"states_with_projected_suspension\": " << report.states_with_projected_suspension << ",\n";
     out << "  \"bounded\": " << (report.bounded ? "true" : "false") << ",\n";
     out << "  \"schedulable\": ";
     if (!report.deadlock_analysis_certified ||
@@ -487,6 +491,51 @@ std::string format_metrics_json(const verify::MetricsReport &report)
                     << "\", \"duration\": " << t.worst_case_trace[step].duration << "}";
             }
             out << "],\n";
+        }
+        if (t.suspension.evaluated)
+        {
+            nlohmann::json susp_json;
+            susp_json["evaluated"] = true;
+            susp_json["has_threshold"] = t.suspension.has_threshold;
+            susp_json["threshold"] = t.suspension.has_threshold ? nlohmann::json(t.suspension.threshold) : nlohmann::json(nullptr);
+            susp_json["max_continuous_ub"] =
+                t.suspension.max_continuous_ub_infinite
+                    ? nlohmann::json("inf")
+                    : (t.suspension.has_max_continuous_ub ? nlohmann::json(t.suspension.max_continuous_ub)
+                                                          : nlohmann::json(nullptr));
+            susp_json["max_continuous_lb"] =
+                t.suspension.has_max_continuous_lb ? nlohmann::json(t.suspension.max_continuous_lb)
+                                                   : nlohmann::json(nullptr);
+            susp_json["attainment"] = t.suspension.attainment;
+            susp_json["raw_clock_ub"] =
+                t.suspension.has_raw_clock_ub ? nlohmann::json(t.suspension.raw_clock_ub) : nlohmann::json(nullptr);
+            susp_json["raw_vs_merged_discrepancy"] = t.suspension.raw_vs_merged_discrepancy;
+            susp_json["ongoing_violation_found"] = t.suspension.ongoing_violation_found;
+            susp_json["permanent_suspension_certified"] = t.suspension.permanent_suspension_certified;
+            susp_json["lp_queries_used"] = t.suspension.lp_queries_used;
+            susp_json["prefix_verified"] = t.suspension.prefix_verified;
+            susp_json["verdict"] = verify::suspension_verdict_to_string(t.suspension.verdict);
+            susp_json["verdict_reason"] = t.suspension.verdict_reason;
+            if (t.suspension.witness.has_value())
+            {
+                nlohmann::json wit;
+                wit["ongoing"] = t.suspension.witness->ongoing;
+                wit["permanent"] = t.suspension.witness->permanent;
+                wit["unbounded"] = t.suspension.witness->unbounded;
+                wit["duration"] = t.suspension.witness->unbounded ? nlohmann::json("inf")
+                                                                  : nlohmann::json(t.suspension.witness->duration);
+                wit["prior_service"] = t.suspension.witness->prior_service;
+                wit["attainment"] = t.suspension.witness->attainment;
+                wit["segment_transition"] = t.suspension.witness->segment_transition;
+                nlohmann::json wsteps = nlohmann::json::array();
+                for (const auto &ws : t.suspension.witness->steps)
+                {
+                    wsteps.push_back({{"transition", ws.transition}, {"duration", ws.duration}});
+                }
+                wit["steps"] = std::move(wsteps);
+                susp_json["witness"] = std::move(wit);
+            }
+            out << "      \"suspension\": " << susp_json.dump() << ",\n";
         }
         out << "      \"local_deadlock\": "
             << (t.local_deadlock ? "true" : (report.periodic_certification ? "null" : "false")) << ",\n";
@@ -1122,6 +1171,27 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
         {
             entry["witness"] = task.worst_case_path;
         }
+        if (task.suspension.evaluated)
+        {
+            nlohmann::json susp_json;
+            susp_json["verdict"] = verify::suspension_verdict_to_string(task.suspension.verdict);
+            susp_json["verdict_reason"] = task.suspension.verdict_reason;
+            susp_json["threshold"] =
+                task.suspension.has_threshold ? nlohmann::json(task.suspension.threshold) : nlohmann::json(nullptr);
+            susp_json["max_continuous_ub"] =
+                task.suspension.max_continuous_ub_infinite
+                    ? nlohmann::json("inf")
+                    : (task.suspension.has_max_continuous_ub ? nlohmann::json(task.suspension.max_continuous_ub)
+                                                          : nlohmann::json(nullptr));
+            susp_json["max_continuous_lb"] =
+                task.suspension.has_max_continuous_lb ? nlohmann::json(task.suspension.max_continuous_lb)
+                                                   : nlohmann::json(nullptr);
+            susp_json["attainment"] = task.suspension.attainment;
+            susp_json["lp_queries_used"] = task.suspension.lp_queries_used;
+            susp_json["prefix_verified"] = task.suspension.prefix_verified;
+            susp_json["raw_vs_merged_discrepancy"] = task.suspension.raw_vs_merged_discrepancy;
+            entry["suspension"] = std::move(susp_json);
+        }
         task_results.push_back(std::move(entry));
 
         if (task.has_deadline && task.verdict == verify::DeadlineVerdict::Misses)
@@ -1250,6 +1320,10 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     analysis["lowering_ms"] = report.lowering_ms;
     analysis["exploration_ms"] = report.exploration_ms;
     analysis["metrics_ms"] = report.metrics_ms;
+    analysis["suspension_clocks_projected"] = report.suspension_clocks_projected;
+    analysis["peak_projected_suspension_dims"] = report.peak_projected_suspension_dims;
+    analysis["peak_kept_suspension_dims"] = report.peak_kept_suspension_dims;
+    analysis["states_with_projected_suspension"] = report.states_with_projected_suspension;
     analysis["deadlock"] = report.response_task.empty() ? nlohmann::json(deadlock) : nlohmann::json(nullptr);
     analysis["deadlock_states"] =
         report.response_task.empty() ? nlohmann::json(report.deadlock_states.size()) : nlohmann::json(nullptr);

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <string>
@@ -128,6 +129,7 @@ struct StateClass
     TransitionSet struct_enabled;
     TransitionSet priority_enabled;
     TransitionSet suspended;
+    std::uint8_t observer_phase = 0;
 
     double elapsed_time = 0.0;
     std::size_t id = 0;
@@ -207,7 +209,8 @@ struct StateClass
 
 void build_clock_layout(StateClass &state, std::size_t num_transitions, std::span<const JobClockProbe> probes = {},
                         bool keep_suspension_clocks = false, bool include_release_clocks = false,
-                        bool include_laxity_clocks = false, std::size_t release_focus = NO_TASK);
+                        bool include_laxity_clocks = false, std::size_t release_focus = NO_TASK,
+                        std::span<const std::size_t> observer_transitions = {}, std::uint8_t observer_phase = 0);
 
 struct MarkingHash
 {

@@ -1,0 +1,17 @@
+{
+  "experiment": "Exp2_Max_Continuous_Suspension",
+  "git_commit": "738daa0896f31c8e7cb1819284c7fdd9b6ca5eb0",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python_version": "3.12.7",
+  "ptpn_rel": "build-vs/Release/ptpn.exe",
+  "time_unit": "abstract integer time unit matching input JSON",
+  "warmup_runs": 1,
+  "measured_repeats": 5,
+  "timeout_sec": 30.0,
+  "romeo": {
+    "available": false,
+    "binary": null,
+    "version": null,
+    "exit_status": "not_installed_ptpn_three_mode_comparison_only"
+  }
+}

@@ -51,6 +51,7 @@ struct ExplorationConfig
     ReductionMode reduction = ReductionMode::None;
     bool extrapolation = false;
     bool project_suspension_clocks = true;
+    std::vector<std::size_t> suspension_observer_transitions;
     std::optional<int> time_horizon;
     bool completion_observation = false;
     bool saturate_observation = true;

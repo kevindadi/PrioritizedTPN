@@ -145,6 +145,16 @@ class AnalyzeCommand final : public CommandHandler
         app_->add_flag("--extrapolation", extrapolation_, "Enable k-extrapolation of clock zones");
         app_->add_flag("--keep-suspension-clocks", keep_suspension_clocks_,
                        "Keep suspension clocks w_t in the state-class DBM");
+        app_->add_flag("--check-max-suspension", check_max_suspension_,
+                       "Evaluate max continuous post-service suspension intervals and threshold verdicts");
+        app_->add_option("--max-suspension-threshold", max_suspension_threshold_,
+                         "Strict threshold theta for continuous suspension violation (> theta)")
+            ->check(CLI::NonNegativeNumber);
+        app_->add_option("--max-suspension-task", max_suspension_task_,
+                         "Restrict continuous suspension check to a single task");
+        app_->add_option("--suspension-observer", suspension_observer_task_,
+                         "Track passive post-service suspension clock for a target task in the DBM");
+        app_->add_option("--lp-budget", lp_query_budget_, "Maximum path-LP queries per window/episode analysis");
         app_->add_option("--horizon", time_horizon_, "WCRT time horizon bound")->check(CLI::NonNegativeNumber);
         app_->add_option("--tie", tie_mode_, "Equal-priority tie handling: fifo or arbitrary")
             ->check(CLI::IsMember({"fifo", "arbitrary"}));
@@ -246,6 +256,12 @@ class AnalyzeCommand final : public CommandHandler
         opts.tie_mode = petri::parse_tie_mode(tie_mode_);
         opts.extrapolation = extrapolation_;
         opts.project_suspension_clocks = !keep_suspension_clocks_;
+        opts.check_max_suspension = check_max_suspension_ || max_suspension_threshold_.has_value() ||
+                                    !max_suspension_task_.empty() || !suspension_observer_task_.empty();
+        opts.max_suspension_threshold = max_suspension_threshold_;
+        opts.max_suspension_task = max_suspension_task_;
+        opts.suspension_observer_task = suspension_observer_task_;
+        opts.lp_query_budget = lp_query_budget_;
         opts.completion_observation = !no_exact_wcrt_;
         opts.stop_on_miss = stop_on_miss_;
         opts.certify_periodic = certify_periodic_;
@@ -307,6 +323,11 @@ class AnalyzeCommand final : public CommandHandler
     std::string reduction_ = "none";
     bool extrapolation_ = false;
     bool keep_suspension_clocks_ = false;
+    bool check_max_suspension_ = false;
+    std::optional<double> max_suspension_threshold_;
+    std::string max_suspension_task_;
+    std::string suspension_observer_task_;
+    std::size_t lp_query_budget_ = 4096;
     std::optional<int> time_horizon_;
     std::string tie_mode_ = "fifo";
     bool no_exact_wcrt_ = false;

@@ -43,6 +43,7 @@ std::uint64_t hash_layout_fields(const StateClass &s) noexcept
     h = mix64(h, hash_ints(s.susp_clock_of_transition));
     h = mix64(h, hash_ints(s.release_clock_of_task));
     h = mix64(h, hash_ints(s.laxity_clock_of_task));
+    h = mix64(h, static_cast<std::uint64_t>(s.observer_phase));
     return h;
 }
 
@@ -50,6 +51,7 @@ bool layout_matches(const DiscreteLayout &layout, const StateClass &state) noexc
 {
     return layout.marking == state.marking && layout.struct_enabled == state.struct_enabled &&
            layout.priority_enabled == state.priority_enabled && layout.suspended == state.suspended &&
+           layout.observer_phase == state.observer_phase &&
            layout.clock_vars == state.clock_vars && layout.exec_clock_of_transition == state.exec_clock_of_transition &&
            layout.susp_clock_of_transition == state.susp_clock_of_transition &&
            layout.release_clock_of_task == state.release_clock_of_task &&
@@ -110,6 +112,7 @@ std::uint32_t DiscreteLayoutTable::intern(const StateClass &state)
     entry.struct_enabled = state.struct_enabled;
     entry.priority_enabled = state.priority_enabled;
     entry.suspended = state.suspended;
+    entry.observer_phase = state.observer_phase;
     entry.clock_vars = state.clock_vars;
     entry.exec_clock_of_transition = state.exec_clock_of_transition;
     entry.susp_clock_of_transition = state.susp_clock_of_transition;

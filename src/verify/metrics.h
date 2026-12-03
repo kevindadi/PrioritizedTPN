@@ -70,6 +70,27 @@ enum class Schedulability
     }
 }
 
+enum class SuspensionVerdict
+{
+    Safe,
+    Violated,
+    Undecided,
+};
+
+[[nodiscard]] inline const char *suspension_verdict_to_string(SuspensionVerdict verdict) noexcept
+{
+    switch (verdict)
+    {
+    case SuspensionVerdict::Safe:
+        return "safe";
+    case SuspensionVerdict::Violated:
+        return "violated";
+    case SuspensionVerdict::Undecided:
+    default:
+        return "undecided";
+    }
+}
+
 struct NonCompletionStep
 {
     std::size_t transition_id = 0;
@@ -81,6 +102,41 @@ struct WitnessStep
 {
     std::string transition;
     double duration = 0.0;
+};
+
+struct SuspensionEpisodeWitness
+{
+    bool ongoing = false;
+    bool permanent = false;
+    bool unbounded = false;
+    double duration = 0.0;
+    double prior_service = 0.0;
+    std::string attainment = "none";
+    std::string segment_transition;
+    std::vector<WitnessStep> steps;
+};
+
+struct SuspensionMetrics
+{
+    bool evaluated = false;
+    bool has_threshold = false;
+    double threshold = 0.0;
+    bool has_max_continuous_ub = false;
+    bool max_continuous_ub_infinite = false;
+    double max_continuous_ub = 0.0;
+    bool has_max_continuous_lb = false;
+    double max_continuous_lb = 0.0;
+    std::string attainment = "none";
+    bool has_raw_clock_ub = false;
+    double raw_clock_ub = 0.0;
+    bool raw_vs_merged_discrepancy = false;
+    bool ongoing_violation_found = false;
+    bool permanent_suspension_certified = false;
+    std::size_t lp_queries_used = 0;
+    bool prefix_verified = true;
+    SuspensionVerdict verdict = SuspensionVerdict::Undecided;
+    std::string verdict_reason;
+    std::optional<SuspensionEpisodeWitness> witness;
 };
 
 struct NonCompletionCertificate
@@ -152,6 +208,7 @@ struct TaskMetrics
         long long cycle_duration = 0;
     };
     std::optional<PeriodicCertificate> periodic_certificate;
+    SuspensionMetrics suspension;
 };
 
 struct LockMetrics
@@ -224,6 +281,10 @@ struct MetricsReport
     double lowering_ms = 0.0;
     double exploration_ms = 0.0;
     double metrics_ms = 0.0;
+    bool suspension_clocks_projected = true;
+    std::size_t peak_projected_suspension_dims = 0;
+    std::size_t peak_kept_suspension_dims = 0;
+    std::size_t states_with_projected_suspension = 0;
     bool truncated = false;
 
     HorizonInfo horizon;
@@ -299,6 +360,10 @@ class MetricsAnalyzer
     void set_periodic_certification(bool enabled);
     void set_overflowed_places(std::span<const PlaceId> places);
     void set_symmetry_task_groups(std::vector<std::vector<std::string>> groups);
+    void set_suspension_clocks_projected(bool projected);
+    void set_check_max_suspension(bool enabled);
+    void set_suspension_threshold(std::optional<double> threshold);
+    void set_suspension_focus_task(std::string task_name);
 
     [[nodiscard]] MetricsReport analyze();
 
@@ -385,6 +450,10 @@ class MetricsAnalyzer
     bool periodic_certification_ = false;
     std::vector<PlaceId> overflowed_places_;
     std::vector<std::vector<std::string>> symmetry_task_groups_;
+    bool suspension_clocks_projected_ = true;
+    bool check_max_suspension_ = false;
+    std::optional<double> suspension_threshold_;
+    std::string suspension_focus_task_;
     std::vector<engine::JobClockProbe> probes_;
 
     std::size_t num_vertices_ = 0;
@@ -423,6 +492,7 @@ class MetricsAnalyzer
     void compute_local_deadlocks(MetricsReport &report);
     void compute_locks(MetricsReport &report);
     void compute_utilisation(MetricsReport &report);
+    void compute_suspension_metrics(MetricsReport &report);
 
     [[nodiscard]] CompletionObservation observe_completions(const TaskTopology &task, int cap) const;
     [[nodiscard]] std::vector<std::string> build_witness_path(const std::vector<std::size_t> &release_states,
