@@ -1,0 +1,27 @@
+{
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "edf",
+    "start": ["A"],
+    "periodic": [{"task": "E", "period": 100, "offset": 3, "jitter": 0}],
+    "chains": [{"id": "e2e", "tasks": ["A", "C", "D"], "deadline": 7}]
+  },
+  "nodes": [
+    {"id": "A", "type": "task", "core": 0, "deadline": 5, "time": [[1, 1]]},
+    {"id": "F", "type": "fork"},
+    {"id": "B", "type": "task", "core": 0, "deadline": 10, "time": [[2, 2]]},
+    {"id": "C", "type": "task", "core": 1, "deadline": 10, "time": [[4, 4]]},
+    {"id": "J", "type": "join"},
+    {"id": "D", "type": "task", "core": 0, "deadline": 4, "time": [[2, 2]]},
+    {"id": "E", "type": "task", "core": 0, "deadline": 20, "time": [[4, 4]]}
+  ],
+  "edges": [
+    {"source": "A", "target": "F"},
+    {"source": "F", "target": "B"},
+    {"source": "F", "target": "C"},
+    {"source": "B", "target": "J"},
+    {"source": "C", "target": "J"},
+    {"source": "J", "target": "D"}
+  ]
+}

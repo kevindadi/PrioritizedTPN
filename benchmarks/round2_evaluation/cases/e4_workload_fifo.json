@@ -1,0 +1,18 @@
+{
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fifo",
+    "periodic": [
+      {"task": "T_mid", "period": 12, "offset": 0, "jitter": 0},
+      {"task": "T_urgent", "period": 12, "offset": 1, "jitter": 1},
+      {"task": "T_long", "period": 24, "offset": 0, "jitter": 0}
+    ]
+  },
+  "nodes": [
+    {"id": "T_mid", "type": "task", "core": 0, "priority": 10, "deadline": 8, "time": [[4, 4]]},
+    {"id": "T_urgent", "type": "task", "core": 0, "priority": 5, "deadline": 4, "time": [[2, 2]]},
+    {"id": "T_long", "type": "task", "core": 0, "priority": 1, "deadline": 16, "time": [[5, 5]]}
+  ],
+  "edges": []
+}

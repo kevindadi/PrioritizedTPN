@@ -1,0 +1,22 @@
+{
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["A"],
+    "periodic": [{"task": "H", "period": 2, "offset": 5, "jitter": 0}]
+  },
+  "nodes": [
+    {"id": "A", "type": "task", "core": 0, "priority": 10, "time": [[1, 1]]},
+    {"id": "B_ok", "type": "task", "core": 0, "priority": 5, "time": [[1, 1]]},
+    {"id": "B_bad", "type": "task", "core": 0, "priority": 5, "time": [[3, 3]]},
+    {"id": "H", "type": "task", "core": 0, "priority": 10, "deadline": 2, "time": [[2, 2]]},
+    {"id": "L", "type": "task", "core": 0, "priority": 1, "deadline": 5, "time": [[2, 2]]}
+  ],
+  "edges": [
+    {"source": "A", "target": "B_ok", "kind": "branch"},
+    {"source": "A", "target": "B_bad", "kind": "branch"},
+    {"source": "B_ok", "target": "L"},
+    {"source": "B_bad", "target": "L"}
+  ]
+}

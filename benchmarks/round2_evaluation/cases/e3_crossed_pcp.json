@@ -1,0 +1,17 @@
+{
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "pcp",
+    "shared_locks": ["mutex1", "mutex2"],
+    "start": ["Start0", "T1"]
+  },
+  "nodes": [
+    {"id": "Start0", "type": "task", "core": 0, "priority": 20, "locks": [], "time": [[0, 0]]},
+    {"id": "T1", "type": "task", "core": 0, "priority": 5, "locks": ["mutex1", "mutex2"],
+     "time": [[0, 0], [2, 2], [0, 0], [1, 1], [0, 0]]},
+    {"id": "T2", "type": "task", "core": 0, "priority": 10, "locks": ["mutex2", "mutex1"],
+     "time": [[0, 0], [1, 1], [0, 0], [1, 1], [0, 0]]}
+  ],
+  "edges": [{"source": "Start0", "target": "T2", "label": "1"}]
+}

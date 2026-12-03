@@ -1,0 +1,15 @@
+{
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["H", "L"],
+    "periodic": [{"task": "H", "period": 2, "offset": 0, "jitter": 0}],
+    "chains": [{"id": "c_hl", "tasks": ["L"], "deadline": 5}]
+  },
+  "nodes": [
+    {"id": "H", "type": "task", "core": 0, "priority": 10, "deadline": 2, "time": [[2, 2]]},
+    {"id": "L", "type": "task", "core": 0, "priority": 1, "deadline": 5, "time": [[2, 2]]}
+  ],
+  "edges": []
+}
