@@ -104,6 +104,47 @@ struct WitnessStep
     double duration = 0.0;
 };
 
+struct WitnessStepRecord
+{
+    std::size_t source_compact_id = 0;
+    std::size_t target_compact_id = 0;
+    std::size_t transition_id = 0;
+    double duration = 0.0;
+};
+
+struct WitnessDecompositionEvent
+{
+    std::size_t step_index = 0;
+    std::string transition;
+    std::string category;
+    double t_start = 0.0;
+    double t_end = 0.0;
+    double duration = 0.0;
+};
+
+struct WitnessDecomposition
+{
+    bool available = false;
+    bool completed = true;
+    int recovery_cost_param = 0;
+    double total_response = 0.0;
+    double initial_queue = 0.0;
+    double service_time = 0.0;
+    double interruption_time = 0.0;
+    double recovery_time = 0.0;
+    double spin_wait = 0.0;
+    double lock_wait = 0.0;
+    double inter_segment_wait = 0.0;
+    double other_wait = 0.0;
+    double first_dispatch_time = 0.0;
+    double first_dispatch_to_completion = 0.0;
+    double identity_residual = 0.0;
+    int true_resumptions = 0;
+    int recovery_firings = 0;
+    int preemption_episodes = 0;
+    std::vector<WitnessDecompositionEvent> events;
+};
+
 struct SuspensionEpisodeWitness
 {
     bool ongoing = false;
@@ -209,6 +250,7 @@ struct TaskMetrics
     };
     std::optional<PeriodicCertificate> periodic_certificate;
     SuspensionMetrics suspension;
+    WitnessDecomposition wcrt_decomposition;
 };
 
 struct LockMetrics
@@ -285,6 +327,7 @@ struct MetricsReport
     std::size_t peak_projected_suspension_dims = 0;
     std::size_t peak_kept_suspension_dims = 0;
     std::size_t states_with_projected_suspension = 0;
+    int recovery_cost = 0;
     bool truncated = false;
 
     HorizonInfo horizon;
@@ -385,6 +428,7 @@ class MetricsAnalyzer
         std::vector<std::size_t> entry_places;
         std::vector<std::size_t> all_transitions;
         std::vector<std::size_t> exec_transitions;
+        std::vector<std::size_t> recovery_transitions;
         std::vector<std::size_t> completion_transitions;
         std::vector<std::size_t> spin_wait_places;
         std::vector<std::size_t> spin_acquire_transitions;
@@ -422,6 +466,7 @@ class MetricsAnalyzer
         long long value = 0;
         std::vector<std::string> witness_path;
         std::vector<WitnessStep> witness_trace;
+        std::vector<WitnessStepRecord> witness_step_records;
         bool has_verified_lb = false;
         long long verified_lb = 0;
         bool has_upper_bound = false;

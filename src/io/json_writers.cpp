@@ -369,6 +369,7 @@ std::string format_metrics_json(const verify::MetricsReport &report)
     out << "  \"peak_projected_suspension_dims\": " << report.peak_projected_suspension_dims << ",\n";
     out << "  \"peak_kept_suspension_dims\": " << report.peak_kept_suspension_dims << ",\n";
     out << "  \"states_with_projected_suspension\": " << report.states_with_projected_suspension << ",\n";
+    out << "  \"recovery_cost\": " << report.recovery_cost << ",\n";
     out << "  \"bounded\": " << (report.bounded ? "true" : "false") << ",\n";
     out << "  \"schedulable\": ";
     if (!report.deadlock_analysis_certified ||
@@ -536,6 +537,41 @@ std::string format_metrics_json(const verify::MetricsReport &report)
                 susp_json["witness"] = std::move(wit);
             }
             out << "      \"suspension\": " << susp_json.dump() << ",\n";
+        }
+        if (t.wcrt_decomposition.available)
+        {
+            const auto &dec = t.wcrt_decomposition;
+            nlohmann::json dec_json;
+            dec_json["available"] = dec.available;
+            dec_json["completed"] = dec.completed;
+            dec_json["recovery_cost_param"] = dec.recovery_cost_param;
+            dec_json["total_response"] = dec.total_response;
+            dec_json["initial_queue"] = dec.initial_queue;
+            dec_json["service_time"] = dec.service_time;
+            dec_json["interruption_time"] = dec.interruption_time;
+            dec_json["recovery_time"] = dec.recovery_time;
+            dec_json["spin_wait"] = dec.spin_wait;
+            dec_json["lock_wait"] = dec.lock_wait;
+            dec_json["inter_segment_wait"] = dec.inter_segment_wait;
+            dec_json["other_wait"] = dec.other_wait;
+            dec_json["first_dispatch_time"] = dec.first_dispatch_time;
+            dec_json["first_dispatch_to_completion"] = dec.first_dispatch_to_completion;
+            dec_json["identity_residual"] = dec.identity_residual;
+            dec_json["true_resumptions"] = dec.true_resumptions;
+            dec_json["recovery_firings"] = dec.recovery_firings;
+            dec_json["preemption_episodes"] = dec.preemption_episodes;
+            nlohmann::json evs = nlohmann::json::array();
+            for (const auto &ev : dec.events)
+            {
+                evs.push_back({{"step_index", ev.step_index},
+                               {"transition", ev.transition},
+                               {"category", ev.category},
+                               {"t_start", ev.t_start},
+                               {"t_end", ev.t_end},
+                               {"duration", ev.duration}});
+            }
+            dec_json["events"] = std::move(evs);
+            out << "      \"wcrt_decomposition\": " << dec_json.dump() << ",\n";
         }
         out << "      \"local_deadlock\": "
             << (t.local_deadlock ? "true" : (report.periodic_certification ? "null" : "false")) << ",\n";
@@ -1324,6 +1360,7 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     analysis["peak_projected_suspension_dims"] = report.peak_projected_suspension_dims;
     analysis["peak_kept_suspension_dims"] = report.peak_kept_suspension_dims;
     analysis["states_with_projected_suspension"] = report.states_with_projected_suspension;
+    analysis["recovery_cost"] = report.recovery_cost;
     analysis["deadlock"] = report.response_task.empty() ? nlohmann::json(deadlock) : nlohmann::json(nullptr);
     analysis["deadlock_states"] =
         report.response_task.empty() ? nlohmann::json(report.deadlock_states.size()) : nlohmann::json(nullptr);

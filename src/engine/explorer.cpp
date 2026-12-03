@@ -864,6 +864,39 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     const petri::Marking marking = net_.fire(elapsed.marking, TransitionId{t}, &overflow_scratch_);
     const TransitionSet struct_enabled = structural_enabled(net_, marking);
 
+    TransitionSet base_recovery_pending;
+    if (!elapsed.recovery_pending.empty())
+    {
+        const std::optional<std::size_t> finished_recovery_target = net_.transition(TransitionId{t}).recovery_for;
+        for (const std::size_t u : elapsed.recovery_pending)
+        {
+            if (u != t && (!finished_recovery_target.has_value() || *finished_recovery_target != u) &&
+                contains(struct_enabled, u))
+            {
+                base_recovery_pending.push_back(u);
+            }
+        }
+    }
+
+    TransitionSet just_preempted_recoverable;
+    for (const std::size_t u : elapsed.priority_enabled)
+    {
+        if (u == t || !contains(struct_enabled, u) || !net_.recovery_transition_of(u).has_value() ||
+            !elapsed.has_exec_clock(u))
+        {
+            continue;
+        }
+        const std::size_t uidx = static_cast<std::size_t>(elapsed.exec_index(u));
+        const int u_max = fired.get_constraint(uidx, 0);
+        const int u_min = -fired.get_constraint(0, uidx);
+        const int cap = effective_latest(u);
+        const bool at_exact_completion = (cap != INF_TIME && u_max == cap && u_min == cap);
+        if (u_max > 0 && !at_exact_completion)
+        {
+            just_preempted_recoverable.push_back(u);
+        }
+    }
+
     TransitionSet continuing_running;
     continuing_running.reserve(elapsed.priority_enabled.size());
     for (const std::size_t u : elapsed.priority_enabled)
@@ -897,6 +930,58 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         StateClass successor;
         successor.marking = marking;
         recompute_sets(successor, branch.active);
+
+        if (!base_recovery_pending.empty() || !just_preempted_recoverable.empty())
+        {
+            TransitionSet pending = base_recovery_pending;
+            for (const std::size_t u : just_preempted_recoverable)
+            {
+                if (!contains(branch.active, u))
+                {
+                    pending.push_back(u);
+                }
+            }
+            std::sort(pending.begin(), pending.end());
+            pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+            successor.recovery_pending = pending;
+
+            auto insert_sorted = [](TransitionSet &set, std::size_t val) {
+                auto it = std::lower_bound(set.begin(), set.end(), val);
+                if (it == set.end() || *it != val)
+                {
+                    set.insert(it, val);
+                }
+            };
+            auto erase_sorted = [](TransitionSet &set, std::size_t val) {
+                auto it = std::lower_bound(set.begin(), set.end(), val);
+                if (it != set.end() && *it == val)
+                {
+                    set.erase(it);
+                }
+            };
+
+            for (const std::size_t u : successor.recovery_pending)
+            {
+                const std::optional<std::size_t> rec_opt = net_.recovery_transition_of(u);
+                if (!rec_opt.has_value())
+                {
+                    continue;
+                }
+                const std::size_t r_u = *rec_opt;
+                insert_sorted(successor.struct_enabled, r_u);
+                if (contains(successor.priority_enabled, u))
+                {
+                    erase_sorted(successor.priority_enabled, u);
+                    insert_sorted(successor.priority_enabled, r_u);
+                    insert_sorted(successor.suspended, u);
+                }
+                else
+                {
+                    insert_sorted(successor.suspended, r_u);
+                }
+            }
+        }
+
         if (!config_.suspension_observer_transitions.empty())
         {
             const auto contains_any = [&](const TransitionSet &set) {

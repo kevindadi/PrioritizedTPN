@@ -332,11 +332,32 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
     result.lowering_ms = lowering_ms;
     result.max_states = options.max_states;
 
-    const petri::Net &net = result.system.net;
+    petri::Net &net = result.system.net;
     const lower::LoweringTrace &trace = result.system.trace;
     const bool has_trace =
         !trace.tasks.empty() || !trace.node_spans.empty() || !trace.cpu_places.empty() || !trace.lock_places.empty();
     const lower::LoweringTrace *trace_ptr = has_trace ? &trace : nullptr;
+
+    if (options.recovery_cost > 0 && has_trace)
+    {
+        for (const auto &tt : trace.tasks)
+        {
+            for (const TransitionId tid : tt.exec_transitions)
+            {
+                if (!tid.is_valid() || tid.index() >= net.num_transitions())
+                {
+                    continue;
+                }
+                const auto &tr = net.transition(tid);
+                const int latest = tr.time_interval.effective_latest();
+                if (tr.suspendable && (latest == kInfTime || latest > 0))
+                {
+                    net.add_recovery_transition(tr.name + "_recover", tid.index(), options.recovery_cost, tr.priority,
+                                                tr.core);
+                }
+            }
+        }
+    }
 
     try
     {
@@ -514,6 +535,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             }
 
             MetricsReport report = analyzer.analyze();
+            report.recovery_cost = options.recovery_cost;
             if (focused_response)
             {
                 const auto target = std::find_if(report.tasks.begin(), report.tasks.end(),

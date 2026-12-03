@@ -1,0 +1,50 @@
+{
+  "graph": {
+    "name": "Exp3_TrajA_InitialWaitOnly"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "H",
+      "L"
+    ],
+    "end": [
+      "H",
+      "L"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          4,
+          4,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": []
+}

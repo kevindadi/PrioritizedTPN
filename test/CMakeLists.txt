@@ -31,6 +31,7 @@ add_executable(ptpn_test
   test_state_arena.cpp
   test_supp_exp1_mixed_preemption.cpp
   test_supp_exp2_max_suspension.cpp
+  test_supp_exp3_decomposition_and_recovery.cpp
   test_symmetry.cpp
   test_tdg2pn_lowering.cpp
   test_tdg_mermaid.cpp

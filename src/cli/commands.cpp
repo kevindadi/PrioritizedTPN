@@ -155,6 +155,9 @@ class AnalyzeCommand final : public CommandHandler
         app_->add_option("--suspension-observer", suspension_observer_task_,
                          "Track passive post-service suspension clock for a target task in the DBM");
         app_->add_option("--lp-budget", lp_query_budget_, "Maximum path-LP queries per window/episode analysis");
+        app_->add_option("--recovery-cost", recovery_cost_,
+                         "Fixed preemptible recovery service cost delta per true preemption resumption")
+            ->check(CLI::NonNegativeNumber);
         app_->add_option("--horizon", time_horizon_, "WCRT time horizon bound")->check(CLI::NonNegativeNumber);
         app_->add_option("--tie", tie_mode_, "Equal-priority tie handling: fifo or arbitrary")
             ->check(CLI::IsMember({"fifo", "arbitrary"}));
@@ -262,6 +265,7 @@ class AnalyzeCommand final : public CommandHandler
         opts.max_suspension_task = max_suspension_task_;
         opts.suspension_observer_task = suspension_observer_task_;
         opts.lp_query_budget = lp_query_budget_;
+        opts.recovery_cost = recovery_cost_;
         opts.completion_observation = !no_exact_wcrt_;
         opts.stop_on_miss = stop_on_miss_;
         opts.certify_periodic = certify_periodic_;
@@ -328,6 +332,7 @@ class AnalyzeCommand final : public CommandHandler
     std::string max_suspension_task_;
     std::string suspension_observer_task_;
     std::size_t lp_query_budget_ = 4096;
+    int recovery_cost_ = 0;
     std::optional<int> time_horizon_;
     std::string tie_mode_ = "fifo";
     bool no_exact_wcrt_ = false;

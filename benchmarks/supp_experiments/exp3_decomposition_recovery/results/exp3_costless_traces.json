@@ -1,0 +1,2065 @@
+[
+  {
+    "case_id": "hw_abf",
+    "task_id": "F",
+    "input_rel": "test/fixtures/motivating-examples/hw.json",
+    "model_sha256": "01fada3ae7d20d6d6566cb64a896a89a388f34def704f6c4d7795f878f1fb399",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 6.0,
+          "step_index": 0,
+          "t_end": 6.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "service",
+          "duration": 1.0,
+          "step_index": 1,
+          "t_end": 7.0,
+          "t_start": 6.0,
+          "transition": "A_to_B"
+        },
+        {
+          "category": "interruption",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 10.0,
+          "t_start": 7.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "service",
+          "duration": 9.0,
+          "step_index": 3,
+          "t_end": 19.0,
+          "t_start": 10.0,
+          "transition": "F_exec"
+        }
+      ],
+      "first_dispatch_time": 6.0,
+      "first_dispatch_to_completion": 13.0,
+      "identity_residual": 0.0,
+      "initial_queue": 6.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 3.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 10.0,
+      "spin_wait": 0.0,
+      "total_response": 19.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "traj_a_initial_wait",
+    "task_id": "L",
+    "input_rel": "benchmarks/supp_experiments/exp3_decomposition_recovery/cases/minimal/traj_a_initial_wait.json",
+    "model_sha256": "6491b80690854623fdd6eaf7dc65f7b61c7c563689dc2248edf622b80edd4cc5",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 2.0,
+          "step_index": 0,
+          "t_end": 2.0,
+          "t_start": 0.0,
+          "transition": "H_exec"
+        },
+        {
+          "category": "service",
+          "duration": 4.0,
+          "step_index": 1,
+          "t_end": 6.0,
+          "t_start": 2.0,
+          "transition": "L_exec"
+        }
+      ],
+      "first_dispatch_time": 2.0,
+      "first_dispatch_to_completion": 4.0,
+      "identity_residual": 0.0,
+      "initial_queue": 2.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 4.0,
+      "spin_wait": 0.0,
+      "total_response": 6.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "traj_b_zero_progress_merge",
+    "task_id": "L",
+    "input_rel": "benchmarks/supp_experiments/exp3_decomposition_recovery/cases/minimal/traj_b_zero_progress_merge.json",
+    "model_sha256": "152fb6b9f68897f5ddda26c4d66bb8189dfe0060ead187f62de9f59d5821d390",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 1.0,
+          "step_index": 0,
+          "t_end": 1.0,
+          "t_start": 0.0,
+          "transition": "H1_offset_fire"
+        },
+        {
+          "category": "interruption",
+          "duration": 1.0,
+          "step_index": 1,
+          "t_end": 2.0,
+          "t_start": 1.0,
+          "transition": "H1_exec"
+        },
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 2,
+          "t_end": 2.0,
+          "t_start": 2.0,
+          "transition": "Z_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 1.0,
+          "step_index": 3,
+          "t_end": 3.0,
+          "t_start": 2.0,
+          "transition": "H2_exec"
+        },
+        {
+          "category": "service",
+          "duration": 3.0,
+          "step_index": 4,
+          "t_end": 6.0,
+          "t_start": 3.0,
+          "transition": "L_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 6.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 2.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 4.0,
+      "spin_wait": 0.0,
+      "total_response": 6.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "traj_c_back_to_back_high",
+    "task_id": "L",
+    "input_rel": "benchmarks/supp_experiments/exp3_decomposition_recovery/cases/minimal/traj_c_back_to_back_high.json",
+    "model_sha256": "014973523004bf01514f47a3c40ba16f0a6544c3ccd424a0ca272358376e3cb6",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 1.0,
+          "step_index": 0,
+          "t_end": 1.0,
+          "t_start": 0.0,
+          "transition": "H1_offset_fire"
+        },
+        {
+          "category": "interruption",
+          "duration": 1.0,
+          "step_index": 1,
+          "t_end": 2.0,
+          "t_start": 1.0,
+          "transition": "H1_exec"
+        },
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 2,
+          "t_end": 2.0,
+          "t_start": 2.0,
+          "transition": "H2_offset_fire"
+        },
+        {
+          "category": "interruption",
+          "duration": 1.0,
+          "step_index": 3,
+          "t_end": 3.0,
+          "t_start": 2.0,
+          "transition": "H2_exec"
+        },
+        {
+          "category": "service",
+          "duration": 3.0,
+          "step_index": 4,
+          "t_end": 6.0,
+          "t_start": 3.0,
+          "transition": "L_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 6.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 2.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 4.0,
+      "spin_wait": 0.0,
+      "total_response": 6.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "traj_d_true_resumption_then_preempt",
+    "task_id": "L",
+    "input_rel": "benchmarks/supp_experiments/exp3_decomposition_recovery/cases/minimal/traj_d_true_resumption_then_preempt.json",
+    "model_sha256": "016a8ceb770750fda0c278ec85ba99fefe419735fadbc264e349c01d10ef1f24",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 1.0,
+          "step_index": 0,
+          "t_end": 1.0,
+          "t_start": 0.0,
+          "transition": "H1_offset_fire"
+        },
+        {
+          "category": "interruption",
+          "duration": 1.0,
+          "step_index": 1,
+          "t_end": 2.0,
+          "t_start": 1.0,
+          "transition": "H1_exec"
+        },
+        {
+          "category": "service",
+          "duration": 2.0,
+          "step_index": 2,
+          "t_end": 4.0,
+          "t_start": 2.0,
+          "transition": "H2_offset_fire"
+        },
+        {
+          "category": "interruption",
+          "duration": 1.0,
+          "step_index": 3,
+          "t_end": 5.0,
+          "t_start": 4.0,
+          "transition": "H2_exec"
+        },
+        {
+          "category": "service",
+          "duration": 1.0,
+          "step_index": 4,
+          "t_end": 6.0,
+          "t_start": 5.0,
+          "transition": "L_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 6.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 2.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 2,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 4.0,
+      "spin_wait": 0.0,
+      "total_response": 6.0,
+      "true_resumptions": 2
+    }
+  },
+  {
+    "case_id": "starvation_uncompleted",
+    "task_id": "L",
+    "input_rel": "benchmarks/supp_experiments/exp3_decomposition_recovery/cases/minimal/starvation_uncompleted.json",
+    "model_sha256": "304f333660284b117f63fab3d9fd4d17596b8d9ce3f0b22026e5a152f20e9fc2",
+    "decomposition": {
+      "available": true,
+      "completed": false,
+      "events": [],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 0.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 0.0,
+      "spin_wait": 0.0,
+      "total_response": 0.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_a",
+    "task_id": "A",
+    "input_rel": "test/fixtures/s-bench/a.json",
+    "model_sha256": "e3519dcb11c75c62a85e268ac6991b26408845fd7999c73ce21e29da6bff59f1",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_fire"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 5.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 5.0,
+      "spin_wait": 0.0,
+      "total_response": 5.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_a",
+    "task_id": "B",
+    "input_rel": "test/fixtures/s-bench/a.json",
+    "model_sha256": "e3519dcb11c75c62a85e268ac6991b26408845fd7999c73ce21e29da6bff59f1",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 0,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "D_exec"
+        },
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 5.0,
+          "transition": "B_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 5.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 5.0,
+      "spin_wait": 0.0,
+      "total_response": 5.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_a",
+    "task_id": "C",
+    "input_rel": "test/fixtures/s-bench/a.json",
+    "model_sha256": "e3519dcb11c75c62a85e268ac6991b26408845fd7999c73ce21e29da6bff59f1",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 0,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_a",
+    "task_id": "D",
+    "input_rel": "test/fixtures/s-bench/a.json",
+    "model_sha256": "e3519dcb11c75c62a85e268ac6991b26408845fd7999c73ce21e29da6bff59f1",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 4.0,
+          "step_index": 0,
+          "t_end": 4.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 12.0,
+          "t_start": 4.0,
+          "transition": "D_exec"
+        }
+      ],
+      "first_dispatch_time": 4.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 4.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 12.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_a",
+    "task_id": "E",
+    "input_rel": "test/fixtures/s-bench/a.json",
+    "model_sha256": "e3519dcb11c75c62a85e268ac6991b26408845fd7999c73ce21e29da6bff59f1",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 3.0,
+          "step_index": 1,
+          "t_end": 3.0,
+          "t_start": 0.0,
+          "transition": "F_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 5.0,
+          "step_index": 2,
+          "t_end": 8.0,
+          "t_start": 3.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 28.0,
+          "step_index": 3,
+          "t_end": 36.0,
+          "t_start": 8.0,
+          "transition": "E_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 36.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 8.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 28.0,
+      "spin_wait": 0.0,
+      "total_response": 36.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_a",
+    "task_id": "F",
+    "input_rel": "test/fixtures/s-bench/a.json",
+    "model_sha256": "e3519dcb11c75c62a85e268ac6991b26408845fd7999c73ce21e29da6bff59f1",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 2.0,
+          "step_index": 0,
+          "t_end": 2.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "service",
+          "duration": 3.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 2.0,
+          "transition": "F_exec"
+        }
+      ],
+      "first_dispatch_time": 2.0,
+      "first_dispatch_to_completion": 3.0,
+      "identity_residual": 0.0,
+      "initial_queue": 2.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 3.0,
+      "spin_wait": 0.0,
+      "total_response": 5.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_b",
+    "task_id": "A",
+    "input_rel": "test/fixtures/s-bench/b.json",
+    "model_sha256": "7cb6cfb8d0babb066d2b6cd6a03d0582157d1ae9ea649b8c9a6776be15488f4b",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_fire"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_b",
+    "task_id": "B",
+    "input_rel": "test/fixtures/s-bench/b.json",
+    "model_sha256": "7cb6cfb8d0babb066d2b6cd6a03d0582157d1ae9ea649b8c9a6776be15488f4b",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_exec"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_b",
+    "task_id": "C",
+    "input_rel": "test/fixtures/s-bench/b.json",
+    "model_sha256": "7cb6cfb8d0babb066d2b6cd6a03d0582157d1ae9ea649b8c9a6776be15488f4b",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 0,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_b",
+    "task_id": "D",
+    "input_rel": "test/fixtures/s-bench/b.json",
+    "model_sha256": "7cb6cfb8d0babb066d2b6cd6a03d0582157d1ae9ea649b8c9a6776be15488f4b",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 4.0,
+          "step_index": 0,
+          "t_end": 4.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 12.0,
+          "t_start": 4.0,
+          "transition": "D_exec"
+        }
+      ],
+      "first_dispatch_time": 4.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 4.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 12.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_b",
+    "task_id": "E",
+    "input_rel": "test/fixtures/s-bench/b.json",
+    "model_sha256": "7cb6cfb8d0babb066d2b6cd6a03d0582157d1ae9ea649b8c9a6776be15488f4b",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "service",
+          "duration": 6.0,
+          "step_index": 1,
+          "t_end": 6.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 9.0,
+          "t_start": 6.0,
+          "transition": "F_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 5.0,
+          "step_index": 3,
+          "t_end": 14.0,
+          "t_start": 9.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 22.0,
+          "step_index": 4,
+          "t_end": 36.0,
+          "t_start": 14.0,
+          "transition": "E_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 36.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 8.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 28.0,
+      "spin_wait": 0.0,
+      "total_response": 36.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "sbench_b",
+    "task_id": "F",
+    "input_rel": "test/fixtures/s-bench/b.json",
+    "model_sha256": "7cb6cfb8d0babb066d2b6cd6a03d0582157d1ae9ea649b8c9a6776be15488f4b",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "initial_queue",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "service",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 11.0,
+          "t_start": 8.0,
+          "transition": "F_exec"
+        }
+      ],
+      "first_dispatch_time": 8.0,
+      "first_dispatch_to_completion": 3.0,
+      "identity_residual": 0.0,
+      "initial_queue": 8.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 3.0,
+      "spin_wait": 0.0,
+      "total_response": 11.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_c",
+    "task_id": "A",
+    "input_rel": "test/fixtures/s-bench/c.json",
+    "model_sha256": "0518b856815682cf8e04cd66b5db7687e84f9189bfad28667c38110ee64a1998",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_fire"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_c",
+    "task_id": "B",
+    "input_rel": "test/fixtures/s-bench/c.json",
+    "model_sha256": "0518b856815682cf8e04cd66b5db7687e84f9189bfad28667c38110ee64a1998",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 5.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 5.0,
+      "spin_wait": 0.0,
+      "total_response": 5.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_c",
+    "task_id": "C",
+    "input_rel": "test/fixtures/s-bench/c.json",
+    "model_sha256": "0518b856815682cf8e04cd66b5db7687e84f9189bfad28667c38110ee64a1998",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 9.0,
+          "step_index": 0,
+          "t_end": 9.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 9.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 9.0,
+      "spin_wait": 0.0,
+      "total_response": 9.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_c",
+    "task_id": "D",
+    "input_rel": "test/fixtures/s-bench/c.json",
+    "model_sha256": "0518b856815682cf8e04cd66b5db7687e84f9189bfad28667c38110ee64a1998",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 4.0,
+          "step_index": 0,
+          "t_end": 4.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 12.0,
+          "t_start": 4.0,
+          "transition": "D_exec"
+        }
+      ],
+      "first_dispatch_time": 4.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 4.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 12.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_c",
+    "task_id": "E",
+    "input_rel": "test/fixtures/s-bench/c.json",
+    "model_sha256": "0518b856815682cf8e04cd66b5db7687e84f9189bfad28667c38110ee64a1998",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 8.0,
+          "t_start": 5.0,
+          "transition": "F_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 6.0,
+          "step_index": 3,
+          "t_end": 14.0,
+          "t_start": 8.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 23.0,
+          "step_index": 4,
+          "t_end": 37.0,
+          "t_start": 14.0,
+          "transition": "E_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 37.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 9.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 28.0,
+      "spin_wait": 0.0,
+      "total_response": 37.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "sbench_c",
+    "task_id": "F",
+    "input_rel": "test/fixtures/s-bench/c.json",
+    "model_sha256": "0518b856815682cf8e04cd66b5db7687e84f9189bfad28667c38110ee64a1998",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "initial_queue",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "service",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 8.0,
+          "t_start": 5.0,
+          "transition": "F_exec"
+        }
+      ],
+      "first_dispatch_time": 5.0,
+      "first_dispatch_to_completion": 3.0,
+      "identity_residual": 0.0,
+      "initial_queue": 5.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 3.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_d",
+    "task_id": "A",
+    "input_rel": "test/fixtures/s-bench/d.json",
+    "model_sha256": "ef10ea29b78373e827ba57dbecae56eb70740ddb55de19f4362d77ec36e0e6e0",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_fire"
+        },
+        {
+          "category": "service",
+          "duration": 7.0,
+          "step_index": 1,
+          "t_end": 7.0,
+          "t_start": 0.0,
+          "transition": "D_exec"
+        },
+        {
+          "category": "service",
+          "duration": 1.0,
+          "step_index": 2,
+          "t_end": 8.0,
+          "t_start": 7.0,
+          "transition": "A_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_d",
+    "task_id": "B",
+    "input_rel": "test/fixtures/s-bench/d.json",
+    "model_sha256": "ef10ea29b78373e827ba57dbecae56eb70740ddb55de19f4362d77ec36e0e6e0",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 5.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 5.0,
+      "spin_wait": 0.0,
+      "total_response": 5.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_d",
+    "task_id": "C",
+    "input_rel": "test/fixtures/s-bench/d.json",
+    "model_sha256": "ef10ea29b78373e827ba57dbecae56eb70740ddb55de19f4362d77ec36e0e6e0",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 0,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_d",
+    "task_id": "D",
+    "input_rel": "test/fixtures/s-bench/d.json",
+    "model_sha256": "ef10ea29b78373e827ba57dbecae56eb70740ddb55de19f4362d77ec36e0e6e0",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 3.0,
+          "step_index": 0,
+          "t_end": 3.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 9.0,
+          "step_index": 1,
+          "t_end": 12.0,
+          "t_start": 3.0,
+          "transition": "D_exec"
+        }
+      ],
+      "first_dispatch_time": 3.0,
+      "first_dispatch_to_completion": 9.0,
+      "identity_residual": 0.0,
+      "initial_queue": 3.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 9.0,
+      "spin_wait": 0.0,
+      "total_response": 12.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_d",
+    "task_id": "E",
+    "input_rel": "test/fixtures/s-bench/d.json",
+    "model_sha256": "ef10ea29b78373e827ba57dbecae56eb70740ddb55de19f4362d77ec36e0e6e0",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 1.0,
+          "step_index": 0,
+          "t_end": 1.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 6.0,
+          "t_start": 1.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 9.0,
+          "t_start": 6.0,
+          "transition": "F_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 5.0,
+          "step_index": 3,
+          "t_end": 14.0,
+          "t_start": 9.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 22.0,
+          "step_index": 4,
+          "t_end": 36.0,
+          "t_start": 14.0,
+          "transition": "E_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 36.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 8.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 28.0,
+      "spin_wait": 0.0,
+      "total_response": 36.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "sbench_d",
+    "task_id": "F",
+    "input_rel": "test/fixtures/s-bench/d.json",
+    "model_sha256": "ef10ea29b78373e827ba57dbecae56eb70740ddb55de19f4362d77ec36e0e6e0",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 1.0,
+          "step_index": 0,
+          "t_end": 1.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "initial_queue",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 6.0,
+          "t_start": 1.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "service",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 9.0,
+          "t_start": 6.0,
+          "transition": "F_exec"
+        }
+      ],
+      "first_dispatch_time": 6.0,
+      "first_dispatch_to_completion": 3.0,
+      "identity_residual": 0.0,
+      "initial_queue": 6.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 3.0,
+      "spin_wait": 0.0,
+      "total_response": 9.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_e",
+    "task_id": "A",
+    "input_rel": "test/fixtures/s-bench/e.json",
+    "model_sha256": "8c5fd2cfa1c51085e15f0cb26167e5b9ce3bcefbd358afc62b8dbfe176a45e02",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_fire"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_e",
+    "task_id": "B",
+    "input_rel": "test/fixtures/s-bench/e.json",
+    "model_sha256": "8c5fd2cfa1c51085e15f0cb26167e5b9ce3bcefbd358afc62b8dbfe176a45e02",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 5.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 5.0,
+      "spin_wait": 0.0,
+      "total_response": 5.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_e",
+    "task_id": "C",
+    "input_rel": "test/fixtures/s-bench/e.json",
+    "model_sha256": "8c5fd2cfa1c51085e15f0cb26167e5b9ce3bcefbd358afc62b8dbfe176a45e02",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 0,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_e",
+    "task_id": "D",
+    "input_rel": "test/fixtures/s-bench/e.json",
+    "model_sha256": "8c5fd2cfa1c51085e15f0cb26167e5b9ce3bcefbd358afc62b8dbfe176a45e02",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 4.0,
+          "step_index": 0,
+          "t_end": 4.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 12.0,
+          "t_start": 4.0,
+          "transition": "D_exec"
+        }
+      ],
+      "first_dispatch_time": 4.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 4.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 12.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_e",
+    "task_id": "E",
+    "input_rel": "test/fixtures/s-bench/e.json",
+    "model_sha256": "8c5fd2cfa1c51085e15f0cb26167e5b9ce3bcefbd358afc62b8dbfe176a45e02",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 8.0,
+          "t_start": 5.0,
+          "transition": "F_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 5.0,
+          "step_index": 3,
+          "t_end": 13.0,
+          "t_start": 8.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 25.0,
+          "step_index": 4,
+          "t_end": 38.0,
+          "t_start": 13.0,
+          "transition": "E_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 38.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 8.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 30.0,
+      "spin_wait": 0.0,
+      "total_response": 38.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "sbench_e",
+    "task_id": "F",
+    "input_rel": "test/fixtures/s-bench/e.json",
+    "model_sha256": "8c5fd2cfa1c51085e15f0cb26167e5b9ce3bcefbd358afc62b8dbfe176a45e02",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "initial_queue",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "service",
+          "duration": 3.0,
+          "step_index": 2,
+          "t_end": 8.0,
+          "t_start": 5.0,
+          "transition": "F_exec"
+        }
+      ],
+      "first_dispatch_time": 5.0,
+      "first_dispatch_to_completion": 3.0,
+      "identity_residual": 0.0,
+      "initial_queue": 5.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 3.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_f",
+    "task_id": "A",
+    "input_rel": "test/fixtures/s-bench/f.json",
+    "model_sha256": "1ff63542c7144fbc8d32deea33c9c157b2cf9ca5a26526b748246c98271cb090",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_fire"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_f",
+    "task_id": "B",
+    "input_rel": "test/fixtures/s-bench/f.json",
+    "model_sha256": "1ff63542c7144fbc8d32deea33c9c157b2cf9ca5a26526b748246c98271cb090",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "D_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 5.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 5.0,
+      "spin_wait": 0.0,
+      "total_response": 5.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_f",
+    "task_id": "C",
+    "input_rel": "test/fixtures/s-bench/f.json",
+    "model_sha256": "1ff63542c7144fbc8d32deea33c9c157b2cf9ca5a26526b748246c98271cb090",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 0,
+          "t_end": 8.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 8.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_f",
+    "task_id": "D",
+    "input_rel": "test/fixtures/s-bench/f.json",
+    "model_sha256": "1ff63542c7144fbc8d32deea33c9c157b2cf9ca5a26526b748246c98271cb090",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 2.0,
+          "step_index": 0,
+          "t_end": 2.0,
+          "t_start": 0.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 1,
+          "t_end": 10.0,
+          "t_start": 2.0,
+          "transition": "D_exec"
+        }
+      ],
+      "first_dispatch_time": 2.0,
+      "first_dispatch_to_completion": 8.0,
+      "identity_residual": 0.0,
+      "initial_queue": 2.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 8.0,
+      "spin_wait": 0.0,
+      "total_response": 10.0,
+      "true_resumptions": 0
+    }
+  },
+  {
+    "case_id": "sbench_f",
+    "task_id": "E",
+    "input_rel": "test/fixtures/s-bench/f.json",
+    "model_sha256": "1ff63542c7144fbc8d32deea33c9c157b2cf9ca5a26526b748246c98271cb090",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "service",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "service",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "interruption",
+          "duration": 8.0,
+          "step_index": 2,
+          "t_end": 13.0,
+          "t_start": 5.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 2.0,
+          "step_index": 3,
+          "t_end": 15.0,
+          "t_start": 13.0,
+          "transition": "F_exec"
+        },
+        {
+          "category": "service",
+          "duration": 21.0,
+          "step_index": 4,
+          "t_end": 36.0,
+          "t_start": 15.0,
+          "transition": "E_exec"
+        }
+      ],
+      "first_dispatch_time": 0.0,
+      "first_dispatch_to_completion": 36.0,
+      "identity_residual": 0.0,
+      "initial_queue": 0.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 8.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 1,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 28.0,
+      "spin_wait": 0.0,
+      "total_response": 36.0,
+      "true_resumptions": 1
+    }
+  },
+  {
+    "case_id": "sbench_f",
+    "task_id": "F",
+    "input_rel": "test/fixtures/s-bench/f.json",
+    "model_sha256": "1ff63542c7144fbc8d32deea33c9c157b2cf9ca5a26526b748246c98271cb090",
+    "decomposition": {
+      "available": true,
+      "completed": true,
+      "events": [
+        {
+          "category": "initial_queue",
+          "duration": 0.0,
+          "step_index": 0,
+          "t_end": 0.0,
+          "t_start": 0.0,
+          "transition": "A_exec"
+        },
+        {
+          "category": "initial_queue",
+          "duration": 5.0,
+          "step_index": 1,
+          "t_end": 5.0,
+          "t_start": 0.0,
+          "transition": "B_exec"
+        },
+        {
+          "category": "service",
+          "duration": 8.0,
+          "step_index": 2,
+          "t_end": 13.0,
+          "t_start": 5.0,
+          "transition": "C_exec"
+        },
+        {
+          "category": "service",
+          "duration": 4.0,
+          "step_index": 3,
+          "t_end": 17.0,
+          "t_start": 13.0,
+          "transition": "F_exec"
+        }
+      ],
+      "first_dispatch_time": 5.0,
+      "first_dispatch_to_completion": 12.0,
+      "identity_residual": 0.0,
+      "initial_queue": 5.0,
+      "inter_segment_wait": 0.0,
+      "interruption_time": 0.0,
+      "lock_wait": 0.0,
+      "other_wait": 0.0,
+      "preemption_episodes": 0,
+      "recovery_cost_param": 0,
+      "recovery_firings": 0,
+      "recovery_time": 0.0,
+      "service_time": 12.0,
+      "spin_wait": 0.0,
+      "total_response": 17.0,
+      "true_resumptions": 0
+    }
+  }
+]

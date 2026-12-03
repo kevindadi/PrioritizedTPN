@@ -53,6 +53,7 @@ struct AnalysisOptions
     std::optional<double> max_suspension_threshold;
     std::string max_suspension_task;
     std::string suspension_observer_task;
+    int recovery_cost = 0;
 };
 
 struct AnalysisWorkflowResult

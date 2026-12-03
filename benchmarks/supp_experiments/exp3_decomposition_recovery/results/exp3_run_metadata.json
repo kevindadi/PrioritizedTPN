@@ -1,0 +1,17 @@
+{
+  "experiment": "Exp3_Decomposition_And_Recovery",
+  "git_commit": "5c15430334e8c2eb7c56fa08fb1dbdfe0f91ce97",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python_version": "3.12.7",
+  "ptpn_rel": "build-vs/Release/ptpn.exe",
+  "cost_semantics": "preemptible fixed recovery service delta executed at target segment priority on target core",
+  "parameter_levels_original": [
+    0.0,
+    0.5,
+    1.0
+  ],
+  "parameter_scaling_factor": 2,
+  "warmup_runs": 1,
+  "measured_repeats": 5,
+  "timeout_sec": 30.0
+}

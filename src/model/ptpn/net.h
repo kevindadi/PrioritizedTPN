@@ -2,6 +2,7 @@
 #define PTPN_MODEL_PTPN_NET_H
 
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -42,6 +43,7 @@ struct Transition
     int priority = kInfTime;
     int core = kControlCore;
     bool suspendable = false;
+    std::optional<std::size_t> recovery_for;
 };
 
 /// Weighted incidence entry pairing a place with a transition arc.
@@ -75,6 +77,11 @@ class Net
 
     TransitionId add_transition(std::string name, const TimeInterval &interval = TimeInterval(),
                                 int priority = kInfTime, int core = kControlCore, bool suspendable = false);
+
+    TransitionId add_recovery_transition(std::string name, std::size_t target_transition, int delta, int priority,
+                                         int core);
+
+    [[nodiscard]] std::optional<std::size_t> recovery_transition_of(std::size_t target_transition) const noexcept;
 
     void set_pre_arc(PlaceId place, TransitionId transition, int weight = 1);
     void set_post_arc(TransitionId transition, PlaceId place, int weight = 1);
@@ -171,6 +178,7 @@ class Net
     std::vector<PlaceArc> post_entries_;
 
     std::unordered_map<int, int> core_parallelism_;
+    std::unordered_map<std::size_t, std::size_t> recovery_by_target_;
     TieMode tie_mode_ = TieMode::Fifo;
 };
 
@@ -181,6 +189,11 @@ class NetBuilder
     PlaceId add_place(std::string name, int capacity = 1, bool saturate = false, int initial_tokens = 0);
     TransitionId add_transition(std::string name, const TimeInterval &interval = TimeInterval(),
                                 int priority = kInfTime, int core = kControlCore, bool suspendable = false);
+
+    TransitionId add_recovery_transition(std::string name, std::size_t target_transition, int delta, int priority,
+                                         int core);
+
+    [[nodiscard]] std::optional<std::size_t> recovery_transition_of(std::size_t target_transition) const noexcept;
 
     void add_pre_arc(PlaceId place, TransitionId transition, int weight = 1);
     void add_post_arc(TransitionId transition, PlaceId place, int weight = 1);
@@ -213,6 +226,7 @@ class NetBuilder
     std::vector<ArcSpec> pre_arcs_;
     std::vector<ArcSpec> post_arcs_;
     std::unordered_map<int, int> core_parallelism_;
+    std::unordered_map<std::size_t, std::size_t> recovery_by_target_;
     TieMode tie_mode_ = TieMode::Fifo;
 };
 

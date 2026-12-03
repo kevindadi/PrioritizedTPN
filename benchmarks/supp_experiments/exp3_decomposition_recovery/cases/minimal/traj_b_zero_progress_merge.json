@@ -1,0 +1,100 @@
+{
+  "graph": {
+    "name": "Exp3_TrajB_ZeroProgressMerge"
+  },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "L"
+    ],
+    "end": [
+      "L",
+      "H2"
+    ],
+    "periodic": [
+      {
+        "task": "L",
+        "period": 20,
+        "offset": 0
+      },
+      {
+        "task": "H1",
+        "period": 20,
+        "offset": 1
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          4,
+          4,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H1",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          1,
+          1,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "Z",
+      "type": "task",
+      "priority": 2,
+      "core": 1,
+      "time": [
+        [
+          0,
+          0,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H2",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          1,
+          1,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": [
+    {
+      "source": "H1",
+      "target": "Z",
+      "label": "0"
+    },
+    {
+      "source": "Z",
+      "target": "H2",
+      "label": "0"
+    }
+  ]
+}

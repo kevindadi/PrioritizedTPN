@@ -125,6 +125,19 @@ std::vector<WitnessStep> build_witness_trace_steps(const petri::Net &net, const 
     return out;
 }
 
+std::vector<WitnessStepRecord> build_step_records(const std::vector<ScgPathStep> &steps,
+                                                  const std::vector<double> &durations, std::size_t offset = 0)
+{
+    std::vector<WitnessStepRecord> out;
+    out.reserve(steps.size());
+    for (std::size_t i = 0; i < steps.size(); ++i)
+    {
+        const double dur = (offset + i < durations.size()) ? durations[offset + i] : 0.0;
+        out.push_back({steps[i].source_compact_id, steps[i].target_compact_id, steps[i].transition_id, dur});
+    }
+    return out;
+}
+
 NonCompletionCertificate build_non_completion_cert(const petri::Net &net, std::size_t initial_id,
                                                    const std::vector<ScgPathStep> &prefix_steps,
                                                    const std::vector<double> &prefix_durations,
@@ -795,6 +808,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     std::vector<ScgPathStep> best_lb_steps;
     std::vector<WitnessStep> best_ub_trace;
     std::vector<WitnessStep> best_lb_trace;
+    std::vector<WitnessStepRecord> best_ub_records;
+    std::vector<WitnessStepRecord> best_lb_records;
     std::size_t lp_queries = 0;
     bool budget_exceeded = false;
 
@@ -1024,6 +1039,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                             {
                                 best_ub_steps = path_steps;
                                 best_ub_trace = build_witness_trace_steps(net_, path_steps, window_lp.step_durations);
+                                best_ub_records = build_step_records(path_steps, window_lp.step_durations);
                             }
                         }
 
@@ -1038,6 +1054,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                     best_lb_steps = path_steps;
                                     best_lb_trace =
                                         build_witness_trace_steps(net_, path_steps, window_lp.step_durations);
+                                    best_lb_records = build_step_records(path_steps, window_lp.step_durations);
                                 }
                             }
                         }
@@ -1070,6 +1087,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                             res.witness_path = name_scg_steps(net_, path_steps);
                                             res.witness_trace = build_witness_trace_steps(
                                                 net_, path_steps, full_lp.step_durations, p0.steps.size());
+                                            res.witness_step_records =
+                                                build_step_records(path_steps, full_lp.step_durations, p0.steps.size());
                                         }
                                         path_steps.pop_back();
                                         path_weights.pop_back();
@@ -1084,6 +1103,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                             best_lb_steps = path_steps;
                                             best_lb_trace = build_witness_trace_steps(
                                                 net_, path_steps, full_lp.step_durations, p0.steps.size());
+                                            best_lb_records =
+                                                build_step_records(path_steps, full_lp.step_durations, p0.steps.size());
                                         }
                                     }
                                     if (best_verified_lb >= window_lp.max_response - 1e-6)
@@ -1269,6 +1290,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
             {
                 res.witness_path = name_scg_steps(net_, best_lb_steps);
                 res.witness_trace = best_lb_trace;
+                res.witness_step_records = best_lb_records;
             }
             return res;
         }
@@ -1279,6 +1301,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
         {
             res.witness_path = name_scg_steps(net_, !best_ub_steps.empty() ? best_ub_steps : best_lb_steps);
             res.witness_trace = !best_ub_steps.empty() ? best_ub_trace : best_lb_trace;
+            res.witness_step_records = !best_ub_steps.empty() ? best_ub_records : best_lb_records;
         }
         return res;
     }
@@ -1569,6 +1592,194 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
                                                                      w_dwell_min, true, true, true, true);
                 apply_lp_wcrt_fields(tm, wcrt_res, graph_complete(), exact_, wcrt_lb_valid_, infinite_proven,
                                      upper_bound_complete);
+
+                int inferred_delta = 0;
+                for (std::size_t r_tid : task.recovery_transitions)
+                {
+                    if (r_tid < net_.num_transitions())
+                    {
+                        inferred_delta = net_.transition(TransitionId{r_tid}).time_interval.effective_earliest();
+                        break;
+                    }
+                }
+                tm.wcrt_decomposition.recovery_cost_param = inferred_delta;
+                if (tm.non_completion_certified || tm.wcrt.infinite)
+                {
+                    tm.wcrt_decomposition.available = true;
+                    tm.wcrt_decomposition.completed = false;
+                }
+                else if (!wcrt_res.witness_step_records.empty())
+                {
+                    WitnessDecomposition &decomp = tm.wcrt_decomposition;
+                    decomp.available = true;
+                    decomp.completed = true;
+                    double t_now = 0.0;
+                    bool seen_first_dispatch = false;
+                    bool seen_positive_service = false;
+                    bool in_post_service_interruption = false;
+                    bool had_positive_offcore_in_episode = false;
+
+                    auto contains_tid = [](const std::vector<std::size_t> &vec, std::size_t val) {
+                        return std::find(vec.begin(), vec.end(), val) != vec.end();
+                    };
+
+                    for (std::size_t k_idx = 0; k_idx < wcrt_res.witness_step_records.size(); ++k_idx)
+                    {
+                        const auto &rec = wcrt_res.witness_step_records[k_idx];
+                        const std::size_t v = rec.source_compact_id;
+                        const double d = std::max(0.0, rec.duration);
+                        const double t_start = t_now;
+                        const double t_end = t_now + d;
+                        t_now = t_end;
+
+                        std::string category = "other_wait";
+                        if (v < num_vertices_)
+                        {
+                            const engine::DiscreteLayout *dl = discrete_of_[v];
+                            bool active_recovery = false;
+                            for (std::size_t r_tid : task.recovery_transitions)
+                            {
+                                if (engine::contains(dl->priority_enabled, r_tid))
+                                {
+                                    active_recovery = true;
+                                    break;
+                                }
+                            }
+                            bool active_exec = false;
+                            if (!active_recovery)
+                            {
+                                for (std::size_t e_tid : task.exec_transitions)
+                                {
+                                    if (engine::contains(dl->priority_enabled, e_tid))
+                                    {
+                                        active_exec = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            bool active_spin = false;
+                            for (std::size_t sa_tid : task.spin_acquire_transitions)
+                            {
+                                if (engine::contains(dl->priority_enabled, sa_tid))
+                                {
+                                    active_spin = true;
+                                    break;
+                                }
+                            }
+
+                            if (active_recovery)
+                            {
+                                category = "recovery";
+                                if (!seen_first_dispatch)
+                                {
+                                    seen_first_dispatch = true;
+                                    decomp.first_dispatch_time = t_start;
+                                }
+                                if (d > 1e-9 && in_post_service_interruption && had_positive_offcore_in_episode)
+                                {
+                                    ++decomp.true_resumptions;
+                                    in_post_service_interruption = false;
+                                    had_positive_offcore_in_episode = false;
+                                }
+                                decomp.recovery_time += d;
+                                if (contains_tid(task.recovery_transitions, rec.transition_id))
+                                {
+                                    ++decomp.recovery_firings;
+                                }
+                            }
+                            else if (active_exec)
+                            {
+                                category = "service";
+                                if (!seen_first_dispatch)
+                                {
+                                    seen_first_dispatch = true;
+                                    decomp.first_dispatch_time = t_start;
+                                }
+                                if (d > 1e-9)
+                                {
+                                    if (in_post_service_interruption && had_positive_offcore_in_episode)
+                                    {
+                                        ++decomp.true_resumptions;
+                                    }
+                                    in_post_service_interruption = false;
+                                    had_positive_offcore_in_episode = false;
+                                    seen_positive_service = true;
+                                }
+                                decomp.service_time += d;
+                            }
+                            else if (active_spin || task_spinning(task, v))
+                            {
+                                category = "spin_wait";
+                                decomp.spin_wait += d;
+                            }
+                            else if (!seen_first_dispatch)
+                            {
+                                bool lock_missing = false;
+                                for (std::size_t lp : task.lock_places)
+                                {
+                                    if (lp < dl->marking.size() && dl->marking[lp] == 0)
+                                    {
+                                        lock_missing = true;
+                                        break;
+                                    }
+                                }
+                                if (lock_missing && !task_at_entry(task, v))
+                                {
+                                    category = "lock_wait";
+                                    decomp.lock_wait += d;
+                                }
+                                else
+                                {
+                                    category = "initial_queue";
+                                    decomp.initial_queue += d;
+                                }
+                            }
+                            else if (task_suspended(task, v) || task_at_entry(task, v) || seen_positive_service)
+                            {
+                                category = "interruption";
+                                if (seen_positive_service)
+                                {
+                                    if (!in_post_service_interruption)
+                                    {
+                                        in_post_service_interruption = true;
+                                        had_positive_offcore_in_episode = false;
+                                        ++decomp.preemption_episodes;
+                                    }
+                                    if (d > 1e-9)
+                                    {
+                                        had_positive_offcore_in_episode = true;
+                                    }
+                                }
+                                decomp.interruption_time += d;
+                            }
+                            else if (!task.locks.empty())
+                            {
+                                category = "lock_wait";
+                                decomp.lock_wait += d;
+                            }
+                            else
+                            {
+                                category = "inter_segment_wait";
+                                decomp.inter_segment_wait += d;
+                            }
+                        }
+                        else
+                        {
+                            decomp.other_wait += d;
+                        }
+
+                        decomp.events.push_back(WitnessDecompositionEvent{
+                            k_idx, transition_name_or_id(net_, rec.transition_id), std::move(category), t_start, t_end, d});
+                    }
+
+                    decomp.total_response = t_now;
+                    decomp.first_dispatch_to_completion =
+                        seen_first_dispatch ? std::max(0.0, t_now - decomp.first_dispatch_time) : 0.0;
+                    const double parts_sum = decomp.initial_queue + decomp.service_time + decomp.interruption_time +
+                                             decomp.recovery_time + decomp.spin_wait + decomp.lock_wait +
+                                             decomp.inter_segment_wait + decomp.other_wait;
+                    decomp.identity_residual = std::fabs(decomp.total_response - parts_sum);
+                }
             }
             else
             {

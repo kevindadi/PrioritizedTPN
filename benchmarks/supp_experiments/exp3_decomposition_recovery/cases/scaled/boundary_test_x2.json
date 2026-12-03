@@ -1,0 +1,81 @@
+{
+  "graph": {
+    "name": "Exp3_Boundary_ScaledX2"
+  },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "shared_locks": [],
+    "policy": "fixed",
+    "start": [
+      "L"
+    ],
+    "end": [
+      "L",
+      "H1",
+      "H2"
+    ],
+    "periodic": [
+      {
+        "task": "L",
+        "period": 100,
+        "offset": 0
+      },
+      {
+        "task": "H1",
+        "period": 100,
+        "offset": 2
+      },
+      {
+        "task": "H2",
+        "period": 100,
+        "offset": 11
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "L",
+      "type": "task",
+      "priority": 1,
+      "core": 0,
+      "time": [
+        [
+          8,
+          8,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H1",
+      "type": "task",
+      "priority": 2,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    },
+    {
+      "id": "H2",
+      "type": "task",
+      "priority": 3,
+      "core": 0,
+      "time": [
+        [
+          2,
+          2,
+          true
+        ]
+      ],
+      "locks": []
+    }
+  ],
+  "edges": []
+}

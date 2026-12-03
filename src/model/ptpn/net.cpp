@@ -72,12 +72,44 @@ PlaceId Net::add_place(std::string name, int capacity, bool saturate)
 TransitionId Net::add_transition(std::string name, const TimeInterval &interval, int priority, int core,
                                  bool suspendable)
 {
-    transitions_.push_back(Transition{std::move(name), interval, priority, core, suspendable});
+    transitions_.push_back(Transition{std::move(name), interval, priority, core, suspendable, std::nullopt});
     raw_pre_.emplace_back();
     raw_post_.emplace_back();
     pre_offsets_.push_back(pre_entries_.size());
     post_offsets_.push_back(post_entries_.size());
     return TransitionId{transitions_.size() - 1};
+}
+
+TransitionId Net::add_recovery_transition(std::string name, std::size_t target_transition, int delta, int priority,
+                                          int core)
+{
+    if (target_transition >= transitions_.size())
+    {
+        throw std::out_of_range("Invalid target transition index for recovery transition");
+    }
+    if (delta <= 0)
+    {
+        throw std::invalid_argument("Recovery cost delta must be positive");
+    }
+    const std::size_t rec_idx = transitions_.size();
+    transitions_.push_back(
+        Transition{std::move(name), TimeInterval(delta, delta), priority, core, true, target_transition});
+    raw_pre_.emplace_back();
+    raw_post_.emplace_back();
+    pre_offsets_.push_back(pre_entries_.size());
+    post_offsets_.push_back(post_entries_.size());
+    recovery_by_target_[target_transition] = rec_idx;
+    return TransitionId{rec_idx};
+}
+
+std::optional<std::size_t> Net::recovery_transition_of(std::size_t target_transition) const noexcept
+{
+    const auto it = recovery_by_target_.find(target_transition);
+    if (it == recovery_by_target_.end())
+    {
+        return std::nullopt;
+    }
+    return it->second;
 }
 
 void Net::set_pre_arc(PlaceId place, TransitionId transition, int weight)
@@ -250,6 +282,10 @@ bool Net::is_enabled(std::span<const int> marking, TransitionId transition) cons
     {
         throw std::invalid_argument("Marking size must match number of places");
     }
+    if (transitions_[transition.index()].recovery_for.has_value())
+    {
+        return false;
+    }
     for (const PlaceArc &arc : pre_arcs(transition))
     {
         if (marking[arc.place.index()] < arc.weight)
@@ -262,9 +298,13 @@ bool Net::is_enabled(std::span<const int> marking, TransitionId transition) cons
 
 Marking Net::fire(std::span<const int> marking, TransitionId transition, std::vector<PlaceId> *non_sat_overflows) const
 {
-    if (!is_enabled(marking, transition))
+    if (!transitions_[transition.index()].recovery_for.has_value() && !is_enabled(marking, transition))
     {
         throw std::runtime_error("Transition is not enabled");
+    }
+    if (marking.size() != places_.size())
+    {
+        throw std::invalid_argument("Marking size must match number of places");
     }
 
     Marking next(marking.begin(), marking.end());

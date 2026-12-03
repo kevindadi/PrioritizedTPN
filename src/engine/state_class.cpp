@@ -208,6 +208,11 @@ std::size_t hash_state_class(const StateClass &state) noexcept
     {
         hash_combine(seed, size_hash(t));
     }
+    hash_combine(seed, state.recovery_pending.size());
+    for (std::size_t t : state.recovery_pending)
+    {
+        hash_combine(seed, size_hash(t));
+    }
     for (const ClockVar &var : state.clock_vars)
     {
         hash_combine(seed, size_hash(static_cast<std::size_t>(var.kind)));

@@ -264,6 +264,15 @@ void MetricsAnalyzer::build_topology()
             {
                 transition_is_exec_[t] = true;
             }
+            if (const std::optional<std::size_t> rec = net_.recovery_transition_of(t); rec.has_value())
+            {
+                topo.recovery_transitions.push_back(*rec);
+                topo.all_transitions.push_back(*rec);
+                if (*rec < transition_task_.size())
+                {
+                    transition_task_[*rec] = task_index;
+                }
+            }
         }
         for (TransitionId tid : src.completion_transitions)
         {
