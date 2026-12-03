@@ -1,0 +1,24 @@
+flowchart LR
+  L1(("L1\nM0=1"))
+  L2(("L2\nM0=1"))
+
+  RD(("T_ready")) -->|1| E1["T_exec_1\nseg 0"]
+  E1 -->|1| R1(("T_req_1\nreq(L1)"))
+  R1 -->|1| A1["T_acq_1\n[0, 0], susp=false"]
+  L1 -->|1| A1
+
+  A1 -->|1| H1(("T_hold_1\nhold(L1)"))
+  H1 -->|1| E2["T_exec_2\nseg 1"]
+  E2 -->|1| R2(("T_req_2\nhold(L1), req(L2)"))
+  R2 -->|1| A2["T_acq_2\n[0, 0], susp=false"]
+  L2 -->|1| A2
+
+  A2 -->|1| H2(("T_hold_2\nhold(L1, L2)"))
+  H2 -->|1| E3["T_exec_3\nseg 2 (releases L2)"]
+  E3 -->|1| L2
+  E3 -->|1| SD3(("T_seg_3_done\nhold(L1)"))
+
+  SD3 -->|1| E4["T_exec_4\nseg 3 (releases L1)"]
+  E4 -->|1| L1
+  E4 -->|1| SD4(("T_seg_4_done"))
+  SD4 -->|1| E5["T_exec_5\nseg 4 (completion)"]

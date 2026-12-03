@@ -1,0 +1,36 @@
+flowchart LR
+  subgraph Minimal["1. Minimal 1-Segment Task (No Locks, Sink)"]
+    direction LR
+    T_RD(("T_ready\ncap=kappa, sat=true")) -->|1| T_EX["T_exec\nSI=[a0, b0], prio, core, susp"]
+    T_EX -.->|"empty post-set if sink"| SINK(["Token consumed"])
+  end
+
+  subgraph ZeroEdge["2. Zero-Delay [0, 0] Precedence (AND-Broadcast)"]
+    direction LR
+    A_EX["A_exec\n[a, b]"] -->|1| B_RD(("B_ready"))
+    A_EX -->|1| C_RD(("C_ready"))
+  end
+
+  subgraph DelayedEdge["3. Delayed [alpha, beta] Precedence Bridge"]
+    direction LR
+    S_EX["src_exec"] -->|1| BUF(("src_to_dst_buf\ncap=kappa"))
+    BUF -->|1| BR["src_to_dst\nSI=[alpha, beta], core=-1"]
+    BR -->|1| D_RD(("dst_ready"))
+  end
+
+  subgraph XorBranch["4. Mutually Exclusive XOR Branch (EdgeKind::Branch)"]
+    direction LR
+    P_EX["src_exec"] -->|1| BR_P(("src_branch\ncap=kappa"))
+    BR_P -->|1| BR1["src_branch_X_idx\nSI=edge_interval, core=-1"]
+    BR_P -->|1| BR2["src_branch_Y_idx\nSI=edge_interval, core=-1"]
+    BR1 -->|1| X_RD(("X_ready"))
+    BR2 -->|1| Y_RD(("Y_ready"))
+  end
+
+  subgraph AndJoin["5. Conjunctive AND-Join (JoinPolicy::And, 2+ inputs)"]
+    direction LR
+    U1_EX["U1_exec"] -->|1| J_IN1(("J_in_1"))
+    U2_EX["U2_exec"] -->|1| J_IN2(("J_in_2"))
+    J_IN1 -->|1| J_EX["J_exec\n[a0, b0]"]
+    J_IN2 -->|1| J_EX
+  end
