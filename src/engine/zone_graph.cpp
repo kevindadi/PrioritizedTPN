@@ -1,70 +1,81 @@
 #include "engine/zone_graph.h"
 
-namespace ptpn::engine {
+namespace ptpn::engine
+{
 
-SCVertex ZoneGraph::add_vertex(const StateClass& state) {
-  const std::uint32_t lid = layouts_.intern(state);
-  return add_compact_vertex(state.id, lid, state.zone);
+SCVertex ZoneGraph::add_vertex(const StateClass &state)
+{
+    const std::uint32_t lid = layouts_.intern(state);
+    return add_compact_vertex(state.id, lid, state.zone);
 }
 
-SCVertex ZoneGraph::add_compact_vertex(std::size_t id, std::uint32_t layout_id, const DBM& zone) {
-  const SCVertex v = vertices_.size();
-  const std::size_t dim = zone.size();
-  const int* zone_ptr =
-      dim > 0 ? zone_arena_.allocate_copy(zone.raw_matrix().data(), dim * dim) : nullptr;
-  const bool frozen = !zone.frozen_clocks().empty();
-  vertices_.push_back(CompactVertex{id, layout_id, static_cast<std::uint16_t>(dim),
-                                    static_cast<std::uint16_t>(frozen ? 1 : 0), zone_ptr});
-  if (frozen) {
-    frozen_clocks_by_vertex_.emplace(v, zone.frozen_clocks());
-  }
-  out_edges_.emplace_back();
-  return v;
+SCVertex ZoneGraph::add_compact_vertex(std::size_t id, std::uint32_t layout_id, const DBM &zone)
+{
+    const SCVertex v = vertices_.size();
+    const std::size_t dim = zone.size();
+    const int *zone_ptr = dim > 0 ? zone_arena_.allocate_copy(zone.raw_matrix().data(), dim * dim) : nullptr;
+    const bool frozen = !zone.frozen_clocks().empty();
+    vertices_.push_back(CompactVertex{id, layout_id, static_cast<std::uint16_t>(dim),
+                                      static_cast<std::uint16_t>(frozen ? 1 : 0), zone_ptr});
+    if (frozen)
+    {
+        frozen_clocks_by_vertex_.emplace(v, zone.frozen_clocks());
+    }
+    out_edges_.emplace_back();
+    return v;
 }
 
-void ZoneGraph::add_edge(SCVertex src, SCVertex tgt, const FiringEdge& weight) {
-  out_edges_[src].push_back(OutEdgeRecord{tgt, weight});
-  ++edge_count_;
+void ZoneGraph::add_edge(SCVertex src, SCVertex tgt, const FiringEdge &weight)
+{
+    out_edges_[src].push_back(OutEdgeRecord{tgt, weight});
+    ++edge_count_;
 }
 
-void ZoneGraph::clear() {
-  vertices_.clear();
-  out_edges_.clear();
-  layouts_.clear();
-  zone_arena_.clear();
-  frozen_clocks_by_vertex_.clear();
-  edge_count_ = 0;
+void ZoneGraph::clear()
+{
+    vertices_.clear();
+    out_edges_.clear();
+    layouts_.clear();
+    zone_arena_.clear();
+    frozen_clocks_by_vertex_.clear();
+    edge_count_ = 0;
 }
 
-const std::vector<std::size_t>* ZoneGraph::frozen_clocks(SCVertex v) const noexcept {
-  if (vertices_[v].has_frozen == 0) {
-    return nullptr;
-  }
-  const auto it = frozen_clocks_by_vertex_.find(v);
-  return it != frozen_clocks_by_vertex_.end() ? &it->second : nullptr;
+const std::vector<std::size_t> *ZoneGraph::frozen_clocks(SCVertex v) const noexcept
+{
+    if (vertices_[v].has_frozen == 0)
+    {
+        return nullptr;
+    }
+    const auto it = frozen_clocks_by_vertex_.find(v);
+    return it != frozen_clocks_by_vertex_.end() ? &it->second : nullptr;
 }
 
-StateClass ZoneGraph::vertex(SCVertex v) const {
-  const CompactVertex& cv = vertices_[v];
-  const DiscreteLayout& layout = layouts_.get(cv.layout_id);
-  StateClass s;
-  s.id = cv.id;
-  s.marking = layout.marking;
-  s.struct_enabled = layout.struct_enabled;
-  s.priority_enabled = layout.priority_enabled;
-  s.suspended = layout.suspended;
-  s.clock_vars = layout.clock_vars;
-  s.exec_clock_of_transition = layout.exec_clock_of_transition;
-  s.susp_clock_of_transition = layout.susp_clock_of_transition;
-  s.release_clock_of_task = layout.release_clock_of_task;
-  s.laxity_clock_of_task = layout.laxity_clock_of_task;
+StateClass ZoneGraph::vertex(SCVertex v) const
+{
+    const CompactVertex &cv = vertices_[v];
+    const DiscreteLayout &layout = layouts_.get(cv.layout_id);
+    StateClass s;
+    s.id = cv.id;
+    s.marking = layout.marking;
+    s.struct_enabled = layout.struct_enabled;
+    s.priority_enabled = layout.priority_enabled;
+    s.suspended = layout.suspended;
+    s.clock_vars = layout.clock_vars;
+    s.exec_clock_of_transition = layout.exec_clock_of_transition;
+    s.susp_clock_of_transition = layout.susp_clock_of_transition;
+    s.release_clock_of_task = layout.release_clock_of_task;
+    s.laxity_clock_of_task = layout.laxity_clock_of_task;
 
-  if (const auto* frozen = frozen_clocks(v); frozen != nullptr) {
-    s.zone = DBM::from_raw(cv.clock_dim, cv.zone_data, *frozen, /*canonical=*/true);
-  } else {
-    s.zone = DBM::from_raw(cv.clock_dim, cv.zone_data, {}, /*canonical=*/true);
-  }
-  return s;
+    if (const auto *frozen = frozen_clocks(v); frozen != nullptr)
+    {
+        s.zone = DBM::from_raw(cv.clock_dim, cv.zone_data, *frozen, /*canonical=*/true);
+    }
+    else
+    {
+        s.zone = DBM::from_raw(cv.clock_dim, cv.zone_data, {}, /*canonical=*/true);
+    }
+    return s;
 }
 
-}  // namespace ptpn::engine
+} // namespace ptpn::engine

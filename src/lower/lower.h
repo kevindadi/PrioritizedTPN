@@ -9,24 +9,30 @@
 #include "lower/trace.h"
 #include "model/tdg/graph.h"
 
-namespace ptpn::lower {
+namespace ptpn::lower
+{
 
-struct LowerOptions {
-  std::optional<tdg::SchedulePolicy> policy_override;
-  petri::TieMode tie_mode = petri::TieMode::Fifo;
-  bool verify_structure = true;
+/// Options controlling TDG-to-P-TPN lowering behavior.
+struct LowerOptions
+{
+    /// Optional scheduling policy override applied globally across all cores.
+    std::optional<tdg::SchedulePolicy> policy_override;
+    /// Equal-priority tie-breaking mode stored on the resulting petri::Net.
+    petri::TieMode tie_mode = petri::TieMode::Fifo;
+    /// When true, runs Net::verify_structure() after lowering completes.
+    bool verify_structure = true;
 };
 
 // Lowers a TDG into a pure mathematical petri::Net paired with its semantic
 // LoweringTrace. Throws ptpn::UnsupportedClassError on supported-class
 // violations and std::runtime_error on malformed graphs.
-LoweredSystem lower_tdg(const tdg::Graph& graph, const LowerOptions& options = {});
+LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options = {});
 
 // Non-throwing wrapper that translates UnsupportedClassError to E-UNS-001 and
 // other errors to E-INT-003 when `diagnostics` is provided.
-Result<LoweredSystem> try_lower_tdg(const tdg::Graph& graph, const LowerOptions& options = {},
-                                    Diagnostics* diagnostics = nullptr);
+Result<LoweredSystem> try_lower_tdg(const tdg::Graph &graph, const LowerOptions &options = {},
+                                    Diagnostics *diagnostics = nullptr);
 
-}  // namespace ptpn::lower
+} // namespace ptpn::lower
 
-#endif  // PTPN_LOWER_LOWER_H
+#endif // PTPN_LOWER_LOWER_H

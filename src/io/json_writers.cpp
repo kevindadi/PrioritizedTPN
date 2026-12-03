@@ -13,1169 +13,1347 @@
 #include "lower/policy_priorities.h"
 #include "model/tdg/policy.h"
 
-namespace ptpn::io {
+namespace ptpn::io
+{
 
-namespace {
+namespace
+{
 
-std::string json_escape(const std::string& value) {
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string escaped;
-  escaped.reserve(value.size());
-  for (unsigned char ch : value) {
-    switch (ch) {
-      case '"':
-        escaped += "\\\"";
-        break;
-      case '\\':
-        escaped += "\\\\";
-        break;
-      case '\b':
-        escaped += "\\b";
-        break;
-      case '\f':
-        escaped += "\\f";
-        break;
-      case '\n':
-        escaped += "\\n";
-        break;
-      case '\r':
-        escaped += "\\r";
-        break;
-      case '\t':
-        escaped += "\\t";
-        break;
-      default:
-        if (ch < 0x20) {
-          escaped += "\\u00";
-          escaped += kHex[ch >> 4];
-          escaped += kHex[ch & 0x0f];
-        } else {
-          escaped += static_cast<char>(ch);
+std::string json_escape(const std::string &value)
+{
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string escaped;
+    escaped.reserve(value.size());
+    for (unsigned char ch : value)
+    {
+        switch (ch)
+        {
+        case '"':
+            escaped += "\\\"";
+            break;
+        case '\\':
+            escaped += "\\\\";
+            break;
+        case '\b':
+            escaped += "\\b";
+            break;
+        case '\f':
+            escaped += "\\f";
+            break;
+        case '\n':
+            escaped += "\\n";
+            break;
+        case '\r':
+            escaped += "\\r";
+            break;
+        case '\t':
+            escaped += "\\t";
+            break;
+        default:
+            if (ch < 0x20)
+            {
+                escaped += "\\u00";
+                escaped += kHex[ch >> 4];
+                escaped += kHex[ch & 0x0f];
+            }
+            else
+            {
+                escaped += static_cast<char>(ch);
+            }
+            break;
         }
-        break;
     }
-  }
-  return escaped;
+    return escaped;
 }
 
-std::string time_json(const verify::TimeValue& t) {
-  return t.infinite ? std::string("null") : std::to_string(t.value);
+std::string time_json(const verify::TimeValue &t)
+{
+    return t.infinite ? std::string("null") : std::to_string(t.value);
 }
 
-const char* strategy_name(verify::AllocationStrategy strategy) {
-  return strategy == verify::AllocationStrategy::Exhaustive ? "exhaustive" : "heuristic";
+const char *strategy_name(verify::AllocationStrategy strategy)
+{
+    return strategy == verify::AllocationStrategy::Exhaustive ? "exhaustive" : "heuristic";
 }
 
-const char* objective_name(verify::AllocationObjective objective) {
-  switch (objective) {
+const char *objective_name(verify::AllocationObjective objective)
+{
+    switch (objective)
+    {
     case verify::AllocationObjective::MaxUtilization:
-      return "max-utilization";
+        return "max-utilization";
     case verify::AllocationObjective::MaxLoad:
-      return "max-load";
+        return "max-load";
     case verify::AllocationObjective::MaxWcrt:
     default:
-      return "max-wcrt";
-  }
-}
-
-nlohmann::json assignment_to_json(const std::vector<std::pair<std::string, int>>& assignment) {
-  nlohmann::json array = nlohmann::json::array();
-  for (const auto& [task, core] : assignment) {
-    array.push_back({{"task", task}, {"core", core}});
-  }
-  return array;
-}
-
-nlohmann::json candidate_to_json(const verify::CandidateSummary& candidate) {
-  nlohmann::json json;
-  json["assignment"] = assignment_to_json(candidate.assignment);
-  json["feasible"] = candidate.feasible;
-  json["analysis_exact"] = candidate.analysis_exact;
-  json["utilization_complete"] = candidate.utilization_complete;
-  json["max_wcrt_infinite"] = candidate.max_wcrt_infinite;
-  json["max_wcrt"] =
-      candidate.max_wcrt_infinite ? nlohmann::json(nullptr) : nlohmann::json(candidate.max_wcrt);
-  json["max_utilization"] = candidate.max_utilization;
-  json["max_core_load"] = candidate.max_core_load;
-  json["states"] = candidate.states;
-  json["deadlock_states"] = candidate.deadlock_states;
-  json["deadline_misses"] = candidate.deadline_misses;
-  return json;
-}
-
-nlohmann::json allocation_report_to_json_obj(const verify::AllocationReport& report) {
-  nlohmann::json json;
-
-  nlohmann::json search;
-  search["strategy"] = strategy_name(report.strategy);
-  search["complete"] = report.complete;
-  search["domain_size"] = report.domain_size;
-  search["evaluated"] = report.evaluated;
-  search["feasible_count"] = report.feasible_count;
-  search["truncated"] = report.truncated;
-  search["pareto_truncated"] = report.pareto_truncated;
-  search["utilization_complete"] = report.utilization_complete;
-  search["objective"] = objective_name(report.objective);
-  search["task_count"] = report.task_names.size();
-  search["reason"] = report.reason;
-  json["search"] = std::move(search);
-
-  nlohmann::json kinds = nlohmann::json::array();
-  for (const auto& [task, kind] : report.wcet_kinds) {
-    kinds.push_back({{"task", task}, {"kind", kind}});
-  }
-  json["timing_model"] = {
-      {"all_certified", report.all_wcet_certified},
-      {"kinds", std::move(kinds)},
-  };
-
-  json["assignment"] = report.best.has_value() ? assignment_to_json(report.best->assignment)
-                                               : nlohmann::json::array();
-  json["best"] = report.best.has_value() ? candidate_to_json(report.best.value())
-                                         : nlohmann::json(nullptr);
-
-  nlohmann::json pareto = nlohmann::json::array();
-  for (const auto& candidate : report.pareto) {
-    pareto.push_back(candidate_to_json(candidate));
-  }
-  json["pareto"] = std::move(pareto);
-  return json;
-}
-
-std::string join_strings(const std::vector<std::string>& values, std::string_view separator) {
-  std::string out;
-  for (const std::string& value : values) {
-    if (!out.empty()) {
-      out += separator;
+        return "max-wcrt";
     }
-    out += value;
-  }
-  return out;
 }
 
-std::string describe_segments(const tdg::TaskSpec& task) {
-  std::ostringstream out;
-  const std::size_t locks = task.locks.size();
-  for (std::size_t i = 0; i < task.time.size(); ++i) {
-    if (i > 0) {
-      out << " | ";
+nlohmann::json assignment_to_json(const std::vector<std::pair<std::string, int>> &assignment)
+{
+    nlohmann::json array = nlohmann::json::array();
+    for (const auto &[task, core] : assignment)
+    {
+        array.push_back({{"task", task}, {"core", core}});
     }
-    if (locks > 0 && i % 2 == 1 && (i - 1) / 2 < locks) {
-      out << task.locks[(i - 1) / 2] << " critical section ";
-    } else if (locks > 0 && i > 0 && i == 2 * locks) {
-      out << "post-critical ";
-    } else if (locks > 0 && i % 2 == 0 && i > 0) {
-      out << "between locks ";
-    } else if (locks > 0) {
-      out << "pre-critical ";
+    return array;
+}
+
+nlohmann::json candidate_to_json(const verify::CandidateSummary &candidate)
+{
+    nlohmann::json json;
+    json["assignment"] = assignment_to_json(candidate.assignment);
+    json["feasible"] = candidate.feasible;
+    json["analysis_exact"] = candidate.analysis_exact;
+    json["utilization_complete"] = candidate.utilization_complete;
+    json["max_wcrt_infinite"] = candidate.max_wcrt_infinite;
+    json["max_wcrt"] = candidate.max_wcrt_infinite ? nlohmann::json(nullptr) : nlohmann::json(candidate.max_wcrt);
+    json["max_utilization"] = candidate.max_utilization;
+    json["max_core_load"] = candidate.max_core_load;
+    json["states"] = candidate.states;
+    json["deadlock_states"] = candidate.deadlock_states;
+    json["deadline_misses"] = candidate.deadline_misses;
+    return json;
+}
+
+nlohmann::json allocation_report_to_json_obj(const verify::AllocationReport &report)
+{
+    nlohmann::json json;
+
+    nlohmann::json search;
+    search["strategy"] = strategy_name(report.strategy);
+    search["complete"] = report.complete;
+    search["domain_size"] = report.domain_size;
+    search["evaluated"] = report.evaluated;
+    search["feasible_count"] = report.feasible_count;
+    search["truncated"] = report.truncated;
+    search["pareto_truncated"] = report.pareto_truncated;
+    search["utilization_complete"] = report.utilization_complete;
+    search["objective"] = objective_name(report.objective);
+    search["task_count"] = report.task_names.size();
+    search["reason"] = report.reason;
+    json["search"] = std::move(search);
+
+    nlohmann::json kinds = nlohmann::json::array();
+    for (const auto &[task, kind] : report.wcet_kinds)
+    {
+        kinds.push_back({{"task", task}, {"kind", kind}});
     }
-    out << "[" << task.time[i].min << ", " << task.time[i].max << "]";
-  }
-  return out.str();
+    json["timing_model"] = {
+        {"all_certified", report.all_wcet_certified},
+        {"kinds", std::move(kinds)},
+    };
+
+    json["assignment"] =
+        report.best.has_value() ? assignment_to_json(report.best->assignment) : nlohmann::json::array();
+    json["best"] = report.best.has_value() ? candidate_to_json(report.best.value()) : nlohmann::json(nullptr);
+
+    nlohmann::json pareto = nlohmann::json::array();
+    for (const auto &candidate : report.pareto)
+    {
+        pareto.push_back(candidate_to_json(candidate));
+    }
+    json["pareto"] = std::move(pareto);
+    return json;
 }
 
-bool is_sync_node_id(const tdg::Graph& graph, std::string_view id) {
-  const tdg::Node* node = graph.find_node(id);
-  return node != nullptr && tdg::is_fork_or_join(*node);
+std::string join_strings(const std::vector<std::string> &values, std::string_view separator)
+{
+    std::string out;
+    for (const std::string &value : values)
+    {
+        if (!out.empty())
+        {
+            out += separator;
+        }
+        out += value;
+    }
+    return out;
 }
 
-bool is_fork_node_id(const tdg::Graph& graph, std::string_view id) {
-  const tdg::Node* node = graph.find_node(id);
-  if (node == nullptr) {
-    return false;
-  }
-  const auto* sync = tdg::as_sync(*node);
-  return sync != nullptr && sync->kind == tdg::SyncNodeSpec::Kind::Fork;
+std::string describe_segments(const tdg::TaskSpec &task)
+{
+    std::ostringstream out;
+    const std::size_t locks = task.locks.size();
+    for (std::size_t i = 0; i < task.time.size(); ++i)
+    {
+        if (i > 0)
+        {
+            out << " | ";
+        }
+        if (locks > 0 && i % 2 == 1 && (i - 1) / 2 < locks)
+        {
+            out << task.locks[(i - 1) / 2] << " critical section ";
+        }
+        else if (locks > 0 && i > 0 && i == 2 * locks)
+        {
+            out << "post-critical ";
+        }
+        else if (locks > 0 && i % 2 == 0 && i > 0)
+        {
+            out << "between locks ";
+        }
+        else if (locks > 0)
+        {
+            out << "pre-critical ";
+        }
+        out << "[" << task.time[i].min << ", " << task.time[i].max << "]";
+    }
+    return out.str();
 }
 
-struct SyncNodeLinks {
-  std::vector<std::string> inputs;
-  std::vector<std::string> outputs;
+bool is_sync_node_id(const tdg::Graph &graph, std::string_view id)
+{
+    const tdg::Node *node = graph.find_node(id);
+    return node != nullptr && tdg::is_fork_or_join(*node);
+}
+
+bool is_fork_node_id(const tdg::Graph &graph, std::string_view id)
+{
+    const tdg::Node *node = graph.find_node(id);
+    if (node == nullptr)
+    {
+        return false;
+    }
+    const auto *sync = tdg::as_sync(*node);
+    return sync != nullptr && sync->kind == tdg::SyncNodeSpec::Kind::Fork;
+}
+
+struct SyncNodeLinks
+{
+    std::vector<std::string> inputs;
+    std::vector<std::string> outputs;
 };
 
-SyncNodeLinks sync_node_links(const tdg::Graph& graph, std::string_view node_id) {
-  SyncNodeLinks links;
-  for (const tdg::EdgeSpec& edge : graph.edges) {
-    if (edge.target == node_id && !is_sync_node_id(graph, edge.source)) {
-      links.inputs.push_back(edge.source);
+SyncNodeLinks sync_node_links(const tdg::Graph &graph, std::string_view node_id)
+{
+    SyncNodeLinks links;
+    for (const tdg::EdgeSpec &edge : graph.edges)
+    {
+        if (edge.target == node_id && !is_sync_node_id(graph, edge.source))
+        {
+            links.inputs.push_back(edge.source);
+        }
+        if (edge.source == node_id && !is_sync_node_id(graph, edge.target))
+        {
+            links.outputs.push_back(edge.target);
+        }
     }
-    if (edge.source == node_id && !is_sync_node_id(graph, edge.target)) {
-      links.outputs.push_back(edge.target);
-    }
-  }
-  return links;
+    return links;
 }
 
-}  // namespace
+} // namespace
 
-std::string format_periodic_noncompletion_json(const verify::MetricsReport& report) {
-  std::ostringstream out;
-  const auto ids = [&](const std::vector<std::size_t>& active) {
-    out << '[';
-    for (std::size_t i = 0; i < active.size(); ++i) {
-      if (i != 0) {
-        out << ',';
-      }
-      out << active[i];
-    }
-    out << ']';
-  };
-  const auto steps = [&](const std::vector<verify::TaskMetrics::PeriodicStep>& trace) {
-    out << '[';
-    for (std::size_t i = 0; i < trace.size(); ++i) {
-      if (i != 0) {
-        out << ',';
-      }
-      const auto& step = trace[i];
-      out << "{\"transition_id\":" << step.transition_id << ",\"transition\":\""
-          << json_escape(step.transition) << "\",\"delay\":" << step.delay
-          << ",\"active_after\":";
-      ids(step.active_after);
-      out << '}';
-    }
-    out << ']';
-  };
-  out << '{';
-  for (std::size_t i = 0; i < report.tasks.size(); ++i) {
-    if (i != 0) {
-      out << ',';
-    }
-    const verify::TaskMetrics& task = report.tasks[i];
-    out << '"' << json_escape(task.name) << "\":{\"status\":\"";
-    if (const auto& certificate = task.periodic_certificate) {
-      out << "certified\",\"cycle_duration\":" << certificate->cycle_duration
-          << ",\"initial_active\":";
-      ids(certificate->initial_active);
-      out << ",\"prefix\":";
-      steps(certificate->prefix);
-      out << ",\"cycle\":";
-      steps(certificate->cycle);
-    } else {
-      out << "unknown\"";
+std::string format_periodic_noncompletion_json(const verify::MetricsReport &report)
+{
+    std::ostringstream out;
+    const auto ids = [&](const std::vector<std::size_t> &active) {
+        out << '[';
+        for (std::size_t i = 0; i < active.size(); ++i)
+        {
+            if (i != 0)
+            {
+                out << ',';
+            }
+            out << active[i];
+        }
+        out << ']';
+    };
+    const auto steps = [&](const std::vector<verify::TaskMetrics::PeriodicStep> &trace) {
+        out << '[';
+        for (std::size_t i = 0; i < trace.size(); ++i)
+        {
+            if (i != 0)
+            {
+                out << ',';
+            }
+            const auto &step = trace[i];
+            out << "{\"transition_id\":" << step.transition_id << ",\"transition\":\"" << json_escape(step.transition)
+                << "\",\"delay\":" << step.delay << ",\"active_after\":";
+            ids(step.active_after);
+            out << '}';
+        }
+        out << ']';
+    };
+    out << '{';
+    for (std::size_t i = 0; i < report.tasks.size(); ++i)
+    {
+        if (i != 0)
+        {
+            out << ',';
+        }
+        const verify::TaskMetrics &task = report.tasks[i];
+        out << '"' << json_escape(task.name) << "\":{\"status\":\"";
+        if (const auto &certificate = task.periodic_certificate)
+        {
+            out << "certified\",\"cycle_duration\":" << certificate->cycle_duration << ",\"initial_active\":";
+            ids(certificate->initial_active);
+            out << ",\"prefix\":";
+            steps(certificate->prefix);
+            out << ",\"cycle\":";
+            steps(certificate->cycle);
+        }
+        else
+        {
+            out << "unknown\"";
+        }
+        out << '}';
     }
     out << '}';
-  }
-  out << '}';
-  return out.str();
+    return out.str();
 }
 
-nlohmann::json non_completion_certificate_to_json(const verify::NonCompletionCertificate& cert) {
-  auto steps_json = [](const std::vector<verify::NonCompletionStep>& steps) {
-    nlohmann::json arr = nlohmann::json::array();
-    for (const auto& step : steps) {
-      arr.push_back({{"transition_id", step.transition_id},
-                     {"transition", step.transition},
-                     {"delay", step.delay}});
-    }
-    return arr;
-  };
-  return nlohmann::json{{"initial_state", cert.initial_state},
-                        {"cycle_duration", cert.cycle_duration},
-                        {"prefix", steps_json(cert.prefix)},
-                        {"cycle", steps_json(cert.cycle)}};
+nlohmann::json non_completion_certificate_to_json(const verify::NonCompletionCertificate &cert)
+{
+    auto steps_json = [](const std::vector<verify::NonCompletionStep> &steps) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto &step : steps)
+        {
+            arr.push_back(
+                {{"transition_id", step.transition_id}, {"transition", step.transition}, {"delay", step.delay}});
+        }
+        return arr;
+    };
+    return nlohmann::json{{"initial_state", cert.initial_state},
+                          {"cycle_duration", cert.cycle_duration},
+                          {"prefix", steps_json(cert.prefix)},
+                          {"cycle", steps_json(cert.cycle)}};
 }
 
-std::string format_metrics_json(const verify::MetricsReport& report) {
-  std::ostringstream out;
-  if (!report.response_task.empty()) {
-    const verify::TaskMetrics& task = report.tasks.front();
-    out << "{\n  \"scope\": {\"kind\": \"" << json_escape(report.response_kind)
-        << "\", \"task\": \"" << json_escape(report.response_task) << "\"},\n";
-    if (report.response_kind == "response-dominance") {
-      out << "  \"response_dominated\": " << report.response_dominated << ",\n";
+std::string format_metrics_json(const verify::MetricsReport &report)
+{
+    std::ostringstream out;
+    if (!report.response_task.empty())
+    {
+        const verify::TaskMetrics &task = report.tasks.front();
+        out << "{\n  \"scope\": {\"kind\": \"" << json_escape(report.response_kind) << "\", \"task\": \""
+            << json_escape(report.response_task) << "\"},\n";
+        if (report.response_kind == "response-dominance")
+        {
+            out << "  \"response_dominated\": " << report.response_dominated << ",\n";
+        }
+        out << "  \"states\": " << report.states << ",\n";
+        out << "  \"transitions\": " << report.transitions << ",\n";
+        out << "  \"truncated\": " << (report.truncated ? "true" : "false") << ",\n";
+        out << "  \"schedulable\": null,\n  \"deadlock\": null,\n";
+        out << "  \"tasks\": [{\n    \"name\": \"" << json_escape(task.name) << "\",\n";
+        out << "    \"wcrt\": " << (task.observed ? time_json(task.wcrt) : "null") << ",\n";
+        out << "    \"wcrt_lb\": " << (task.observed && report.wcrt_lb_valid ? time_json(task.wcrt_lb) : "null")
+            << ",\n";
+        out << "    \"wcrt_exact\": " << (task.wcrt_exact ? "true" : "false") << ",\n";
+        out << "    \"wcrt_capped\": " << (task.wcrt_capped ? "true" : "false") << ",\n";
+        out << "    \"deadline\": " << (task.has_deadline ? std::to_string(task.deadline) : "null")
+            << ",\n    \"verdict\": \"" << verify::deadline_verdict_to_string(task.verdict) << "\"\n";
+        out << "  }]\n}\n";
+        return out.str();
     }
+
+    out << "{\n";
+    if (report.periodic_certification)
+    {
+        out << "  \"periodic_noncompletion\": " << format_periodic_noncompletion_json(report) << ",\n";
+    }
+    out << "  \"exact\": " << (report.exact ? "true" : "false") << ",\n";
+    out << "  \"wcrt_lb_valid\": " << (report.wcrt_lb_valid ? "true" : "false") << ",\n";
+    out << "  \"wcrt_exact\": " << (report.wcrt_exact ? "true" : "false") << ",\n";
+    out << "  \"truncated\": " << (report.truncated ? "true" : "false") << ",\n";
     out << "  \"states\": " << report.states << ",\n";
     out << "  \"transitions\": " << report.transitions << ",\n";
-    out << "  \"truncated\": " << (report.truncated ? "true" : "false") << ",\n";
-    out << "  \"schedulable\": null,\n  \"deadlock\": null,\n";
-    out << "  \"tasks\": [{\n    \"name\": \"" << json_escape(task.name) << "\",\n";
-    out << "    \"wcrt\": " << (task.observed ? time_json(task.wcrt) : "null") << ",\n";
-    out << "    \"wcrt_lb\": "
-        << (task.observed && report.wcrt_lb_valid ? time_json(task.wcrt_lb) : "null") << ",\n";
-    out << "    \"wcrt_exact\": " << (task.wcrt_exact ? "true" : "false") << ",\n";
-    out << "    \"wcrt_capped\": " << (task.wcrt_capped ? "true" : "false") << ",\n";
-    out << "    \"deadline\": " << (task.has_deadline ? std::to_string(task.deadline) : "null")
-        << ",\n    \"verdict\": \"" << verify::deadline_verdict_to_string(task.verdict) << "\"\n";
-    out << "  }]\n}\n";
-    return out.str();
-  }
+    out << "  \"bounded\": " << (report.bounded ? "true" : "false") << ",\n";
+    out << "  \"schedulable\": ";
+    if (!report.deadlock_analysis_certified ||
+        (report.periodic_certification && report.schedulability == verify::Schedulability::Unknown))
+    {
+        out << "null";
+    }
+    else
+    {
+        out << (report.schedulable ? "true" : "false");
+    }
+    out << ",\n";
+    out << "  \"schedulability\": \"" << verify::schedulability_to_string(report.schedulability) << "\",\n";
+    out << "  \"has_steady_cycle\": " << (report.has_steady_cycle ? "true" : "false") << ",\n";
+    out << "  \"recurrent_scc_size\": " << report.recurrent_scc_size << ",\n";
+    out << "  \"hyperperiod\": " << report.hyperperiod << ",\n";
+    if (report.horizon.enabled)
+    {
+        out << "  \"horizon\": {\n";
+        out << "    \"bound\": " << report.horizon.bound << ",\n";
+        out << "    \"truncated\": " << (report.horizon.truncated ? "true" : "false") << ",\n";
+        out << "    \"pruned_states\": " << report.horizon.pruned_states << ",\n";
+        out << "    \"deadlock_analysis_certified\": " << (report.deadlock_analysis_certified ? "true" : "false")
+            << "\n";
+        out << "  },\n";
+    }
 
-  out << "{\n";
-  if (report.periodic_certification) {
-    out << "  \"periodic_noncompletion\": " << format_periodic_noncompletion_json(report)
-        << ",\n";
-  }
-  out << "  \"exact\": " << (report.exact ? "true" : "false") << ",\n";
-  out << "  \"wcrt_lb_valid\": " << (report.wcrt_lb_valid ? "true" : "false") << ",\n";
-  out << "  \"wcrt_exact\": " << (report.wcrt_exact ? "true" : "false") << ",\n";
-  out << "  \"truncated\": " << (report.truncated ? "true" : "false") << ",\n";
-  out << "  \"states\": " << report.states << ",\n";
-  out << "  \"transitions\": " << report.transitions << ",\n";
-  out << "  \"bounded\": " << (report.bounded ? "true" : "false") << ",\n";
-  out << "  \"schedulable\": ";
-  if (!report.deadlock_analysis_certified ||
-      (report.periodic_certification &&
-       report.schedulability == verify::Schedulability::Unknown)) {
-    out << "null";
-  } else {
-    out << (report.schedulable ? "true" : "false");
-  }
-  out << ",\n";
-  out << "  \"schedulability\": \"" << verify::schedulability_to_string(report.schedulability)
-      << "\",\n";
-  out << "  \"has_steady_cycle\": " << (report.has_steady_cycle ? "true" : "false") << ",\n";
-  out << "  \"recurrent_scc_size\": " << report.recurrent_scc_size << ",\n";
-  out << "  \"hyperperiod\": " << report.hyperperiod << ",\n";
-  if (report.horizon.enabled) {
-    out << "  \"horizon\": {\n";
-    out << "    \"bound\": " << report.horizon.bound << ",\n";
-    out << "    \"truncated\": " << (report.horizon.truncated ? "true" : "false") << ",\n";
-    out << "    \"pruned_states\": " << report.horizon.pruned_states << ",\n";
-    out << "    \"deadlock_analysis_certified\": "
-        << (report.deadlock_analysis_certified ? "true" : "false") << "\n";
-    out << "  },\n";
-  }
-
-  out << "  \"deadlock_states\": [";
-  for (std::size_t i = 0; i < report.deadlock_states.size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    }
-    out << report.deadlock_states[i];
-  }
-  out << "],\n";
-
-  out << "  \"tasks\": [\n";
-  for (std::size_t i = 0; i < report.tasks.size(); ++i) {
-    const verify::TaskMetrics& t = report.tasks[i];
-    out << "    {\n";
-    out << "      \"name\": \"" << json_escape(t.name) << "\",\n";
-    out << "      \"core\": " << t.core << ",\n";
-    out << "      \"priority\": " << t.priority << ",\n";
-    out << "      \"wcet\": " << t.wcet << ",\n";
-    out << "      \"bcet\": " << t.bcet << ",\n";
-    out << "      \"period\": " << t.period << ",\n";
-    out << "      \"deadline\": " << t.deadline << ",\n";
-    out << "      \"observed\": " << (t.observed ? "true" : "false") << ",\n";
-    out << "      \"activations\": " << t.activations << ",\n";
-    out << "      \"wcrt\": " << time_json(t.wcrt) << ",\n";
-    out << "      \"wcrt_lb\": "
-        << (report.wcrt_lb_valid ? time_json(t.wcrt_lb) : std::string("null")) << ",\n";
-    out << "      \"wcrt_interval_tight\": "
-        << ((report.wcrt_lb_valid && t.wcrt_interval_tight) ? "true" : "false") << ",\n";
-    out << "      \"wcrt_exact\": " << (t.wcrt_exact ? "true" : "false") << ",\n";
-    out << "      \"wcrt_capped\": " << (t.wcrt_capped ? "true" : "false") << ",\n";
-    out << "      \"wcrt_evidence\": \"" << json_escape(t.wcrt_evidence) << "\",\n";
-    if (!t.undecided_reason.empty()) {
-      out << "      \"undecided_reason\": \"" << json_escape(t.undecided_reason) << "\",\n";
-    }
-    out << "      \"non_completion_certified\": "
-        << (t.non_completion_certified ? "true" : "false") << ",\n";
-    if (t.observed) {
-      out << "      \"completed_wcrt_lb\": "
-          << ((report.wcrt_lb_valid && t.has_completed_wcrt_lb) ? time_json(t.completed_wcrt_lb)
-                                                                : std::string("null"))
-          << ",\n";
-      out << "      \"completed_wcrt_ub\": "
-          << (t.has_completed_wcrt_ub ? time_json(t.completed_wcrt_ub) : std::string("null"))
-          << ",\n";
-    }
-    if (t.non_completion_certificate.has_value()) {
-      out << "      \"non_completion_certificate\": "
-          << non_completion_certificate_to_json(*t.non_completion_certificate).dump() << ",\n";
-    }
-    out << "      \"bcrt\": " << time_json(t.bcrt) << ",\n";
-    out << "      \"jitter\": " << time_json(t.jitter) << ",\n";
-    out << "      \"worst_interference\": " << time_json(t.worst_interference) << ",\n";
-    out << "      \"worst_blocking\": " << time_json(t.worst_blocking) << ",\n";
-    out << "      \"worst_spin_wait\": " << time_json(t.worst_spin_wait) << ",\n";
-    out << "      \"max_preemptions\": " << t.max_preemptions << ",\n";
-    out << "      \"max_in_flight\": " << t.max_in_flight << ",\n";
-    out << "      \"slack\": " << (t.has_deadline ? time_json(t.slack) : std::string("null"))
-        << ",\n";
-    out << "      \"deadline_missed\": "
-        << (report.periodic_certification && t.has_deadline &&
-                    t.verdict == verify::DeadlineVerdict::Unknown
-                ? "null"
-                : (t.deadline_missed ? "true" : "false"))
-        << ",\n";
-    if (t.has_deadline) {
-      out << "      \"verdict\": \"" << verify::deadline_verdict_to_string(t.verdict) << "\",\n";
-    }
-    if (!t.worst_case_path.empty()) {
-      out << "      \"worst_case_path\": [";
-      for (std::size_t step = 0; step < t.worst_case_path.size(); ++step) {
-        if (step > 0) {
-          out << ", ";
-        }
-        out << "\"" << json_escape(t.worst_case_path[step]) << "\"";
-      }
-      out << "],\n";
-    }
-    out << "      \"local_deadlock\": "
-        << (t.local_deadlock ? "true" : (report.periodic_certification ? "null" : "false"))
-        << ",\n";
-    out << "      \"local_deadlock_scc_size\": " << t.local_deadlock_scc_size << ",\n";
-    out << "      \"jobs_per_hyperperiod\": " << t.jobs_per_hyperperiod << "\n";
-    out << "    }" << (i + 1 < report.tasks.size() ? "," : "") << "\n";
-  }
-  out << "  ],\n";
-
-  if (!report.chains.empty()) {
-    out << "  \"chains\": [\n";
-    for (std::size_t i = 0; i < report.chains.size(); ++i) {
-      const verify::ChainMetrics& c = report.chains[i];
-      out << "    {\n";
-      out << "      \"id\": \"" << json_escape(c.id) << "\",\n";
-      out << "      \"tasks\": [";
-      for (std::size_t t = 0; t < c.tasks.size(); ++t) {
-        if (t > 0) {
-          out << ", ";
-        }
-        out << "\"" << json_escape(c.tasks[t]) << "\"";
-      }
-      out << "],\n";
-      out << "      \"observed\": " << (c.observed ? "true" : "false") << ",\n";
-      out << "      \"deadline\": " << (c.has_deadline ? std::to_string(c.deadline) : "null")
-          << ",\n";
-      out << "      \"wcrt\": " << time_json(c.wcrt) << ",\n";
-      if (report.wcrt_lb_valid) {
-        out << "      \"wcrt_lb\": " << time_json(c.wcrt_lb) << ",\n";
-      }
-      out << "      \"wcrt_exact\": " << (c.wcrt_exact ? "true" : "false") << ",\n";
-      out << "      \"wcrt_evidence\": \"" << json_escape(c.wcrt_evidence) << "\",\n";
-      if (!c.undecided_reason.empty()) {
-        out << "      \"undecided_reason\": \"" << json_escape(c.undecided_reason) << "\",\n";
-      }
-      out << "      \"non_completion_certified\": "
-          << (c.non_completion_certified ? "true" : "false") << ",\n";
-      if (c.observed) {
-        out << "      \"completed_wcrt_lb\": "
-            << ((report.wcrt_lb_valid && c.has_completed_wcrt_lb)
-                    ? time_json(c.completed_wcrt_lb)
-                    : std::string("null"))
-            << ",\n";
-        out << "      \"completed_wcrt_ub\": "
-            << (c.has_completed_wcrt_ub ? time_json(c.completed_wcrt_ub) : std::string("null"))
-            << ",\n";
-      }
-      if (c.non_completion_certificate.has_value()) {
-        out << "      \"non_completion_certificate\": "
-            << non_completion_certificate_to_json(*c.non_completion_certificate).dump() << ",\n";
-      }
-      out << "      \"bcrt\": " << time_json(c.bcrt) << ",\n";
-      out << "      \"jitter\": " << time_json(c.jitter) << ",\n";
-      out << "      \"slack\": " << (c.has_deadline ? time_json(c.slack) : std::string("null"))
-          << ",\n";
-      out << "      \"deadline_missed\": " << (c.deadline_missed ? "true" : "false");
-      if (c.has_deadline || !c.worst_case_path.empty()) {
-        out << ",";
-      }
-      out << "\n";
-      if (c.has_deadline) {
-        out << "      \"verdict\": \"" << verify::deadline_verdict_to_string(c.verdict) << "\""
-            << (!c.worst_case_path.empty() ? "," : "") << "\n";
-      }
-      if (!c.worst_case_path.empty()) {
-        out << "      \"worst_case_path\": [";
-        for (std::size_t step = 0; step < c.worst_case_path.size(); ++step) {
-          if (step > 0) {
+    out << "  \"deadlock_states\": [";
+    for (std::size_t i = 0; i < report.deadlock_states.size(); ++i)
+    {
+        if (i > 0)
+        {
             out << ", ";
-          }
-          out << "\"" << json_escape(c.worst_case_path[step]) << "\"";
         }
-        out << "]\n";
-      }
-      out << "    }" << (i + 1 < report.chains.size() ? "," : "") << "\n";
+        out << report.deadlock_states[i];
+    }
+    out << "],\n";
+
+    out << "  \"tasks\": [\n";
+    for (std::size_t i = 0; i < report.tasks.size(); ++i)
+    {
+        const verify::TaskMetrics &t = report.tasks[i];
+        out << "    {\n";
+        out << "      \"name\": \"" << json_escape(t.name) << "\",\n";
+        out << "      \"core\": " << t.core << ",\n";
+        out << "      \"priority\": " << t.priority << ",\n";
+        out << "      \"wcet\": " << t.wcet << ",\n";
+        out << "      \"bcet\": " << t.bcet << ",\n";
+        out << "      \"period\": " << t.period << ",\n";
+        out << "      \"deadline\": " << t.deadline << ",\n";
+        out << "      \"observed\": " << (t.observed ? "true" : "false") << ",\n";
+        out << "      \"activations\": " << t.activations << ",\n";
+        out << "      \"wcrt\": " << time_json(t.wcrt) << ",\n";
+        out << "      \"wcrt_lb\": " << (report.wcrt_lb_valid ? time_json(t.wcrt_lb) : std::string("null")) << ",\n";
+        out << "      \"wcrt_interval_tight\": " << ((report.wcrt_lb_valid && t.wcrt_interval_tight) ? "true" : "false")
+            << ",\n";
+        out << "      \"wcrt_exact\": " << (t.wcrt_exact ? "true" : "false") << ",\n";
+        out << "      \"wcrt_capped\": " << (t.wcrt_capped ? "true" : "false") << ",\n";
+        out << "      \"wcrt_evidence\": \"" << json_escape(t.wcrt_evidence) << "\",\n";
+        if (!t.undecided_reason.empty())
+        {
+            out << "      \"undecided_reason\": \"" << json_escape(t.undecided_reason) << "\",\n";
+        }
+        out << "      \"non_completion_certified\": " << (t.non_completion_certified ? "true" : "false") << ",\n";
+        if (t.observed)
+        {
+            out << "      \"completed_wcrt_lb\": "
+                << ((report.wcrt_lb_valid && t.has_completed_wcrt_lb) ? time_json(t.completed_wcrt_lb)
+                                                                      : std::string("null"))
+                << ",\n";
+            out << "      \"completed_wcrt_ub\": "
+                << (t.has_completed_wcrt_ub ? time_json(t.completed_wcrt_ub) : std::string("null")) << ",\n";
+        }
+        if (t.non_completion_certificate.has_value())
+        {
+            out << "      \"non_completion_certificate\": "
+                << non_completion_certificate_to_json(*t.non_completion_certificate).dump() << ",\n";
+        }
+        out << "      \"bcrt\": " << time_json(t.bcrt) << ",\n";
+        out << "      \"jitter\": " << time_json(t.jitter) << ",\n";
+        out << "      \"worst_interference\": " << time_json(t.worst_interference) << ",\n";
+        out << "      \"worst_blocking\": " << time_json(t.worst_blocking) << ",\n";
+        out << "      \"worst_spin_wait\": " << time_json(t.worst_spin_wait) << ",\n";
+        out << "      \"max_preemptions\": " << t.max_preemptions << ",\n";
+        out << "      \"max_in_flight\": " << t.max_in_flight << ",\n";
+        out << "      \"slack\": " << (t.has_deadline ? time_json(t.slack) : std::string("null")) << ",\n";
+        out << "      \"deadline_missed\": "
+            << (report.periodic_certification && t.has_deadline && t.verdict == verify::DeadlineVerdict::Unknown
+                    ? "null"
+                    : (t.deadline_missed ? "true" : "false"))
+            << ",\n";
+        if (t.has_deadline)
+        {
+            out << "      \"verdict\": \"" << verify::deadline_verdict_to_string(t.verdict) << "\",\n";
+        }
+        if (!t.worst_case_path.empty())
+        {
+            out << "      \"worst_case_path\": [";
+            for (std::size_t step = 0; step < t.worst_case_path.size(); ++step)
+            {
+                if (step > 0)
+                {
+                    out << ", ";
+                }
+                out << "\"" << json_escape(t.worst_case_path[step]) << "\"";
+            }
+            out << "],\n";
+        }
+        out << "      \"local_deadlock\": "
+            << (t.local_deadlock ? "true" : (report.periodic_certification ? "null" : "false")) << ",\n";
+        out << "      \"local_deadlock_scc_size\": " << t.local_deadlock_scc_size << ",\n";
+        out << "      \"jobs_per_hyperperiod\": " << t.jobs_per_hyperperiod << "\n";
+        out << "    }" << (i + 1 < report.tasks.size() ? "," : "") << "\n";
     }
     out << "  ],\n";
-  }
 
-  out << "  \"locks\": [\n";
-  for (std::size_t i = 0; i < report.locks.size(); ++i) {
-    const verify::LockMetrics& l = report.locks[i];
-    out << "    {\n";
-    out << "      \"name\": \"" << json_escape(l.name) << "\",\n";
-    out << "      \"worst_hold\": " << time_json(l.worst_hold) << ",\n";
-    out << "      \"total_hold\": " << time_json(l.total_hold) << ",\n";
-    out << "      \"total_wait\": " << time_json(l.total_wait) << "\n";
-    out << "    }" << (i + 1 < report.locks.size() ? "," : "") << "\n";
-  }
-  out << "  ],\n";
-
-  out << "  \"cores\": [\n";
-  for (std::size_t i = 0; i < report.cores.size(); ++i) {
-    const verify::CoreMetrics& c = report.cores[i];
-    out << "    {\n";
-    out << "      \"core\": " << c.core << ",\n";
-    out << "      \"util_min\": " << c.util_min << ",\n";
-    out << "      \"util_max\": " << c.util_max << ",\n";
-    out << "      \"graph_busy_fraction\": " << c.graph_busy_fraction << "\n";
-    out << "    }" << (i + 1 < report.cores.size() ? "," : "") << "\n";
-  }
-  out << "  ]\n";
-  out << "}\n";
-  return out.str();
-}
-
-bool write_metrics_json(const verify::MetricsReport& report, const std::string& path) {
-  return write_text_file(path, format_metrics_json(report));
-}
-
-std::string format_wcet_json(const tdg::Graph& graph) {
-  nlohmann::json wcet = nlohmann::json::object();
-  wcet["tasks"] = nlohmann::json::array();
-
-  bool all_certified = true;
-  std::size_t task_id = 0;
-  for (const tdg::TaskSpec* task : graph.tasks()) {
-    long long wcet_lo = 0;
-    long long wcet_hi = 0;
-    for (const tdg::TimeSegment& seg : task->time) {
-      wcet_lo += seg.min;
-      wcet_hi += seg.max;
-    }
-    const std::string kind = task->wcet.kind.empty() ? std::string("model") : task->wcet.kind;
-    all_certified = all_certified && kind == "certified";
-    wcet["tasks"].push_back({
-        {"id", task_id++},
-        {"name", task->id},
-        {"wcet", wcet_hi},
-        {"interval", nlohmann::json::array({wcet_lo, wcet_hi})},
-        {"segments", task->time.size()},
-        {"wcet_kind", kind},
-        {"wcet_method", task->wcet.method},
-        {"wcet_artifact", task->wcet.artifact},
-    });
-  }
-  wcet["all_certified"] = all_certified;
-  return wcet.dump(2) + "\n";
-}
-
-bool write_wcet_json(const tdg::Graph& graph, const std::string& path) {
-  return write_text_file(path, format_wcet_json(graph));
-}
-
-std::string format_allocation_json(const verify::AllocationReport& report) {
-  return allocation_report_to_json_obj(report).dump(2) + "\n";
-}
-
-bool write_allocation_json(const verify::AllocationReport& report, const std::string& path) {
-  return write_text_file(path, format_allocation_json(report));
-}
-
-std::string format_tdg_description(const tdg::Graph& graph, const Diagnostics& validation,
-                                   std::string_view tie_mode, std::string_view policy_override) {
-  std::ostringstream out;
-  const std::string policy = policy_override.empty() ? tdg::to_string(graph.policy)
-                                                     : std::string(policy_override);
-  out << "model: " << graph.platform.num_cpus << " core(s), cores_per_cpu "
-      << graph.platform.cores_per_cpu << ", policy " << policy << ", tie " << tie_mode << "\n";
-  if (!graph.core_policies.empty()) {
-    std::vector<std::pair<int, tdg::SchedulePolicy>> sorted_cp(graph.core_policies.begin(),
-                                                               graph.core_policies.end());
-    std::sort(sorted_cp.begin(), sorted_cp.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-    out << "  per-core policies:";
-    for (const auto& [c, p] : sorted_cp) {
-      out << " core " << c << "=" << tdg::to_string(p);
-    }
-    out << "\n";
-  }
-  out << "  priority semantics: higher value = higher priority; tasks without an explicit "
-         "priority use 100\n";
-  out << "  deadline semantics: relative to each job's release (a response-time budget)\n";
-
-  std::unordered_map<std::string, int> computed;
-  bool any_rm_dm = graph.policy == tdg::SchedulePolicy::Rm || graph.policy == tdg::SchedulePolicy::Dm;
-  for (const auto& [c, p] : graph.core_policies) {
-    (void)c;
-    if (p == tdg::SchedulePolicy::Rm || p == tdg::SchedulePolicy::Dm) {
-      any_rm_dm = true;
-    }
-  }
-  if (any_rm_dm) {
-    computed = lower::compute_effective_priorities(graph);
-  }
-
-  const auto tasks = graph.tasks();
-  const auto periodic_of = [&](std::string_view name) -> const tdg::PeriodicBinding* {
-    const tdg::PeriodicBinding* found = nullptr;
-    for (const auto& binding : graph.periodic_bindings) {
-      if (binding.task == name) {
-        found = &binding;
-      }
-    }
-    return found;
-  };
-  const auto is_started = [&](std::string_view name) {
-    return std::any_of(graph.start_bindings.begin(), graph.start_bindings.end(),
-                       [&](const tdg::StartBinding& binding) {
-                         return binding.task == name && binding.tokens > 0;
-                       });
-  };
-
-  out << "\ntasks\n";
-  for (const tdg::TaskSpec* task : tasks) {
-    const tdg::PeriodicBinding* per = periodic_of(task->id);
-    const std::string kind = per != nullptr
-                                 ? (per->sporadic ? "sporadic" : "periodic")
-                                 : "normal (one-shot)";
-    out << "  " << task->id << ": " << kind << ", core " << task->core;
-    if (task->allowed_cores.size() > 1) {
-      std::vector<std::string> allowed;
-      allowed.reserve(task->allowed_cores.size());
-      for (int core_id : task->allowed_cores) {
-        allowed.push_back(std::to_string(core_id));
-      }
-      out << " (allowed {" << join_strings(allowed, ", ") << "})";
-    }
-    const auto computed_it = computed.find(task->id);
-    const tdg::SchedulePolicy eff_pol = graph.policy_for_core(task->core);
-    if (computed_it != computed.end() &&
-        (eff_pol == tdg::SchedulePolicy::Rm || eff_pol == tdg::SchedulePolicy::Dm)) {
-      out << ", priority " << task->priority << " (the " << tdg::to_string(eff_pol)
-          << " policy computes " << computed_it->second << " during lowering)";
-    } else {
-      out << ", priority " << task->priority;
-    }
-    if (task->preemptible.has_value()) {
-      out << ", preemptible=" << (*task->preemptible ? "true" : "false");
-    }
-    out << "\n";
-    if (task->deadline > 0) {
-      out << "    deadline " << task->deadline << " (relative to release)\n";
-    }
-    out << "    execution: " << describe_segments(*task) << " (" << task->time.size()
-        << (task->time.size() == 1 ? " segment" : " segments") << ")\n";
-  }
-
-  out << "\nreleases\n";
-  for (const tdg::TaskSpec* task : tasks) {
-    std::vector<std::string> sources;
-    if (is_started(task->id)) {
-      sources.push_back("t=0 (start binding)");
-    }
-    if (const tdg::PeriodicBinding* periodic = periodic_of(task->id)) {
-      std::string desc = (periodic->sporadic ? "sporadic min_inter_arrival " : "every ") +
-                         std::to_string(periodic->period) + " engine ticks";
-      if (!periodic->sporadic) {
-        desc += " (first release at " + std::to_string(periodic->offset > 0 ? periodic->offset : periodic->period);
-        if (periodic->jitter > 0) {
-          desc += ", jitter [0, " + std::to_string(periodic->jitter) + "]";
+    if (!report.chains.empty())
+    {
+        out << "  \"chains\": [\n";
+        for (std::size_t i = 0; i < report.chains.size(); ++i)
+        {
+            const verify::ChainMetrics &c = report.chains[i];
+            out << "    {\n";
+            out << "      \"id\": \"" << json_escape(c.id) << "\",\n";
+            out << "      \"tasks\": [";
+            for (std::size_t t = 0; t < c.tasks.size(); ++t)
+            {
+                if (t > 0)
+                {
+                    out << ", ";
+                }
+                out << "\"" << json_escape(c.tasks[t]) << "\"";
+            }
+            out << "],\n";
+            out << "      \"observed\": " << (c.observed ? "true" : "false") << ",\n";
+            out << "      \"deadline\": " << (c.has_deadline ? std::to_string(c.deadline) : "null") << ",\n";
+            out << "      \"wcrt\": " << time_json(c.wcrt) << ",\n";
+            if (report.wcrt_lb_valid)
+            {
+                out << "      \"wcrt_lb\": " << time_json(c.wcrt_lb) << ",\n";
+            }
+            out << "      \"wcrt_exact\": " << (c.wcrt_exact ? "true" : "false") << ",\n";
+            out << "      \"wcrt_evidence\": \"" << json_escape(c.wcrt_evidence) << "\",\n";
+            if (!c.undecided_reason.empty())
+            {
+                out << "      \"undecided_reason\": \"" << json_escape(c.undecided_reason) << "\",\n";
+            }
+            out << "      \"non_completion_certified\": " << (c.non_completion_certified ? "true" : "false") << ",\n";
+            if (c.observed)
+            {
+                out << "      \"completed_wcrt_lb\": "
+                    << ((report.wcrt_lb_valid && c.has_completed_wcrt_lb) ? time_json(c.completed_wcrt_lb)
+                                                                          : std::string("null"))
+                    << ",\n";
+                out << "      \"completed_wcrt_ub\": "
+                    << (c.has_completed_wcrt_ub ? time_json(c.completed_wcrt_ub) : std::string("null")) << ",\n";
+            }
+            if (c.non_completion_certificate.has_value())
+            {
+                out << "      \"non_completion_certificate\": "
+                    << non_completion_certificate_to_json(*c.non_completion_certificate).dump() << ",\n";
+            }
+            out << "      \"bcrt\": " << time_json(c.bcrt) << ",\n";
+            out << "      \"jitter\": " << time_json(c.jitter) << ",\n";
+            out << "      \"slack\": " << (c.has_deadline ? time_json(c.slack) : std::string("null")) << ",\n";
+            out << "      \"deadline_missed\": " << (c.deadline_missed ? "true" : "false");
+            if (c.has_deadline || !c.worst_case_path.empty())
+            {
+                out << ",";
+            }
+            out << "\n";
+            if (c.has_deadline)
+            {
+                out << "      \"verdict\": \"" << verify::deadline_verdict_to_string(c.verdict) << "\""
+                    << (!c.worst_case_path.empty() ? "," : "") << "\n";
+            }
+            if (!c.worst_case_path.empty())
+            {
+                out << "      \"worst_case_path\": [";
+                for (std::size_t step = 0; step < c.worst_case_path.size(); ++step)
+                {
+                    if (step > 0)
+                    {
+                        out << ", ";
+                    }
+                    out << "\"" << json_escape(c.worst_case_path[step]) << "\"";
+                }
+                out << "]\n";
+            }
+            out << "    }" << (i + 1 < report.chains.size() ? "," : "") << "\n";
         }
-        desc += is_started(task->id) ? "; the start binding adds t=0)" : ")";
-      } else if (periodic->offset > 0) {
-        desc += " (offset " + std::to_string(periodic->offset) + ")";
-      }
-      sources.push_back(std::move(desc));
+        out << "  ],\n";
     }
-    for (const tdg::EdgeSpec& edge : graph.edges) {
-      if (edge.target != task->id || edge.source == task->id) {
-        continue;
-      }
-      if (is_sync_node_id(graph, edge.source)) {
-        const SyncNodeLinks links = sync_node_links(graph, edge.source);
-        const bool fork = is_fork_node_id(graph, edge.source);
-        sources.push_back(std::string(fork ? "when " : "when all of ") +
-                          join_strings(links.inputs, ", ") +
-                          (fork ? " completes (through the fork " : " complete (through the join ") +
-                          edge.source + ")");
-      } else {
-        sources.push_back("when " + edge.source + " completes");
-      }
-    }
-    if (sources.empty()) {
-      out << "  " << task->id << ": never released (no start binding, no period, no edge)\n";
-      continue;
-    }
-    out << "  " << task->id << ": " << join_strings(sources, "; ") << "\n";
-  }
 
-  out << "\ndependencies\n";
-  std::vector<std::string> plain;
-  std::set<std::string> reported_sync;
-  std::unordered_map<std::string, std::vector<std::string>> broadcast_targets_by_source;
-  std::unordered_map<std::string, std::vector<std::string>> branch_targets_by_source;
-  std::unordered_map<std::string, std::vector<std::string>> plain_sources_by_target;
-  std::vector<std::string> broadcast_order;
-  std::vector<std::string> branch_order;
-  std::vector<std::string> target_order;
+    out << "  \"locks\": [\n";
+    for (std::size_t i = 0; i < report.locks.size(); ++i)
+    {
+        const verify::LockMetrics &l = report.locks[i];
+        out << "    {\n";
+        out << "      \"name\": \"" << json_escape(l.name) << "\",\n";
+        out << "      \"worst_hold\": " << time_json(l.worst_hold) << ",\n";
+        out << "      \"total_hold\": " << time_json(l.total_hold) << ",\n";
+        out << "      \"total_wait\": " << time_json(l.total_wait) << "\n";
+        out << "    }" << (i + 1 < report.locks.size() ? "," : "") << "\n";
+    }
+    out << "  ],\n";
 
-  for (const tdg::EdgeSpec& edge : graph.edges) {
-    if (is_sync_node_id(graph, edge.source) || is_sync_node_id(graph, edge.target)) {
-      const std::string node = is_sync_node_id(graph, edge.source) ? edge.source : edge.target;
-      if (!reported_sync.insert(node).second) {
-        continue;
-      }
-      const SyncNodeLinks links = sync_node_links(graph, node);
-      if (is_fork_node_id(graph, node)) {
-        out << "  {" << join_strings(links.inputs, ", ") << "} -> {"
-            << join_strings(links.outputs, ", ") << "}: AND fork (" << node
-            << "): every target is released when the source completes\n";
-      } else {
-        out << "  {" << join_strings(links.inputs, ", ") << "} -> {"
-            << join_strings(links.outputs, ", ") << "}: AND join (" << node
-            << "): the target waits for every source\n";
-      }
-      continue;
+    out << "  \"cores\": [\n";
+    for (std::size_t i = 0; i < report.cores.size(); ++i)
+    {
+        const verify::CoreMetrics &c = report.cores[i];
+        out << "    {\n";
+        out << "      \"core\": " << c.core << ",\n";
+        out << "      \"util_min\": " << c.util_min << ",\n";
+        out << "      \"util_max\": " << c.util_max << ",\n";
+        out << "      \"graph_busy_fraction\": " << c.graph_busy_fraction << "\n";
+        out << "    }" << (i + 1 < report.cores.size() ? "," : "") << "\n";
     }
-    if (edge.is_self_loop()) {
-      out << "  " << edge.source << " -> " << edge.target
-          << ": self-loop annotation (no release)\n";
-      continue;
-    }
-    std::string line = "  " + edge.source + " -> " + edge.target;
-    if (edge.kind == tdg::EdgeKind::Branch) {
-      line += " [branch]";
-    }
-    if (!edge.label.empty()) {
-      line += " (label " + edge.label + ")";
-    }
-    plain.push_back(std::move(line));
-    if (edge.kind == tdg::EdgeKind::Branch) {
-      if (!branch_targets_by_source.contains(edge.source)) {
-        branch_order.push_back(edge.source);
-      }
-      branch_targets_by_source[edge.source].push_back(edge.target);
-    } else {
-      if (!broadcast_targets_by_source.contains(edge.source)) {
-        broadcast_order.push_back(edge.source);
-      }
-      broadcast_targets_by_source[edge.source].push_back(edge.target);
-    }
-    if (!plain_sources_by_target.contains(edge.target)) {
-      target_order.push_back(edge.target);
-    }
-    plain_sources_by_target[edge.target].push_back(edge.source);
-  }
-  for (const std::string& line : plain) {
-    out << line << "\n";
-  }
-  for (const std::string& source : broadcast_order) {
-    const auto& targets = broadcast_targets_by_source.at(source);
-    if (targets.size() >= 2) {
-      out << "  broadcast: " << source << " -> " << join_strings(targets, ", ")
-          << ": AND broadcast: every target is released per completion\n";
-    }
-  }
-  for (const std::string& source : branch_order) {
-    const auto& targets = branch_targets_by_source.at(source);
-    if (targets.size() >= 2) {
-      out << "  choice: " << source << " -> " << join_strings(targets, " | ")
-          << ": conditional branch (XOR): only one target is released per completion\n";
-    }
-  }
-  for (const std::string& target : target_order) {
-    const auto& sources = plain_sources_by_target.at(target);
-    if (sources.size() >= 2) {
-      const tdg::TaskSpec* dst_task = graph.find_task(target);
-      if (dst_task != nullptr && dst_task->join_policy == tdg::JoinPolicy::And) {
-        out << "  join: {" << join_strings(sources, ", ") << "} -> " << target
-            << ": AND join: the target waits for every source\n";
-      } else {
-        out << "  choice: " << join_strings(sources, " | ") << " -> " << target
-            << ": OR trigger: the target is released by whichever source completes\n";
-      }
-    }
-  }
+    out << "  ]\n";
+    out << "}\n";
+    return out.str();
+}
 
-  if (!graph.chains.empty()) {
-    out << "\nchains\n";
-    for (const tdg::EndToEndChain& chain : graph.chains) {
-      out << "  " << chain.id << ": " << join_strings(chain.tasks, " -> ");
-      if (chain.has_deadline) {
-        out << " (deadline " << chain.deadline << ")";
-      }
-      out << "\n";
-    }
-  }
+bool write_metrics_json(const verify::MetricsReport &report, const std::string &path)
+{
+    return write_text_file(path, format_metrics_json(report));
+}
 
-  const auto all_locks = graph.collect_all_locks();
-  if (!all_locks.empty()) {
-    out << "\nlocks\n";
-    for (const std::string& lock : all_locks) {
-      std::vector<std::string> users;
-      for (const tdg::TaskSpec* task : tasks) {
-        if (std::find(task->locks.begin(), task->locks.end(), lock) != task->locks.end()) {
-          users.push_back(task->id);
+std::string format_wcet_json(const tdg::Graph &graph)
+{
+    nlohmann::json wcet = nlohmann::json::object();
+    wcet["tasks"] = nlohmann::json::array();
+
+    bool all_certified = true;
+    std::size_t task_id = 0;
+    for (const tdg::TaskSpec *task : graph.tasks())
+    {
+        long long wcet_lo = 0;
+        long long wcet_hi = 0;
+        for (const tdg::TimeSegment &seg : task->time)
+        {
+            wcet_lo += seg.min;
+            wcet_hi += seg.max;
         }
-      }
-      std::sort(users.begin(), users.end());
-      out << "  " << lock << ": used by " << join_strings(users, ", ")
-          << " (critical sections are the odd-indexed execution segments)\n";
+        const std::string kind = task->wcet.kind.empty() ? std::string("model") : task->wcet.kind;
+        all_certified = all_certified && kind == "certified";
+        wcet["tasks"].push_back({
+            {"id", task_id++},
+            {"name", task->id},
+            {"wcet", wcet_hi},
+            {"interval", nlohmann::json::array({wcet_lo, wcet_hi})},
+            {"segments", task->time.size()},
+            {"wcet_kind", kind},
+            {"wcet_method", task->wcet.method},
+            {"wcet_artifact", task->wcet.artifact},
+        });
     }
-  }
-
-  std::vector<const Diagnostic*> notes;
-  for (const Diagnostic& diagnostic : validation.entries()) {
-    if (diagnostic.severity == "hint" || diagnostic.severity == "warning") {
-      notes.push_back(&diagnostic);
-    }
-  }
-  if (!notes.empty()) {
-    out << "\nnotes (from validation; they do not block the analysis)\n";
-    for (const Diagnostic* note : notes) {
-      out << "  " << note->code << " " << (note->subject.has_value() ? *note->subject : "") << ": "
-          << note->message << "\n";
-    }
-  }
-
-  out << "\nsummary: " << tasks.size() << " task(s), " << graph.edges.size() << " edge(s), "
-      << all_locks.size() << " lock(s)\n";
-  return out.str();
+    wcet["all_certified"] = all_certified;
+    return wcet.dump(2) + "\n";
 }
 
-std::string format_pending_measurements_text(
-    const tdg::Graph& /*graph*/, std::span<const tdg::PendingMeasurement> pending,
-    std::string_view source_label) {
-  std::ostringstream out;
-  out << "model: " << source_label << "\n";
-  out << "pending measurements: fill each task's `time` array before describing the semantics\n";
-  for (const auto& entry : pending) {
-    out << "  " << entry.task << ": needs " << entry.expected_segments << " interval(s)\n";
-  }
-  return out.str();
+bool write_wcet_json(const tdg::Graph &graph, const std::string &path)
+{
+    return write_text_file(path, format_wcet_json(graph));
 }
 
-void populate_check_diagnostics_result(Diagnostics& diagnostics, const tdg::Graph& graph) {
-  nlohmann::json pending = nlohmann::json::array();
-  for (const tdg::PendingMeasurement& item : tdg::collect_pending_measurements(graph)) {
-    pending.push_back({
-        {"task", item.task},
-        {"expected_segments", item.expected_segments},
-        {"locks", item.locks},
-        {"wcet_method", item.wcet_method},
-        {"wcet_artifact", item.wcet_artifact},
-    });
-  }
-  diagnostics.set_result_json(nlohmann::json{{"pending_measurements", std::move(pending)}}.dump());
+std::string format_allocation_json(const verify::AllocationReport &report)
+{
+    return allocation_report_to_json_obj(report).dump(2) + "\n";
 }
 
-void populate_inspect_diagnostics_result(Diagnostics& diagnostics, std::string_view description) {
-  diagnostics.set_result_json(nlohmann::json{{"description", description}}.dump());
+bool write_allocation_json(const verify::AllocationReport &report, const std::string &path)
+{
+    return write_text_file(path, format_allocation_json(report));
 }
 
-void populate_explain_diagnostics_result(Diagnostics& diagnostics,
-                                         std::span<const DiagnosticCodeInfo> codes) {
-  nlohmann::json array = nlohmann::json::array();
-  for (const DiagnosticCodeInfo& info : codes) {
-    array.push_back({
-        {"code", info.code},
-        {"category", info.category},
-        {"severity", info.severity},
-        {"stage", info.stage},
-        {"trigger", info.trigger},
-        {"subject", info.subject},
-        {"fix", info.fix},
-        {"group", info.group},
-    });
-  }
-  diagnostics.set_result_json(nlohmann::json{{"codes", std::move(array)}}.dump());
-}
-
-void populate_allocation_diagnostics_result(Diagnostics& diagnostics,
-                                            const verify::AllocationReport& report) {
-  diagnostics.set_result_json(
-      nlohmann::json{{"allocation", allocation_report_to_json_obj(report)}}.dump());
-}
-
-void populate_analysis_diagnostics_result(Diagnostics& diagnostics,
-                                          const verify::AnalysisWorkflowResult& result) {
-  if (!result.report.has_value()) {
-    return;
-  }
-  const verify::MetricsReport& report = *result.report;
-  const bool deadlock = report.deadlock_analysis_certified && !report.deadlock_states.empty();
-
-  std::vector<std::string> local_deadlocks;
-  nlohmann::json deadline_misses = nlohmann::json::array();
-  nlohmann::json task_results = nlohmann::json::array();
-  nlohmann::json chain_results = nlohmann::json::array();
-
-  for (const auto& task : report.tasks) {
-    if (report.deadlock_analysis_certified && task.local_deadlock) {
-      local_deadlocks.push_back(task.name);
+std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &validation, std::string_view tie_mode,
+                                   std::string_view policy_override)
+{
+    std::ostringstream out;
+    const std::string policy = policy_override.empty() ? tdg::to_string(graph.policy) : std::string(policy_override);
+    out << "model: " << graph.platform.num_cpus << " core(s), cores_per_cpu " << graph.platform.cores_per_cpu
+        << ", policy " << policy << ", tie " << tie_mode << "\n";
+    if (!graph.core_policies.empty())
+    {
+        std::vector<std::pair<int, tdg::SchedulePolicy>> sorted_cp(graph.core_policies.begin(),
+                                                                   graph.core_policies.end());
+        std::sort(sorted_cp.begin(), sorted_cp.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        out << "  per-core policies:";
+        for (const auto &[c, p] : sorted_cp)
+        {
+            out << " core " << c << "=" << tdg::to_string(p);
+        }
+        out << "\n";
     }
-    if (!task.observed) {
-      if (!report.response_task.empty()) {
-        task_results.push_back(
-            {{"task", task.name}, {"observed", false}, {"wcrt", nullptr}, {"wcrt_exact", false}});
-      }
-      continue;
+    out << "  priority semantics: higher value = higher priority; tasks without an explicit "
+           "priority use 100\n";
+    out << "  deadline semantics: relative to each job's release (a response-time budget)\n";
+
+    std::unordered_map<std::string, int> computed;
+    bool any_rm_dm = graph.policy == tdg::SchedulePolicy::Rm || graph.policy == tdg::SchedulePolicy::Dm;
+    for (const auto &[c, p] : graph.core_policies)
+    {
+        (void)c;
+        if (p == tdg::SchedulePolicy::Rm || p == tdg::SchedulePolicy::Dm)
+        {
+            any_rm_dm = true;
+        }
+    }
+    if (any_rm_dm)
+    {
+        computed = lower::compute_effective_priorities(graph);
     }
 
-    nlohmann::json entry;
-    entry["task"] = task.name;
-    entry["wcrt"] = task.wcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.wcrt.value);
-    if (report.wcrt_lb_valid && !task.wcrt_lb.infinite) {
-      entry["wcrt_lb"] = task.wcrt_lb.value;
-    }
-    entry["wcrt_exact"] = task.wcrt_exact;
-    entry["wcrt_evidence"] = task.wcrt_evidence;
-    if (!task.undecided_reason.empty()) {
-      entry["undecided_reason"] = task.undecided_reason;
-    }
-    entry["non_completion_certified"] = task.non_completion_certified;
-    entry["completed_wcrt_lb"] =
-        (report.wcrt_lb_valid && task.has_completed_wcrt_lb && !task.completed_wcrt_lb.infinite)
-            ? nlohmann::json(task.completed_wcrt_lb.value)
-            : nlohmann::json(nullptr);
-    entry["completed_wcrt_ub"] =
-        (task.has_completed_wcrt_ub && !task.completed_wcrt_ub.infinite)
-            ? nlohmann::json(task.completed_wcrt_ub.value)
-            : nlohmann::json(nullptr);
-    if (task.non_completion_certificate.has_value()) {
-      entry["non_completion_certificate"] =
-          non_completion_certificate_to_json(*task.non_completion_certificate);
-    }
-    if (task.wcrt_capped) {
-      entry["wcrt_capped"] = true;
-    }
-    if (task.worst_spin_wait.infinite || task.worst_spin_wait.value > 0) {
-      entry["worst_spin_wait"] = task.worst_spin_wait.infinite
-                                     ? nlohmann::json(nullptr)
-                                     : nlohmann::json(task.worst_spin_wait.value);
-    }
-    if (task.has_deadline) {
-      entry["deadline"] = task.deadline;
-      entry["verdict"] = verify::deadline_verdict_to_string(task.verdict);
-      entry["slack"] =
-          task.slack.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.slack.value);
-    }
-    if (report.response_task.empty() && !task.worst_case_path.empty() &&
-        (!task.has_deadline || task.wcrt_capped ||
-         task.verdict == verify::DeadlineVerdict::Misses)) {
-      entry["witness"] = task.worst_case_path;
-    }
-    task_results.push_back(std::move(entry));
-
-    if (task.has_deadline && task.verdict == verify::DeadlineVerdict::Misses) {
-      nlohmann::json miss;
-      miss["task"] = task.name;
-      miss["deadline"] = task.deadline;
-      if (!task.wcrt_lb.infinite) {
-        miss["wcrt_lb"] = task.wcrt_lb.value;
-      }
-      if (task.wcrt_capped) {
-        miss["wcrt_capped"] = true;
-      }
-      if (report.response_task.empty() && !task.worst_case_path.empty()) {
-        miss["witness"] = task.worst_case_path;
-      }
-      deadline_misses.push_back(std::move(miss));
-    }
-  }
-
-  for (const auto& chain : report.chains) {
-    nlohmann::json centry;
-    centry["id"] = chain.id;
-    centry["tasks"] = chain.tasks;
-    centry["observed"] = chain.observed;
-    if (chain.observed) {
-      centry["wcrt"] =
-          chain.wcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.wcrt.value);
-      if (report.wcrt_lb_valid && !chain.wcrt_lb.infinite) {
-        centry["wcrt_lb"] = chain.wcrt_lb.value;
-      }
-      centry["wcrt_exact"] = chain.wcrt_exact;
-      centry["wcrt_evidence"] = chain.wcrt_evidence;
-      if (!chain.undecided_reason.empty()) {
-        centry["undecided_reason"] = chain.undecided_reason;
-      }
-      centry["non_completion_certified"] = chain.non_completion_certified;
-      centry["completed_wcrt_lb"] =
-          (report.wcrt_lb_valid && chain.has_completed_wcrt_lb &&
-           !chain.completed_wcrt_lb.infinite)
-              ? nlohmann::json(chain.completed_wcrt_lb.value)
-              : nlohmann::json(nullptr);
-      centry["completed_wcrt_ub"] =
-          (chain.has_completed_wcrt_ub && !chain.completed_wcrt_ub.infinite)
-              ? nlohmann::json(chain.completed_wcrt_ub.value)
-              : nlohmann::json(nullptr);
-      if (chain.non_completion_certificate.has_value()) {
-        centry["non_completion_certificate"] =
-            non_completion_certificate_to_json(*chain.non_completion_certificate);
-      }
-      centry["bcrt"] =
-          chain.bcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.bcrt.value);
-      centry["jitter"] =
-          chain.jitter.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.jitter.value);
-      if (chain.has_deadline) {
-        centry["deadline"] = chain.deadline;
-        centry["verdict"] = verify::deadline_verdict_to_string(chain.verdict);
-        centry["slack"] =
-            chain.slack.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.slack.value);
-      }
-      if (!chain.worst_case_path.empty()) {
-        centry["witness"] = chain.worst_case_path;
-      }
-    }
-    chain_results.push_back(std::move(centry));
-
-    if (chain.observed && chain.has_deadline && chain.verdict == verify::DeadlineVerdict::Misses) {
-      nlohmann::json miss;
-      miss["chain"] = chain.id;
-      miss["deadline"] = chain.deadline;
-      if (!chain.wcrt_lb.infinite) {
-        miss["wcrt_lb"] = chain.wcrt_lb.value;
-      }
-      if (!chain.worst_case_path.empty()) {
-        miss["witness"] = chain.worst_case_path;
-      }
-      deadline_misses.push_back(std::move(miss));
-    }
-  }
-
-  std::string counterexample_kind;
-  if (deadlock) {
-    counterexample_kind = "deadlock";
-  } else if (!local_deadlocks.empty()) {
-    counterexample_kind = "local-deadlock";
-  } else if (!deadline_misses.empty()) {
-    counterexample_kind = "deadline";
-  }
-
-  const bool truncated = result.max_states_truncated || result.horizon_truncated ||
-                         !result.budget_reason.empty();
-
-  nlohmann::json analysis = nlohmann::json::object();
-  if (report.periodic_certification) {
-    analysis["periodic_noncompletion"] =
-        nlohmann::json::parse(format_periodic_noncompletion_json(report));
-  }
-  if (!report.response_task.empty()) {
-    analysis["scope"] = {{"kind", report.response_kind}, {"task", report.response_task}};
-    if (report.response_kind == "response-dominance") {
-      analysis["response_dominated"] = report.response_dominated;
-    }
-  }
-  analysis["exact"] = report.exact;
-  analysis["wcrt_exact"] = report.wcrt_exact;
-  analysis["truncated"] = truncated;
-  analysis["max_states"] = result.max_states;
-  analysis["horizon_truncated"] = result.horizon_truncated;
-  analysis["states"] = report.states;
-  analysis["transitions"] = report.transitions;
-  analysis["deadlock"] = report.response_task.empty() ? nlohmann::json(deadlock)
-                                                       : nlohmann::json(nullptr);
-  analysis["deadlock_states"] = report.response_task.empty()
-                                    ? nlohmann::json(report.deadlock_states.size())
-                                    : nlohmann::json(nullptr);
-  const bool schedulability_known =
-      report.deadlock_analysis_certified &&
-      (!report.periodic_certification ||
-       report.schedulability != verify::Schedulability::Unknown);
-  analysis["schedulable"] =
-      schedulability_known ? nlohmann::json(report.schedulable) : nlohmann::json(nullptr);
-  analysis["schedulability"] = verify::schedulability_to_string(report.schedulability);
-  analysis["local_deadlocks"] =
-      report.response_task.empty() ? nlohmann::json(local_deadlocks) : nlohmann::json(nullptr);
-  analysis["deadline_misses"] = std::move(deadline_misses);
-  analysis["tasks"] = std::move(task_results);
-  if (!chain_results.empty()) {
-    analysis["chains"] = std::move(chain_results);
-  }
-  analysis["counterexample"] =
-      counterexample_kind.empty() ? nlohmann::json(nullptr) : nlohmann::json(counterexample_kind);
-  diagnostics.set_result_json(nlohmann::json{{"analysis", std::move(analysis)}}.dump());
-}
-
-std::string format_diagnostics_json(const Diagnostics& diagnostics, bool pretty) {
-  std::size_t errors = 0;
-  std::size_t warnings = 0;
-  std::size_t hints = 0;
-  nlohmann::json entries = nlohmann::json::array();
-
-  for (const Diagnostic& d : diagnostics.entries()) {
-    if (d.severity == "error") {
-      ++errors;
-    } else if (d.severity == "warning") {
-      ++warnings;
-    } else if (d.severity == "hint") {
-      ++hints;
-    }
-
-    nlohmann::json entry = {
-        {"code", d.code},
-        {"category", d.category},
-        {"severity", d.severity},
-        {"message", d.message},
+    const auto tasks = graph.tasks();
+    const auto periodic_of = [&](std::string_view name) -> const tdg::PeriodicBinding * {
+        const tdg::PeriodicBinding *found = nullptr;
+        for (const auto &binding : graph.periodic_bindings)
+        {
+            if (binding.task == name)
+            {
+                found = &binding;
+            }
+        }
+        return found;
     };
-    if (d.subject.has_value()) {
-      entry["subject"] = *d.subject;
-    }
-    if (d.fix.has_value()) {
-      entry["fix"] = *d.fix;
-    }
-    if (d.location.has_value() && (!d.location->file.empty() || d.location->line > 0)) {
-      nlohmann::json loc = {{"file", d.location->file}};
-      if (d.location->line > 0) {
-        loc["line"] = d.location->line;
-      }
-      if (d.location->column > 0) {
-        loc["column"] = d.location->column;
-      }
-      if (d.location->span > 0) {
-        loc["span"] = d.location->span;
-      }
-      entry["location"] = std::move(loc);
-    }
-    entries.push_back(std::move(entry));
-  }
+    const auto is_started = [&](std::string_view name) {
+        return std::any_of(
+            graph.start_bindings.begin(), graph.start_bindings.end(),
+            [&](const tdg::StartBinding &binding) { return binding.task == name && binding.tokens > 0; });
+    };
 
-  nlohmann::json root = {
-      {"protocol", kDiagnosticsProtocol},
-      {"version", kDiagnosticsVersion},
-      {"ok", diagnostics.ok()},
-      {"exit_code", diagnostics.exit_code()},
-      {"truncated_diagnostics", diagnostics.truncated()},
-      {"summary", {{"errors", errors}, {"warnings", warnings}, {"hints", hints}}},
-      {"diagnostics", std::move(entries)},
-  };
-  if (diagnostics.result_json().has_value()) {
-    root["result"] = nlohmann::json::parse(*diagnostics.result_json());
-  }
-  return root.dump(pretty ? 2 : -1) + "\n";
-}
-
-bool write_diagnostics_json(const Diagnostics& diagnostics, const std::string& path) {
-  return write_text_file(path, format_diagnostics_json(diagnostics, true));
-}
-
-std::string format_diagnostics_text(const Diagnostics& diagnostics) {
-  std::ostringstream out;
-  for (const Diagnostic& diagnostic : diagnostics.entries()) {
-    if (diagnostic.severity == "hint") {
-      out << "HINT: ";
-    } else if (diagnostic.severity == "warning") {
-      out << "WARNING: ";
-    } else {
-      out << "ERROR: ";
-    }
-    if (diagnostic.location.has_value()) {
-      const SourceLocation& location = *diagnostic.location;
-      if (!location.file.empty()) {
-        out << location.file;
-        if (location.line > 0) {
-          out << ':' << location.line;
-          if (location.column > 0) {
-            out << ':' << location.column;
-          }
+    out << "\ntasks\n";
+    for (const tdg::TaskSpec *task : tasks)
+    {
+        const tdg::PeriodicBinding *per = periodic_of(task->id);
+        const std::string kind = per != nullptr ? (per->sporadic ? "sporadic" : "periodic") : "normal (one-shot)";
+        out << "  " << task->id << ": " << kind << ", core " << task->core;
+        if (task->allowed_cores.size() > 1)
+        {
+            std::vector<std::string> allowed;
+            allowed.reserve(task->allowed_cores.size());
+            for (int core_id : task->allowed_cores)
+            {
+                allowed.push_back(std::to_string(core_id));
+            }
+            out << " (allowed {" << join_strings(allowed, ", ") << "})";
         }
-        out << ": ";
-      }
+        const auto computed_it = computed.find(task->id);
+        const tdg::SchedulePolicy eff_pol = graph.policy_for_core(task->core);
+        if (computed_it != computed.end() && (eff_pol == tdg::SchedulePolicy::Rm || eff_pol == tdg::SchedulePolicy::Dm))
+        {
+            out << ", priority " << task->priority << " (the " << tdg::to_string(eff_pol) << " policy computes "
+                << computed_it->second << " during lowering)";
+        }
+        else
+        {
+            out << ", priority " << task->priority;
+        }
+        if (task->preemptible.has_value())
+        {
+            out << ", preemptible=" << (*task->preemptible ? "true" : "false");
+        }
+        out << "\n";
+        if (task->deadline > 0)
+        {
+            out << "    deadline " << task->deadline << " (relative to release)\n";
+        }
+        out << "    execution: " << describe_segments(*task) << " (" << task->time.size()
+            << (task->time.size() == 1 ? " segment" : " segments") << ")\n";
     }
-    out << diagnostic.code << ": " << diagnostic.message << '\n';
-    if (diagnostic.fix.has_value() && !diagnostic.fix->empty()) {
-      out << "  fix: " << *diagnostic.fix << '\n';
+
+    out << "\nreleases\n";
+    for (const tdg::TaskSpec *task : tasks)
+    {
+        std::vector<std::string> sources;
+        if (is_started(task->id))
+        {
+            sources.push_back("t=0 (start binding)");
+        }
+        if (const tdg::PeriodicBinding *periodic = periodic_of(task->id))
+        {
+            std::string desc = (periodic->sporadic ? "sporadic min_inter_arrival " : "every ") +
+                               std::to_string(periodic->period) + " engine ticks";
+            if (!periodic->sporadic)
+            {
+                desc +=
+                    " (first release at " + std::to_string(periodic->offset > 0 ? periodic->offset : periodic->period);
+                if (periodic->jitter > 0)
+                {
+                    desc += ", jitter [0, " + std::to_string(periodic->jitter) + "]";
+                }
+                desc += is_started(task->id) ? "; the start binding adds t=0)" : ")";
+            }
+            else if (periodic->offset > 0)
+            {
+                desc += " (offset " + std::to_string(periodic->offset) + ")";
+            }
+            sources.push_back(std::move(desc));
+        }
+        for (const tdg::EdgeSpec &edge : graph.edges)
+        {
+            if (edge.target != task->id || edge.source == task->id)
+            {
+                continue;
+            }
+            if (is_sync_node_id(graph, edge.source))
+            {
+                const SyncNodeLinks links = sync_node_links(graph, edge.source);
+                const bool fork = is_fork_node_id(graph, edge.source);
+                sources.push_back(std::string(fork ? "when " : "when all of ") + join_strings(links.inputs, ", ") +
+                                  (fork ? " completes (through the fork " : " complete (through the join ") +
+                                  edge.source + ")");
+            }
+            else
+            {
+                sources.push_back("when " + edge.source + " completes");
+            }
+        }
+        if (sources.empty())
+        {
+            out << "  " << task->id << ": never released (no start binding, no period, no edge)\n";
+            continue;
+        }
+        out << "  " << task->id << ": " << join_strings(sources, "; ") << "\n";
     }
-  }
-  if (diagnostics.truncated()) {
-    out << "ERROR: additional diagnostics were truncated (cap " << Diagnostics::kMaxDiagnostics
-        << ")\n";
-  }
-  return out.str();
+
+    out << "\ndependencies\n";
+    std::vector<std::string> plain;
+    std::set<std::string> reported_sync;
+    std::unordered_map<std::string, std::vector<std::string>> broadcast_targets_by_source;
+    std::unordered_map<std::string, std::vector<std::string>> branch_targets_by_source;
+    std::unordered_map<std::string, std::vector<std::string>> plain_sources_by_target;
+    std::vector<std::string> broadcast_order;
+    std::vector<std::string> branch_order;
+    std::vector<std::string> target_order;
+
+    for (const tdg::EdgeSpec &edge : graph.edges)
+    {
+        if (is_sync_node_id(graph, edge.source) || is_sync_node_id(graph, edge.target))
+        {
+            const std::string node = is_sync_node_id(graph, edge.source) ? edge.source : edge.target;
+            if (!reported_sync.insert(node).second)
+            {
+                continue;
+            }
+            const SyncNodeLinks links = sync_node_links(graph, node);
+            if (is_fork_node_id(graph, node))
+            {
+                out << "  {" << join_strings(links.inputs, ", ") << "} -> {" << join_strings(links.outputs, ", ")
+                    << "}: AND fork (" << node << "): every target is released when the source completes\n";
+            }
+            else
+            {
+                out << "  {" << join_strings(links.inputs, ", ") << "} -> {" << join_strings(links.outputs, ", ")
+                    << "}: AND join (" << node << "): the target waits for every source\n";
+            }
+            continue;
+        }
+        if (edge.is_self_loop())
+        {
+            out << "  " << edge.source << " -> " << edge.target << ": self-loop annotation (no release)\n";
+            continue;
+        }
+        std::string line = "  " + edge.source + " -> " + edge.target;
+        if (edge.kind == tdg::EdgeKind::Branch)
+        {
+            line += " [branch]";
+        }
+        if (!edge.label.empty())
+        {
+            line += " (label " + edge.label + ")";
+        }
+        plain.push_back(std::move(line));
+        if (edge.kind == tdg::EdgeKind::Branch)
+        {
+            if (!branch_targets_by_source.contains(edge.source))
+            {
+                branch_order.push_back(edge.source);
+            }
+            branch_targets_by_source[edge.source].push_back(edge.target);
+        }
+        else
+        {
+            if (!broadcast_targets_by_source.contains(edge.source))
+            {
+                broadcast_order.push_back(edge.source);
+            }
+            broadcast_targets_by_source[edge.source].push_back(edge.target);
+        }
+        if (!plain_sources_by_target.contains(edge.target))
+        {
+            target_order.push_back(edge.target);
+        }
+        plain_sources_by_target[edge.target].push_back(edge.source);
+    }
+    for (const std::string &line : plain)
+    {
+        out << line << "\n";
+    }
+    for (const std::string &source : broadcast_order)
+    {
+        const auto &targets = broadcast_targets_by_source.at(source);
+        if (targets.size() >= 2)
+        {
+            out << "  broadcast: " << source << " -> " << join_strings(targets, ", ")
+                << ": AND broadcast: every target is released per completion\n";
+        }
+    }
+    for (const std::string &source : branch_order)
+    {
+        const auto &targets = branch_targets_by_source.at(source);
+        if (targets.size() >= 2)
+        {
+            out << "  choice: " << source << " -> " << join_strings(targets, " | ")
+                << ": conditional branch (XOR): only one target is released per completion\n";
+        }
+    }
+    for (const std::string &target : target_order)
+    {
+        const auto &sources = plain_sources_by_target.at(target);
+        if (sources.size() >= 2)
+        {
+            const tdg::TaskSpec *dst_task = graph.find_task(target);
+            if (dst_task != nullptr && dst_task->join_policy == tdg::JoinPolicy::And)
+            {
+                out << "  join: {" << join_strings(sources, ", ") << "} -> " << target
+                    << ": AND join: the target waits for every source\n";
+            }
+            else
+            {
+                out << "  choice: " << join_strings(sources, " | ") << " -> " << target
+                    << ": OR trigger: the target is released by whichever source completes\n";
+            }
+        }
+    }
+
+    if (!graph.chains.empty())
+    {
+        out << "\nchains\n";
+        for (const tdg::EndToEndChain &chain : graph.chains)
+        {
+            out << "  " << chain.id << ": " << join_strings(chain.tasks, " -> ");
+            if (chain.has_deadline)
+            {
+                out << " (deadline " << chain.deadline << ")";
+            }
+            out << "\n";
+        }
+    }
+
+    const auto all_locks = graph.collect_all_locks();
+    if (!all_locks.empty())
+    {
+        out << "\nlocks\n";
+        for (const std::string &lock : all_locks)
+        {
+            std::vector<std::string> users;
+            for (const tdg::TaskSpec *task : tasks)
+            {
+                if (std::find(task->locks.begin(), task->locks.end(), lock) != task->locks.end())
+                {
+                    users.push_back(task->id);
+                }
+            }
+            std::sort(users.begin(), users.end());
+            out << "  " << lock << ": used by " << join_strings(users, ", ")
+                << " (critical sections are the odd-indexed execution segments)\n";
+        }
+    }
+
+    std::vector<const Diagnostic *> notes;
+    for (const Diagnostic &diagnostic : validation.entries())
+    {
+        if (diagnostic.severity == "hint" || diagnostic.severity == "warning")
+        {
+            notes.push_back(&diagnostic);
+        }
+    }
+    if (!notes.empty())
+    {
+        out << "\nnotes (from validation; they do not block the analysis)\n";
+        for (const Diagnostic *note : notes)
+        {
+            out << "  " << note->code << " " << (note->subject.has_value() ? *note->subject : "") << ": "
+                << note->message << "\n";
+        }
+    }
+
+    out << "\nsummary: " << tasks.size() << " task(s), " << graph.edges.size() << " edge(s), " << all_locks.size()
+        << " lock(s)\n";
+    return out.str();
 }
 
-}  // namespace ptpn::io
+std::string format_pending_measurements_text(const tdg::Graph & /*graph*/,
+                                             std::span<const tdg::PendingMeasurement> pending,
+                                             std::string_view source_label)
+{
+    std::ostringstream out;
+    out << "model: " << source_label << "\n";
+    out << "pending measurements: fill each task's `time` array before describing the semantics\n";
+    for (const auto &entry : pending)
+    {
+        out << "  " << entry.task << ": needs " << entry.expected_segments << " interval(s)\n";
+    }
+    return out.str();
+}
+
+void populate_check_diagnostics_result(Diagnostics &diagnostics, const tdg::Graph &graph)
+{
+    nlohmann::json pending = nlohmann::json::array();
+    for (const tdg::PendingMeasurement &item : tdg::collect_pending_measurements(graph))
+    {
+        pending.push_back({
+            {"task", item.task},
+            {"expected_segments", item.expected_segments},
+            {"locks", item.locks},
+            {"wcet_method", item.wcet_method},
+            {"wcet_artifact", item.wcet_artifact},
+        });
+    }
+    diagnostics.set_result_json(nlohmann::json{{"pending_measurements", std::move(pending)}}.dump());
+}
+
+void populate_inspect_diagnostics_result(Diagnostics &diagnostics, std::string_view description)
+{
+    diagnostics.set_result_json(nlohmann::json{{"description", description}}.dump());
+}
+
+void populate_explain_diagnostics_result(Diagnostics &diagnostics, std::span<const DiagnosticCodeInfo> codes)
+{
+    nlohmann::json array = nlohmann::json::array();
+    for (const DiagnosticCodeInfo &info : codes)
+    {
+        array.push_back({
+            {"code", info.code},
+            {"category", info.category},
+            {"severity", info.severity},
+            {"stage", info.stage},
+            {"trigger", info.trigger},
+            {"subject", info.subject},
+            {"fix", info.fix},
+            {"group", info.group},
+        });
+    }
+    diagnostics.set_result_json(nlohmann::json{{"codes", std::move(array)}}.dump());
+}
+
+void populate_allocation_diagnostics_result(Diagnostics &diagnostics, const verify::AllocationReport &report)
+{
+    diagnostics.set_result_json(nlohmann::json{{"allocation", allocation_report_to_json_obj(report)}}.dump());
+}
+
+void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify::AnalysisWorkflowResult &result)
+{
+    if (!result.report.has_value())
+    {
+        return;
+    }
+    const verify::MetricsReport &report = *result.report;
+    const bool deadlock = report.deadlock_analysis_certified && !report.deadlock_states.empty();
+
+    std::vector<std::string> local_deadlocks;
+    nlohmann::json deadline_misses = nlohmann::json::array();
+    nlohmann::json task_results = nlohmann::json::array();
+    nlohmann::json chain_results = nlohmann::json::array();
+
+    for (const auto &task : report.tasks)
+    {
+        if (report.deadlock_analysis_certified && task.local_deadlock)
+        {
+            local_deadlocks.push_back(task.name);
+        }
+        if (!task.observed)
+        {
+            if (!report.response_task.empty())
+            {
+                task_results.push_back(
+                    {{"task", task.name}, {"observed", false}, {"wcrt", nullptr}, {"wcrt_exact", false}});
+            }
+            continue;
+        }
+
+        nlohmann::json entry;
+        entry["task"] = task.name;
+        entry["wcrt"] = task.wcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.wcrt.value);
+        if (report.wcrt_lb_valid && !task.wcrt_lb.infinite)
+        {
+            entry["wcrt_lb"] = task.wcrt_lb.value;
+        }
+        entry["wcrt_exact"] = task.wcrt_exact;
+        entry["wcrt_evidence"] = task.wcrt_evidence;
+        if (!task.undecided_reason.empty())
+        {
+            entry["undecided_reason"] = task.undecided_reason;
+        }
+        entry["non_completion_certified"] = task.non_completion_certified;
+        entry["completed_wcrt_lb"] =
+            (report.wcrt_lb_valid && task.has_completed_wcrt_lb && !task.completed_wcrt_lb.infinite)
+                ? nlohmann::json(task.completed_wcrt_lb.value)
+                : nlohmann::json(nullptr);
+        entry["completed_wcrt_ub"] = (task.has_completed_wcrt_ub && !task.completed_wcrt_ub.infinite)
+                                         ? nlohmann::json(task.completed_wcrt_ub.value)
+                                         : nlohmann::json(nullptr);
+        if (task.non_completion_certificate.has_value())
+        {
+            entry["non_completion_certificate"] = non_completion_certificate_to_json(*task.non_completion_certificate);
+        }
+        if (task.wcrt_capped)
+        {
+            entry["wcrt_capped"] = true;
+        }
+        if (task.worst_spin_wait.infinite || task.worst_spin_wait.value > 0)
+        {
+            entry["worst_spin_wait"] =
+                task.worst_spin_wait.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.worst_spin_wait.value);
+        }
+        if (task.has_deadline)
+        {
+            entry["deadline"] = task.deadline;
+            entry["verdict"] = verify::deadline_verdict_to_string(task.verdict);
+            entry["slack"] = task.slack.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.slack.value);
+        }
+        if (report.response_task.empty() && !task.worst_case_path.empty() &&
+            (!task.has_deadline || task.wcrt_capped || task.verdict == verify::DeadlineVerdict::Misses))
+        {
+            entry["witness"] = task.worst_case_path;
+        }
+        task_results.push_back(std::move(entry));
+
+        if (task.has_deadline && task.verdict == verify::DeadlineVerdict::Misses)
+        {
+            nlohmann::json miss;
+            miss["task"] = task.name;
+            miss["deadline"] = task.deadline;
+            if (!task.wcrt_lb.infinite)
+            {
+                miss["wcrt_lb"] = task.wcrt_lb.value;
+            }
+            if (task.wcrt_capped)
+            {
+                miss["wcrt_capped"] = true;
+            }
+            if (report.response_task.empty() && !task.worst_case_path.empty())
+            {
+                miss["witness"] = task.worst_case_path;
+            }
+            deadline_misses.push_back(std::move(miss));
+        }
+    }
+
+    for (const auto &chain : report.chains)
+    {
+        nlohmann::json centry;
+        centry["id"] = chain.id;
+        centry["tasks"] = chain.tasks;
+        centry["observed"] = chain.observed;
+        if (chain.observed)
+        {
+            centry["wcrt"] = chain.wcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.wcrt.value);
+            if (report.wcrt_lb_valid && !chain.wcrt_lb.infinite)
+            {
+                centry["wcrt_lb"] = chain.wcrt_lb.value;
+            }
+            centry["wcrt_exact"] = chain.wcrt_exact;
+            centry["wcrt_evidence"] = chain.wcrt_evidence;
+            if (!chain.undecided_reason.empty())
+            {
+                centry["undecided_reason"] = chain.undecided_reason;
+            }
+            centry["non_completion_certified"] = chain.non_completion_certified;
+            centry["completed_wcrt_lb"] =
+                (report.wcrt_lb_valid && chain.has_completed_wcrt_lb && !chain.completed_wcrt_lb.infinite)
+                    ? nlohmann::json(chain.completed_wcrt_lb.value)
+                    : nlohmann::json(nullptr);
+            centry["completed_wcrt_ub"] = (chain.has_completed_wcrt_ub && !chain.completed_wcrt_ub.infinite)
+                                              ? nlohmann::json(chain.completed_wcrt_ub.value)
+                                              : nlohmann::json(nullptr);
+            if (chain.non_completion_certificate.has_value())
+            {
+                centry["non_completion_certificate"] =
+                    non_completion_certificate_to_json(*chain.non_completion_certificate);
+            }
+            centry["bcrt"] = chain.bcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.bcrt.value);
+            centry["jitter"] = chain.jitter.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.jitter.value);
+            if (chain.has_deadline)
+            {
+                centry["deadline"] = chain.deadline;
+                centry["verdict"] = verify::deadline_verdict_to_string(chain.verdict);
+                centry["slack"] = chain.slack.infinite ? nlohmann::json(nullptr) : nlohmann::json(chain.slack.value);
+            }
+            if (!chain.worst_case_path.empty())
+            {
+                centry["witness"] = chain.worst_case_path;
+            }
+        }
+        chain_results.push_back(std::move(centry));
+
+        if (chain.observed && chain.has_deadline && chain.verdict == verify::DeadlineVerdict::Misses)
+        {
+            nlohmann::json miss;
+            miss["chain"] = chain.id;
+            miss["deadline"] = chain.deadline;
+            if (!chain.wcrt_lb.infinite)
+            {
+                miss["wcrt_lb"] = chain.wcrt_lb.value;
+            }
+            if (!chain.worst_case_path.empty())
+            {
+                miss["witness"] = chain.worst_case_path;
+            }
+            deadline_misses.push_back(std::move(miss));
+        }
+    }
+
+    std::string counterexample_kind;
+    if (deadlock)
+    {
+        counterexample_kind = "deadlock";
+    }
+    else if (!local_deadlocks.empty())
+    {
+        counterexample_kind = "local-deadlock";
+    }
+    else if (!deadline_misses.empty())
+    {
+        counterexample_kind = "deadline";
+    }
+
+    const bool truncated = result.max_states_truncated || result.horizon_truncated || !result.budget_reason.empty();
+
+    nlohmann::json analysis = nlohmann::json::object();
+    if (report.periodic_certification)
+    {
+        analysis["periodic_noncompletion"] = nlohmann::json::parse(format_periodic_noncompletion_json(report));
+    }
+    if (!report.response_task.empty())
+    {
+        analysis["scope"] = {{"kind", report.response_kind}, {"task", report.response_task}};
+        if (report.response_kind == "response-dominance")
+        {
+            analysis["response_dominated"] = report.response_dominated;
+        }
+    }
+    analysis["exact"] = report.exact;
+    analysis["wcrt_exact"] = report.wcrt_exact;
+    analysis["truncated"] = truncated;
+    analysis["max_states"] = result.max_states;
+    analysis["horizon_truncated"] = result.horizon_truncated;
+    analysis["states"] = report.states;
+    analysis["transitions"] = report.transitions;
+    analysis["deadlock"] = report.response_task.empty() ? nlohmann::json(deadlock) : nlohmann::json(nullptr);
+    analysis["deadlock_states"] =
+        report.response_task.empty() ? nlohmann::json(report.deadlock_states.size()) : nlohmann::json(nullptr);
+    const bool schedulability_known =
+        report.deadlock_analysis_certified &&
+        (!report.periodic_certification || report.schedulability != verify::Schedulability::Unknown);
+    analysis["schedulable"] = schedulability_known ? nlohmann::json(report.schedulable) : nlohmann::json(nullptr);
+    analysis["schedulability"] = verify::schedulability_to_string(report.schedulability);
+    analysis["local_deadlocks"] =
+        report.response_task.empty() ? nlohmann::json(local_deadlocks) : nlohmann::json(nullptr);
+    analysis["deadline_misses"] = std::move(deadline_misses);
+    analysis["tasks"] = std::move(task_results);
+    if (!chain_results.empty())
+    {
+        analysis["chains"] = std::move(chain_results);
+    }
+    analysis["counterexample"] =
+        counterexample_kind.empty() ? nlohmann::json(nullptr) : nlohmann::json(counterexample_kind);
+    diagnostics.set_result_json(nlohmann::json{{"analysis", std::move(analysis)}}.dump());
+}
+
+std::string format_diagnostics_json(const Diagnostics &diagnostics, bool pretty)
+{
+    std::size_t errors = 0;
+    std::size_t warnings = 0;
+    std::size_t hints = 0;
+    nlohmann::json entries = nlohmann::json::array();
+
+    for (const Diagnostic &d : diagnostics.entries())
+    {
+        if (d.severity == "error")
+        {
+            ++errors;
+        }
+        else if (d.severity == "warning")
+        {
+            ++warnings;
+        }
+        else if (d.severity == "hint")
+        {
+            ++hints;
+        }
+
+        nlohmann::json entry = {
+            {"code", d.code},
+            {"category", d.category},
+            {"severity", d.severity},
+            {"message", d.message},
+        };
+        if (d.subject.has_value())
+        {
+            entry["subject"] = *d.subject;
+        }
+        if (d.fix.has_value())
+        {
+            entry["fix"] = *d.fix;
+        }
+        if (d.location.has_value() && (!d.location->file.empty() || d.location->line > 0))
+        {
+            nlohmann::json loc = {{"file", d.location->file}};
+            if (d.location->line > 0)
+            {
+                loc["line"] = d.location->line;
+            }
+            if (d.location->column > 0)
+            {
+                loc["column"] = d.location->column;
+            }
+            if (d.location->span > 0)
+            {
+                loc["span"] = d.location->span;
+            }
+            entry["location"] = std::move(loc);
+        }
+        entries.push_back(std::move(entry));
+    }
+
+    nlohmann::json root = {
+        {"protocol", kDiagnosticsProtocol},
+        {"version", kDiagnosticsVersion},
+        {"ok", diagnostics.ok()},
+        {"exit_code", diagnostics.exit_code()},
+        {"truncated_diagnostics", diagnostics.truncated()},
+        {"summary", {{"errors", errors}, {"warnings", warnings}, {"hints", hints}}},
+        {"diagnostics", std::move(entries)},
+    };
+    if (diagnostics.result_json().has_value())
+    {
+        root["result"] = nlohmann::json::parse(*diagnostics.result_json());
+    }
+    return root.dump(pretty ? 2 : -1) + "\n";
+}
+
+bool write_diagnostics_json(const Diagnostics &diagnostics, const std::string &path)
+{
+    return write_text_file(path, format_diagnostics_json(diagnostics, true));
+}
+
+std::string format_diagnostics_text(const Diagnostics &diagnostics)
+{
+    std::ostringstream out;
+    for (const Diagnostic &diagnostic : diagnostics.entries())
+    {
+        if (diagnostic.severity == "hint")
+        {
+            out << "HINT: ";
+        }
+        else if (diagnostic.severity == "warning")
+        {
+            out << "WARNING: ";
+        }
+        else
+        {
+            out << "ERROR: ";
+        }
+        if (diagnostic.location.has_value())
+        {
+            const SourceLocation &location = *diagnostic.location;
+            if (!location.file.empty())
+            {
+                out << location.file;
+                if (location.line > 0)
+                {
+                    out << ':' << location.line;
+                    if (location.column > 0)
+                    {
+                        out << ':' << location.column;
+                    }
+                }
+                out << ": ";
+            }
+        }
+        out << diagnostic.code << ": " << diagnostic.message << '\n';
+        if (diagnostic.fix.has_value() && !diagnostic.fix->empty())
+        {
+            out << "  fix: " << *diagnostic.fix << '\n';
+        }
+    }
+    if (diagnostics.truncated())
+    {
+        out << "ERROR: additional diagnostics were truncated (cap " << Diagnostics::kMaxDiagnostics << ")\n";
+    }
+    return out.str();
+}
+
+} // namespace ptpn::io

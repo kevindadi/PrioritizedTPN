@@ -14,247 +14,80 @@
 #include "lower/trace.h"
 #include "model/ptpn/net.h"
 
-namespace ptpn::verify {
+namespace ptpn::verify
+{
 
-struct TimeValue {
-  long long value = 0;
-  bool infinite = false;
+/// Scalar timing bound or duration that may be finite or unbounded (`infinite`).
+struct TimeValue
+{
+    long long value = 0;
+    bool infinite = false;
 
-  [[nodiscard]] std::string to_string() const;
+    [[nodiscard]] std::string to_string() const;
 };
 
-enum class DeadlineVerdict { Meets, Misses, Unknown };
+/// Per-task or per-chain deadline verification verdict.
+enum class DeadlineVerdict
+{
+    Meets,
+    Misses,
+    Unknown
+};
 
-enum class Schedulability { Schedulable, Unschedulable, Unknown };
+/// System-level schedulability summary across all tasks and chains.
+enum class Schedulability
+{
+    Schedulable,
+    Unschedulable,
+    Unknown
+};
 
-[[nodiscard]] inline const char* deadline_verdict_to_string(DeadlineVerdict verdict) noexcept {
-  switch (verdict) {
+[[nodiscard]] inline const char *deadline_verdict_to_string(DeadlineVerdict verdict) noexcept
+{
+    switch (verdict)
+    {
     case DeadlineVerdict::Meets:
-      return "meets";
+        return "meets";
     case DeadlineVerdict::Misses:
-      return "misses";
+        return "misses";
     case DeadlineVerdict::Unknown:
     default:
-      return "unknown";
-  }
+        return "unknown";
+    }
 }
 
-[[nodiscard]] inline const char* schedulability_to_string(Schedulability value) noexcept {
-  switch (value) {
+[[nodiscard]] inline const char *schedulability_to_string(Schedulability value) noexcept
+{
+    switch (value)
+    {
     case Schedulability::Schedulable:
-      return "schedulable";
+        return "schedulable";
     case Schedulability::Unschedulable:
-      return "unschedulable";
+        return "unschedulable";
     case Schedulability::Unknown:
     default:
-      return "unknown";
-  }
+        return "unknown";
+    }
 }
 
-struct NonCompletionStep {
-  std::size_t transition_id = 0;
-  std::string transition;
-  double delay = 0.0;
-};
-
-struct NonCompletionCertificate {
-  std::size_t initial_state = 0;
-  std::vector<NonCompletionStep> prefix;
-  std::vector<NonCompletionStep> cycle;
-  double cycle_duration = 0.0;
-};
-
-struct TaskMetrics {
-  std::string name;
-  int core = kControlCore;
-  int priority = 0;
-  int wcet = 0;
-  int bcet = 0;
-  int period = 0;
-  int deadline = 0;
-
-  bool observed = false;
-  int activations = 0;
-
-  TimeValue wcrt;
-  TimeValue wcrt_lb;
-  bool wcrt_interval_tight = false;
-  bool wcrt_exact = false;
-  bool wcrt_capped = false;
-  bool has_completed_wcrt_lb = false;
-  TimeValue completed_wcrt_lb;
-  bool has_completed_wcrt_ub = false;
-  TimeValue completed_wcrt_ub;
-  bool non_completion_certified = false;
-  std::optional<NonCompletionCertificate> non_completion_certificate;
-  std::string wcrt_evidence;
-  std::string undecided_reason;
-  TimeValue bcrt;
-  TimeValue jitter;
-  TimeValue worst_interference;
-  TimeValue worst_blocking;
-  TimeValue worst_spin_wait;
-  int max_preemptions = 0;
-  int max_in_flight = 0;
-
-  bool has_deadline = false;
-  bool deadline_missed = false;
-  DeadlineVerdict verdict = DeadlineVerdict::Unknown;
-  std::vector<std::string> worst_case_path;
-  TimeValue slack;
-  int jobs_per_hyperperiod = 0;
-
-  bool local_deadlock = false;
-  std::size_t local_deadlock_scc_size = 0;
-  struct PeriodicStep {
+struct NonCompletionStep
+{
     std::size_t transition_id = 0;
     std::string transition;
-    int delay = 0;
-    std::vector<std::size_t> active_after;
-  };
-  struct PeriodicCertificate {
-    std::vector<std::size_t> initial_active;
-    std::vector<PeriodicStep> prefix;
-    std::vector<PeriodicStep> cycle;
-    long long cycle_duration = 0;
-  };
-  std::optional<PeriodicCertificate> periodic_certificate;
+    double delay = 0.0;
 };
 
-struct LockMetrics {
-  std::string name;
-  TimeValue worst_hold;
-  TimeValue total_hold;
-  TimeValue total_wait;
+struct NonCompletionCertificate
+{
+    std::size_t initial_state = 0;
+    std::vector<NonCompletionStep> prefix;
+    std::vector<NonCompletionStep> cycle;
+    double cycle_duration = 0.0;
 };
 
-struct CoreMetrics {
-  int core = kControlCore;
-  double util_min = 0.0;
-  double util_max = 0.0;
-  double graph_busy_fraction = 0.0;
-};
-
-struct HorizonInfo {
-  bool enabled = false;
-  long long bound = 0;
-  bool truncated = false;
-  std::size_t pruned_states = 0;
-};
-
-struct ChainMetrics {
-  std::string id;
-  std::vector<std::string> tasks;
-  int deadline = 0;
-  bool has_deadline = false;
-  bool observed = false;
-  TimeValue bcrt;
-  TimeValue wcrt;
-  TimeValue wcrt_lb;
-  TimeValue jitter;
-  TimeValue slack;
-  bool wcrt_exact = false;
-  bool wcrt_interval_tight = false;
-  bool has_completed_wcrt_lb = false;
-  TimeValue completed_wcrt_lb;
-  bool has_completed_wcrt_ub = false;
-  TimeValue completed_wcrt_ub;
-  bool non_completion_certified = false;
-  std::optional<NonCompletionCertificate> non_completion_certificate;
-  std::string wcrt_evidence;
-  std::string undecided_reason;
-  DeadlineVerdict verdict = DeadlineVerdict::Unknown;
-  bool deadline_missed = false;
-  std::vector<std::string> worst_case_path;
-};
-
-struct MetricsReport {
-  bool periodic_certification = false;
-  std::string response_task;
-  std::string response_kind;
-  std::size_t response_dominated = 0;
-  bool exact = true;
-  bool wcrt_lb_valid = true;
-  bool wcrt_exact = false;
-  std::size_t states = 0;
-  std::size_t transitions = 0;
-  bool truncated = false;
-
-  HorizonInfo horizon;
-  bool deadlock_analysis_certified = true;
-
-  bool bounded = true;
-  std::vector<int> max_tokens_per_place;
-  std::vector<std::string> overflow_places;
-
-  std::vector<std::size_t> deadlock_states;
-  bool schedulable = true;
-  Schedulability schedulability = Schedulability::Schedulable;
-
-  std::vector<TaskMetrics> tasks;
-  std::vector<ChainMetrics> chains;
-  std::vector<LockMetrics> locks;
-  std::vector<CoreMetrics> cores;
-
-  bool has_steady_cycle = false;
-  std::size_t recurrent_scc_size = 0;
-  long long hyperperiod = 0;
-};
-
-[[nodiscard]] inline bool is_inf(int value) noexcept {
-  return value == kInfTime;
-}
-
-[[nodiscard]] inline DeadlineVerdict deadline_verdict_from_bounds(
-    const TaskMetrics& task, bool graph_complete, bool wcrt_lb_valid,
-    bool infinite_proven = false, bool upper_bound_complete = true) noexcept {
-  if (!task.has_deadline) {
-    return DeadlineVerdict::Unknown;
-  }
-  if (infinite_proven || task.non_completion_certified) {
-    return DeadlineVerdict::Misses;
-  }
-  if (wcrt_lb_valid && !task.wcrt_lb.infinite && task.wcrt_lb.value > task.deadline) {
-    return DeadlineVerdict::Misses;
-  }
-  if (graph_complete && upper_bound_complete && !task.wcrt.infinite &&
-      task.wcrt.value <= task.deadline) {
-    return DeadlineVerdict::Meets;
-  }
-  return DeadlineVerdict::Unknown;
-}
-
-[[nodiscard]] std::vector<long long> tarjan_components(
-    const std::vector<std::vector<std::size_t>>& adjacency,
-    const std::vector<char>& in_subgraph);
-
-// Pure state-class metrics analyzer over (ZoneGraph, petri::Net).
-// When `trace == nullptr`, yields structural metrics (bounds, sinks, states)
-// without assuming any TDG chain structure.
-class MetricsAnalyzer {
- public:
-  MetricsAnalyzer(const engine::ZoneGraph& graph, const petri::Net& net,
-                  engine::SCVertex initial, const lower::LoweringTrace* trace = nullptr,
-                  bool exact = true, bool wcrt_lb_valid = true);
-  MetricsAnalyzer(const engine::ZoneGraph& graph, const petri::Net& net,
-                  std::span<const engine::SCVertex> initial_vertices,
-                  const lower::LoweringTrace* trace = nullptr, bool exact = true,
-                  bool wcrt_lb_valid = true);
-
-  void set_horizon_info(HorizonInfo info);
-  void set_completion_observation(bool enabled, bool saturate = true);
-  void set_exact_wcrt(bool enabled);
-  void set_lp_query_budget(std::size_t max_queries);
-  void set_graph_truncated(bool truncated);
-  void set_certified_deadlock_vertex(std::optional<engine::SCVertex> vertex);
-  void set_periodic_certification(bool enabled);
-  void set_overflowed_places(std::span<const PlaceId> places);
-  void set_symmetry_task_groups(std::vector<std::vector<std::string>> groups);
-
-  [[nodiscard]] MetricsReport analyze();
-
- private:
-  struct TaskTopology {
+/// Aggregated per-task timing, blocking, spin-wait, and schedulability metrics.
+struct TaskMetrics
+{
     std::string name;
     int core = kControlCore;
     int priority = 0;
@@ -262,129 +95,333 @@ class MetricsAnalyzer {
     int bcet = 0;
     int period = 0;
     int deadline = 0;
-    std::vector<std::string> locks;
-    std::vector<std::size_t> lock_places;
-    std::vector<std::size_t> all_places;
-    std::vector<std::size_t> in_flight_places;
-    std::vector<std::size_t> admitted_places;
-    std::vector<std::size_t> entry_places;
-    std::vector<std::size_t> all_transitions;
-    std::vector<std::size_t> exec_transitions;
-    std::vector<std::size_t> completion_transitions;
-    std::vector<std::size_t> spin_wait_places;
-    std::vector<std::size_t> spin_acquire_transitions;
-    std::size_t entry_place = 0;
-    std::size_t end_place = 0;
-    bool has_entry = false;
-    bool has_end = false;
-    std::optional<std::size_t> periodic_transition;
-  };
 
-  struct Edge {
-    std::size_t target = 0;
-    int transition_id = -1;
-    int dwell_min = 0;
-    int dwell_max = 0;
-    int observed_response = kInfTime;
-  };
+    bool observed = false;
+    int activations = 0;
 
-  struct CompletionObservation {
-    bool has_completion = false;
-    bool infinite = false;
-    bool capped = false;
-    long long value = -1;
-    std::size_t witness_target = 0;
-    std::size_t witness_transition = 0;
-  };
-
-  struct WindowEvalResult {
-    bool reachable = false;
-    bool infinite = false;
-    bool exact = true;
-    long long value = 0;
-    std::vector<std::string> witness_path;
-    bool has_verified_lb = false;
-    long long verified_lb = 0;
-    bool has_upper_bound = false;
-    long long upper_bound = 0;
-    bool unbounded_completing = false;
+    TimeValue wcrt;
+    TimeValue wcrt_lb;
+    bool wcrt_interval_tight = false;
+    bool wcrt_exact = false;
+    bool wcrt_capped = false;
+    bool has_completed_wcrt_lb = false;
+    TimeValue completed_wcrt_lb;
+    bool has_completed_wcrt_ub = false;
+    TimeValue completed_wcrt_ub;
     bool non_completion_certified = false;
     std::optional<NonCompletionCertificate> non_completion_certificate;
-    bool budget_exceeded = false;
-    bool prefix_unverified = false;
-    bool unverified_cycle = false;
-  };
+    std::string wcrt_evidence;
+    std::string undecided_reason;
+    TimeValue bcrt;
+    TimeValue jitter;
+    TimeValue worst_interference;
+    TimeValue worst_blocking;
+    TimeValue worst_spin_wait;
+    int max_preemptions = 0;
+    int max_in_flight = 0;
 
-  const engine::ZoneGraph& graph_;
-  const petri::Net& net_;
-  const lower::LoweringTrace* trace_ = nullptr;
-  std::vector<engine::SCVertex> initial_vertices_;
-  bool exact_ = true;
-  bool wcrt_lb_valid_ = true;
-  bool exact_wcrt_ = true;
-  std::size_t lp_query_budget_ = 4096;
-  HorizonInfo horizon_;
-  bool observation_ = false;
-  bool saturate_observation_ = true;
-  bool graph_truncated_ = false;
-  std::optional<engine::SCVertex> certified_deadlock_vertex_;
-  bool periodic_certification_ = false;
-  std::vector<PlaceId> overflowed_places_;
-  std::vector<std::vector<std::string>> symmetry_task_groups_;
-  std::vector<engine::JobClockProbe> probes_;
+    bool has_deadline = false;
+    bool deadline_missed = false;
+    DeadlineVerdict verdict = DeadlineVerdict::Unknown;
+    std::vector<std::string> worst_case_path;
+    TimeValue slack;
+    int jobs_per_hyperperiod = 0;
 
-  std::size_t num_vertices_ = 0;
-  std::vector<std::vector<Edge>> out_edges_;
-  std::vector<const engine::DiscreteLayout*> discrete_of_;
-  std::vector<std::size_t> scvertex_of_;
-  std::vector<TaskTopology> tasks_;
-  std::vector<int> transition_task_;
-  std::vector<bool> transition_is_exec_;
-
-  [[nodiscard]] bool graph_complete() const noexcept {
-    return !graph_truncated_ && !horizon_.truncated;
-  }
-
-  void flatten_graph();
-  void build_topology();
-
-  [[nodiscard]] bool task_at_entry(const TaskTopology& task, std::size_t v) const;
-  [[nodiscard]] bool edge_releases_task(const TaskTopology& task, std::size_t v,
-                                        const Edge& e) const;
-  [[nodiscard]] bool edge_completes_task(const TaskTopology& task, std::size_t v,
-                                         const Edge& e) const;
-  [[nodiscard]] bool task_in_flight(const TaskTopology& task, std::size_t v) const;
-  [[nodiscard]] bool task_pending(const TaskTopology& task, std::size_t v) const;
-  [[nodiscard]] bool task_active(const TaskTopology& task, std::size_t v) const;
-  [[nodiscard]] bool task_suspended(const TaskTopology& task, std::size_t v) const;
-  [[nodiscard]] bool task_spinning(const TaskTopology& task, std::size_t v) const;
-  [[nodiscard]] bool core_busy(int core, std::size_t v) const;
-  [[nodiscard]] bool task_blocked_by_lower(const TaskTopology& task, std::size_t v) const;
-
-  void compute_structural(MetricsReport& report);
-  void compute_schedulability(MetricsReport& report);
-  void compute_task_timing(MetricsReport& report);
-  void compute_chain_timing(MetricsReport& report);
-  void apply_symmetry_groups(MetricsReport& report);
-  void compute_local_deadlocks(MetricsReport& report);
-  void compute_locks(MetricsReport& report);
-  void compute_utilisation(MetricsReport& report);
-
-  [[nodiscard]] CompletionObservation observe_completions(const TaskTopology& task,
-                                                          int cap) const;
-  [[nodiscard]] std::vector<std::string> build_witness_path(
-      const std::vector<std::size_t>& release_states, std::size_t target_vertex) const;
-  [[nodiscard]] std::vector<std::size_t> collect_release_states(const TaskTopology& task,
-                                                                int* activations_out = nullptr) const;
-  [[nodiscard]] WindowEvalResult evaluate_window_lp(
-      const std::vector<const TaskTopology*>& stage_tasks,
-      const std::vector<std::size_t>& starts,
-      const std::function<double(std::size_t, const Edge&)>& weight_fn,
-      const std::function<int(std::size_t, const Edge&)>& ub_fn,
-      const std::function<int(std::size_t, const Edge&)>& lb_fn, bool maximize,
-      bool track_witness, bool verify_prefixes, bool certify_cycles) const;
+    bool local_deadlock = false;
+    std::size_t local_deadlock_scc_size = 0;
+    struct PeriodicStep
+    {
+        std::size_t transition_id = 0;
+        std::string transition;
+        int delay = 0;
+        std::vector<std::size_t> active_after;
+    };
+    struct PeriodicCertificate
+    {
+        std::vector<std::size_t> initial_active;
+        std::vector<PeriodicStep> prefix;
+        std::vector<PeriodicStep> cycle;
+        long long cycle_duration = 0;
+    };
+    std::optional<PeriodicCertificate> periodic_certificate;
 };
 
-}  // namespace ptpn::verify
+struct LockMetrics
+{
+    std::string name;
+    TimeValue worst_hold;
+    TimeValue total_hold;
+    TimeValue total_wait;
+};
 
-#endif  // PTPN_VERIFY_METRICS_H
+struct CoreMetrics
+{
+    int core = kControlCore;
+    double util_min = 0.0;
+    double util_max = 0.0;
+    double graph_busy_fraction = 0.0;
+};
+
+struct HorizonInfo
+{
+    bool enabled = false;
+    long long bound = 0;
+    bool truncated = false;
+    std::size_t pruned_states = 0;
+};
+
+/// End-to-end multi-task chain timing and deadline verdict summary.
+struct ChainMetrics
+{
+    std::string id;
+    std::vector<std::string> tasks;
+    int deadline = 0;
+    bool has_deadline = false;
+    bool observed = false;
+    TimeValue bcrt;
+    TimeValue wcrt;
+    TimeValue wcrt_lb;
+    TimeValue jitter;
+    TimeValue slack;
+    bool wcrt_exact = false;
+    bool wcrt_interval_tight = false;
+    bool has_completed_wcrt_lb = false;
+    TimeValue completed_wcrt_lb;
+    bool has_completed_wcrt_ub = false;
+    TimeValue completed_wcrt_ub;
+    bool non_completion_certified = false;
+    std::optional<NonCompletionCertificate> non_completion_certificate;
+    std::string wcrt_evidence;
+    std::string undecided_reason;
+    DeadlineVerdict verdict = DeadlineVerdict::Unknown;
+    bool deadline_missed = false;
+    std::vector<std::string> worst_case_path;
+};
+
+/// Complete verification report produced by `MetricsAnalyzer::analyze()`.
+struct MetricsReport
+{
+    bool periodic_certification = false;
+    std::string response_task;
+    std::string response_kind;
+    std::size_t response_dominated = 0;
+    bool exact = true;
+    bool wcrt_lb_valid = true;
+    bool wcrt_exact = false;
+    std::size_t states = 0;
+    std::size_t transitions = 0;
+    bool truncated = false;
+
+    HorizonInfo horizon;
+    bool deadlock_analysis_certified = true;
+
+    bool bounded = true;
+    std::vector<int> max_tokens_per_place;
+    std::vector<std::string> overflow_places;
+
+    std::vector<std::size_t> deadlock_states;
+    bool schedulable = true;
+    Schedulability schedulability = Schedulability::Schedulable;
+
+    std::vector<TaskMetrics> tasks;
+    std::vector<ChainMetrics> chains;
+    std::vector<LockMetrics> locks;
+    std::vector<CoreMetrics> cores;
+
+    bool has_steady_cycle = false;
+    std::size_t recurrent_scc_size = 0;
+    long long hyperperiod = 0;
+};
+
+[[nodiscard]] inline bool is_inf(int value) noexcept
+{
+    return value == kInfTime;
+}
+
+[[nodiscard]] inline DeadlineVerdict deadline_verdict_from_bounds(const TaskMetrics &task, bool graph_complete,
+                                                                  bool wcrt_lb_valid, bool infinite_proven = false,
+                                                                  bool upper_bound_complete = true) noexcept
+{
+    if (!task.has_deadline)
+    {
+        return DeadlineVerdict::Unknown;
+    }
+    if (infinite_proven || task.non_completion_certified)
+    {
+        return DeadlineVerdict::Misses;
+    }
+    if (wcrt_lb_valid && !task.wcrt_lb.infinite && task.wcrt_lb.value > task.deadline)
+    {
+        return DeadlineVerdict::Misses;
+    }
+    if (graph_complete && upper_bound_complete && !task.wcrt.infinite && task.wcrt.value <= task.deadline)
+    {
+        return DeadlineVerdict::Meets;
+    }
+    return DeadlineVerdict::Unknown;
+}
+
+[[nodiscard]] std::vector<long long> tarjan_components(const std::vector<std::vector<std::size_t>> &adjacency,
+                                                       const std::vector<char> &in_subgraph);
+
+// Pure state-class metrics analyzer over (ZoneGraph, petri::Net).
+// When `trace == nullptr`, yields structural metrics (bounds, sinks, states)
+// without assuming any TDG chain structure.
+class MetricsAnalyzer
+{
+  public:
+    MetricsAnalyzer(const engine::ZoneGraph &graph, const petri::Net &net, engine::SCVertex initial,
+                    const lower::LoweringTrace *trace = nullptr, bool exact = true, bool wcrt_lb_valid = true);
+    MetricsAnalyzer(const engine::ZoneGraph &graph, const petri::Net &net,
+                    std::span<const engine::SCVertex> initial_vertices, const lower::LoweringTrace *trace = nullptr,
+                    bool exact = true, bool wcrt_lb_valid = true);
+
+    void set_horizon_info(HorizonInfo info);
+    void set_completion_observation(bool enabled, bool saturate = true);
+    void set_exact_wcrt(bool enabled);
+    void set_lp_query_budget(std::size_t max_queries);
+    void set_graph_truncated(bool truncated);
+    void set_certified_deadlock_vertex(std::optional<engine::SCVertex> vertex);
+    void set_periodic_certification(bool enabled);
+    void set_overflowed_places(std::span<const PlaceId> places);
+    void set_symmetry_task_groups(std::vector<std::vector<std::string>> groups);
+
+    [[nodiscard]] MetricsReport analyze();
+
+  private:
+    struct TaskTopology
+    {
+        std::string name;
+        int core = kControlCore;
+        int priority = 0;
+        int wcet = 0;
+        int bcet = 0;
+        int period = 0;
+        int deadline = 0;
+        std::vector<std::string> locks;
+        std::vector<std::size_t> lock_places;
+        std::vector<std::size_t> all_places;
+        std::vector<std::size_t> in_flight_places;
+        std::vector<std::size_t> admitted_places;
+        std::vector<std::size_t> entry_places;
+        std::vector<std::size_t> all_transitions;
+        std::vector<std::size_t> exec_transitions;
+        std::vector<std::size_t> completion_transitions;
+        std::vector<std::size_t> spin_wait_places;
+        std::vector<std::size_t> spin_acquire_transitions;
+        std::size_t entry_place = 0;
+        std::size_t end_place = 0;
+        bool has_entry = false;
+        bool has_end = false;
+        std::optional<std::size_t> periodic_transition;
+    };
+
+    struct Edge
+    {
+        std::size_t target = 0;
+        int transition_id = -1;
+        int dwell_min = 0;
+        int dwell_max = 0;
+        int observed_response = kInfTime;
+    };
+
+    struct CompletionObservation
+    {
+        bool has_completion = false;
+        bool infinite = false;
+        bool capped = false;
+        long long value = -1;
+        std::size_t witness_target = 0;
+        std::size_t witness_transition = 0;
+    };
+
+    struct WindowEvalResult
+    {
+        bool reachable = false;
+        bool infinite = false;
+        bool exact = true;
+        long long value = 0;
+        std::vector<std::string> witness_path;
+        bool has_verified_lb = false;
+        long long verified_lb = 0;
+        bool has_upper_bound = false;
+        long long upper_bound = 0;
+        bool unbounded_completing = false;
+        bool non_completion_certified = false;
+        std::optional<NonCompletionCertificate> non_completion_certificate;
+        bool budget_exceeded = false;
+        bool prefix_unverified = false;
+        bool unverified_cycle = false;
+    };
+
+    const engine::ZoneGraph &graph_;
+    const petri::Net &net_;
+    const lower::LoweringTrace *trace_ = nullptr;
+    std::vector<engine::SCVertex> initial_vertices_;
+    bool exact_ = true;
+    bool wcrt_lb_valid_ = true;
+    bool exact_wcrt_ = true;
+    std::size_t lp_query_budget_ = 4096;
+    HorizonInfo horizon_;
+    bool observation_ = false;
+    bool saturate_observation_ = true;
+    bool graph_truncated_ = false;
+    std::optional<engine::SCVertex> certified_deadlock_vertex_;
+    bool periodic_certification_ = false;
+    std::vector<PlaceId> overflowed_places_;
+    std::vector<std::vector<std::string>> symmetry_task_groups_;
+    std::vector<engine::JobClockProbe> probes_;
+
+    std::size_t num_vertices_ = 0;
+    std::vector<std::vector<Edge>> out_edges_;
+    std::vector<const engine::DiscreteLayout *> discrete_of_;
+    std::vector<std::size_t> scvertex_of_;
+    std::vector<TaskTopology> tasks_;
+    std::vector<int> transition_task_;
+    std::vector<bool> transition_is_exec_;
+
+    [[nodiscard]] bool graph_complete() const noexcept
+    {
+        return !graph_truncated_ && !horizon_.truncated;
+    }
+
+    void flatten_graph();
+    void build_topology();
+
+    [[nodiscard]] bool task_at_entry(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool edge_releases_task(const TaskTopology &task, std::size_t v, const Edge &e) const;
+    [[nodiscard]] bool edge_completes_task(const TaskTopology &task, std::size_t v, const Edge &e) const;
+    [[nodiscard]] bool task_in_flight(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool task_pending(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool task_active(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool task_suspended(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool task_spinning(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool core_busy(int core, std::size_t v) const;
+    [[nodiscard]] bool task_blocked_by_lower(const TaskTopology &task, std::size_t v) const;
+
+    void compute_structural(MetricsReport &report);
+    void compute_schedulability(MetricsReport &report);
+    void compute_task_timing(MetricsReport &report);
+    void compute_chain_timing(MetricsReport &report);
+    void apply_symmetry_groups(MetricsReport &report);
+    void compute_local_deadlocks(MetricsReport &report);
+    void compute_locks(MetricsReport &report);
+    void compute_utilisation(MetricsReport &report);
+
+    [[nodiscard]] CompletionObservation observe_completions(const TaskTopology &task, int cap) const;
+    [[nodiscard]] std::vector<std::string> build_witness_path(const std::vector<std::size_t> &release_states,
+                                                              std::size_t target_vertex) const;
+    [[nodiscard]] std::vector<std::size_t> collect_release_states(const TaskTopology &task,
+                                                                  int *activations_out = nullptr) const;
+    [[nodiscard]] WindowEvalResult evaluate_window_lp(const std::vector<const TaskTopology *> &stage_tasks,
+                                                      const std::vector<std::size_t> &starts,
+                                                      const std::function<double(std::size_t, const Edge &)> &weight_fn,
+                                                      const std::function<int(std::size_t, const Edge &)> &ub_fn,
+                                                      const std::function<int(std::size_t, const Edge &)> &lb_fn,
+                                                      bool maximize, bool track_witness, bool verify_prefixes,
+                                                      bool certify_cycles) const;
+};
+
+} // namespace ptpn::verify
+
+#endif // PTPN_VERIFY_METRICS_H

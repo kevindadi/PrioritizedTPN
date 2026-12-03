@@ -15,649 +15,694 @@
 #include "passes/probes.h"
 #include "passes/symmetry.h"
 
-namespace ptpn::verify {
+namespace ptpn::verify
+{
 
-namespace {
+namespace
+{
 
 using Clock = std::chrono::steady_clock;
 
-long long elapsed_ms(Clock::time_point start) {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+long long elapsed_ms(Clock::time_point start)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
 }
 
-long long lcm_ll(long long a, long long b) {
-  if (a == 0 || b == 0) {
-    return 0;
-  }
-  const long long divisor = std::gcd(a, b);
-  return (a / divisor) * b;
+long long lcm_ll(long long a, long long b)
+{
+    if (a == 0 || b == 0)
+    {
+        return 0;
+    }
+    const long long divisor = std::gcd(a, b);
+    return (a / divisor) * b;
 }
 
-void add_hyperperiod_and_cores(const lower::LoweringTrace& trace, MetricsReport& report) {
-  long long hyperperiod = 0;
-  std::set<int> cores;
-  for (const auto& task : trace.tasks) {
-    if (task.period > 0) {
-      hyperperiod = hyperperiod == 0 ? task.period : lcm_ll(hyperperiod, task.period);
+void add_hyperperiod_and_cores(const lower::LoweringTrace &trace, MetricsReport &report)
+{
+    long long hyperperiod = 0;
+    std::set<int> cores;
+    for (const auto &task : trace.tasks)
+    {
+        if (task.period > 0)
+        {
+            hyperperiod = hyperperiod == 0 ? task.period : lcm_ll(hyperperiod, task.period);
+        }
+        if (task.core >= 0)
+        {
+            cores.insert(task.core);
+        }
     }
-    if (task.core >= 0) {
-      cores.insert(task.core);
+    report.hyperperiod = hyperperiod;
+    for (auto &metrics : report.tasks)
+    {
+        metrics.jobs_per_hyperperiod =
+            (metrics.period > 0 && hyperperiod > 0) ? static_cast<int>(hyperperiod / metrics.period) : 0;
     }
-  }
-  report.hyperperiod = hyperperiod;
-  for (auto& metrics : report.tasks) {
-    metrics.jobs_per_hyperperiod =
-        (metrics.period > 0 && hyperperiod > 0)
-            ? static_cast<int>(hyperperiod / metrics.period)
-            : 0;
-  }
-  for (int core : cores) {
-    CoreMetrics cm;
-    cm.core = core;
-    for (const auto& task : trace.tasks) {
-      if (task.core != core || task.period <= 0) {
-        continue;
-      }
-      cm.util_min += static_cast<double>(task.bcet) / task.period;
-      cm.util_max += static_cast<double>(task.wcet) / task.period;
+    for (int core : cores)
+    {
+        CoreMetrics cm;
+        cm.core = core;
+        for (const auto &task : trace.tasks)
+        {
+            if (task.core != core || task.period <= 0)
+            {
+                continue;
+            }
+            cm.util_min += static_cast<double>(task.bcet) / task.period;
+            cm.util_max += static_cast<double>(task.wcet) / task.period;
+        }
+        report.cores.push_back(std::move(cm));
     }
-    report.cores.push_back(std::move(cm));
-  }
 }
 
-bool run_cone_mode(const lower::LoweredSystem& system, const AnalysisOptions& options,
-                   AnalysisWorkflowResult& out) {
-  if (system.trace.tasks.empty() || !system.trace.chains.empty()) {
-    return false;
-  }
-
-  const auto start = Clock::now();
-  MetricsReport merged;
-  merged.exact = true;
-  merged.bounded = true;
-  merged.wcrt_lb_valid = true;
-  merged.deadlock_analysis_certified = true;
-
-  std::vector<TaskMetrics> task_metrics;
-  task_metrics.reserve(system.trace.tasks.size());
-
-  for (const auto& task_trace : system.trace.tasks) {
-    lower::LoweredSystem cone;
-    try {
-      cone = passes::project_task_cone(system, task_trace.name);
-    } catch (const std::exception& error) {
-      spdlog::warn("[CONE] Cannot project task '{}': {}", task_trace.name, error.what());
-      return false;
+bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &options, AnalysisWorkflowResult &out)
+{
+    if (system.trace.tasks.empty() || !system.trace.chains.empty())
+    {
+        return false;
     }
 
-    engine::ExplorationConfig cfg;
-    cfg.canonicalization = options.canonicalization;
-    cfg.extrapolation = options.extrapolation;
-    cfg.project_suspension_clocks = options.project_suspension_clocks;
-    cfg.completion_observation = false;
-    cfg.max_states = options.max_states;
+    const auto start = Clock::now();
+    MetricsReport merged;
+    merged.exact = true;
+    merged.bounded = true;
+    merged.wcrt_lb_valid = true;
+    merged.deadlock_analysis_certified = true;
 
-    engine::StateClassExplorer explorer(
-        cone.net, cfg,
-        passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
-        passes::build_job_probes(cone.net, cone.trace));
-    explorer.build(options.max_states);
+    std::vector<TaskMetrics> task_metrics;
+    task_metrics.reserve(system.trace.tasks.size());
 
-    const auto& stats = explorer.statistics();
-    const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
-                            !options.extrapolation && !stats.truncated;
-    merged.exact = merged.exact && cone_exact;
-    merged.truncated = merged.truncated || stats.truncated;
-    merged.states += stats.total_states;
-    merged.transitions += stats.total_transitions;
+    for (const auto &task_trace : system.trace.tasks)
+    {
+        lower::LoweredSystem cone;
+        try
+        {
+            cone = passes::project_task_cone(system, task_trace.name);
+        }
+        catch (const std::exception &error)
+        {
+            spdlog::warn("[CONE] Cannot project task '{}': {}", task_trace.name, error.what());
+            return false;
+        }
 
-    MetricsAnalyzer analyzer(explorer.graph(), cone.net, explorer.initial_vertices(), &cone.trace,
-                             cone_exact, /*wcrt_lb_valid=*/true);
-    analyzer.set_completion_observation(explorer.observation_active());
-    analyzer.set_exact_wcrt(options.completion_observation);
-    analyzer.set_graph_truncated(stats.truncated);
-    analyzer.set_overflowed_places(stats.overflowed_places);
-    MetricsReport cone_report = analyzer.analyze();
+        engine::ExplorationConfig cfg;
+        cfg.canonicalization = options.canonicalization;
+        cfg.extrapolation = options.extrapolation;
+        cfg.project_suspension_clocks = options.project_suspension_clocks;
+        cfg.completion_observation = false;
+        cfg.max_states = options.max_states;
 
-    merged.bounded = merged.bounded && cone_report.bounded;
-    merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
-                                  cone_report.overflow_places.end());
-    merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
-    merged.recurrent_scc_size =
-        std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
+        engine::StateClassExplorer explorer(cone.net, cfg,
+                                            passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
+                                            passes::build_job_probes(cone.net, cone.trace));
+        explorer.build(options.max_states);
 
-    const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
-                                 [&](const TaskMetrics& tm) { return tm.name == task_trace.name; });
-    if (it == cone_report.tasks.end()) {
-      spdlog::warn("[CONE] Cone for task '{}' produced no task metrics", task_trace.name);
-      return false;
+        const auto &stats = explorer.statistics();
+        const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
+                                !options.extrapolation && !stats.truncated;
+        merged.exact = merged.exact && cone_exact;
+        merged.truncated = merged.truncated || stats.truncated;
+        merged.states += stats.total_states;
+        merged.transitions += stats.total_transitions;
+
+        MetricsAnalyzer analyzer(explorer.graph(), cone.net, explorer.initial_vertices(), &cone.trace, cone_exact,
+                                 /*wcrt_lb_valid=*/true);
+        analyzer.set_completion_observation(explorer.observation_active());
+        analyzer.set_exact_wcrt(options.completion_observation);
+        analyzer.set_graph_truncated(stats.truncated);
+        analyzer.set_overflowed_places(stats.overflowed_places);
+        MetricsReport cone_report = analyzer.analyze();
+
+        merged.bounded = merged.bounded && cone_report.bounded;
+        merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
+                                      cone_report.overflow_places.end());
+        merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
+        merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
+
+        const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
+                                     [&](const TaskMetrics &tm) { return tm.name == task_trace.name; });
+        if (it == cone_report.tasks.end())
+        {
+            spdlog::warn("[CONE] Cone for task '{}' produced no task metrics", task_trace.name);
+            return false;
+        }
+        task_metrics.push_back(*it);
     }
-    task_metrics.push_back(*it);
-  }
 
-  merged.tasks = std::move(task_metrics);
-  add_hyperperiod_and_cores(system.trace, merged);
+    merged.tasks = std::move(task_metrics);
+    add_hyperperiod_and_cores(system.trace, merged);
 
-  merged.deadlock_states.clear();
-  bool unschedulable = false;
-  bool unknown = merged.truncated;
-  for (const auto& tm : merged.tasks) {
-    if (tm.local_deadlock || (tm.has_deadline && tm.deadline_missed)) {
-      unschedulable = true;
-      continue;
+    merged.deadlock_states.clear();
+    bool unschedulable = false;
+    bool unknown = merged.truncated;
+    for (const auto &tm : merged.tasks)
+    {
+        if (tm.local_deadlock || (tm.has_deadline && tm.deadline_missed))
+        {
+            unschedulable = true;
+            continue;
+        }
+        if (tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown)
+        {
+            unknown = true;
+        }
     }
-    if (tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown) {
-      unknown = true;
+    merged.schedulability = unschedulable ? Schedulability::Unschedulable
+                                          : (unknown ? Schedulability::Unknown : Schedulability::Schedulable);
+    merged.schedulable = merged.schedulability == Schedulability::Schedulable;
+    merged.wcrt_exact = true;
+    for (const auto &tm : merged.tasks)
+    {
+        if (tm.observed && !tm.wcrt_exact)
+        {
+            merged.wcrt_exact = false;
+            break;
+        }
     }
-  }
-  merged.schedulability = unschedulable ? Schedulability::Unschedulable
-                                        : (unknown ? Schedulability::Unknown
-                                                   : Schedulability::Schedulable);
-  merged.schedulable = merged.schedulability == Schedulability::Schedulable;
-  merged.wcrt_exact = true;
-  for (const auto& tm : merged.tasks) {
-    if (tm.observed && !tm.wcrt_exact) {
-      merged.wcrt_exact = false;
-      break;
-    }
-  }
 
-  out.report = std::move(merged);
-  out.exact = out.report->exact;
-  out.max_states_truncated = out.report->truncated;
-  out.exploration_ms = elapsed_ms(start);
-  return true;
+    out.report = std::move(merged);
+    out.exact = out.report->exact;
+    out.max_states_truncated = out.report->truncated;
+    out.exploration_ms = elapsed_ms(start);
+    return true;
 }
 
-bool run_screen_mode(const lower::LoweredSystem& system, const AnalysisOptions& options,
-                     AnalysisWorkflowResult& out) {
-  if (system.trace.tasks.empty() || !system.trace.chains.empty()) {
-    return false;
-  }
-
-  const auto start = Clock::now();
-  engine::ExplorationConfig stage1_cfg;
-  stage1_cfg.canonicalization = options.canonicalization;
-  stage1_cfg.project_suspension_clocks = options.project_suspension_clocks;
-  stage1_cfg.reduction = engine::ReductionMode::UpperBound;
-  stage1_cfg.extrapolation = options.extrapolation;
-  stage1_cfg.max_states = options.max_states;
-  stage1_cfg.budget = options.budget;
-
-  engine::StateClassExplorer stage1(
-      system.net, stage1_cfg,
-      passes::ext::make_scheduler_rule(system.trace.policy, system.net, &system.trace),
-      passes::build_job_probes(system.net, system.trace));
-  stage1.build(options.max_states);
-  const auto& stage1_stats = stage1.statistics();
-
-  MetricsAnalyzer stage1_analyzer(stage1.graph(), system.net, stage1.initial_vertices(),
-                                  &system.trace, /*exact=*/false, /*wcrt_lb_valid=*/false);
-  stage1_analyzer.set_completion_observation(false);
-  stage1_analyzer.set_exact_wcrt(false);
-  stage1_analyzer.set_graph_truncated(stage1_stats.truncated);
-  stage1_analyzer.set_certified_deadlock_vertex(stage1_stats.certified_deadlock_vertex);
-  stage1_analyzer.set_overflowed_places(stage1_stats.overflowed_places);
-  MetricsReport merged = stage1_analyzer.analyze();
-
-  std::size_t cone_tasks_refined = 0;
-  bool all_observed_exact = !stage1_stats.truncated && !options.extrapolation;
-
-  for (TaskMetrics& tm : merged.tasks) {
-    const bool needs_exact_refinement =
-        stage1_stats.truncated || (tm.has_deadline && tm.verdict != DeadlineVerdict::Meets);
-    if (!needs_exact_refinement) {
-      continue;
+bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &options, AnalysisWorkflowResult &out)
+{
+    if (system.trace.tasks.empty() || !system.trace.chains.empty())
+    {
+        return false;
     }
 
-    lower::LoweredSystem cone;
-    try {
-      cone = passes::project_task_cone(system, tm.name);
-    } catch (const std::exception& error) {
-      spdlog::warn("[SCREEN] Cannot project undecided task '{}': {}", tm.name, error.what());
-      return false;
+    const auto start = Clock::now();
+    engine::ExplorationConfig stage1_cfg;
+    stage1_cfg.canonicalization = options.canonicalization;
+    stage1_cfg.project_suspension_clocks = options.project_suspension_clocks;
+    stage1_cfg.reduction = engine::ReductionMode::UpperBound;
+    stage1_cfg.extrapolation = options.extrapolation;
+    stage1_cfg.max_states = options.max_states;
+    stage1_cfg.budget = options.budget;
+
+    engine::StateClassExplorer stage1(system.net, stage1_cfg,
+                                      passes::ext::make_scheduler_rule(system.trace.policy, system.net, &system.trace),
+                                      passes::build_job_probes(system.net, system.trace));
+    stage1.build(options.max_states);
+    const auto &stage1_stats = stage1.statistics();
+
+    MetricsAnalyzer stage1_analyzer(stage1.graph(), system.net, stage1.initial_vertices(), &system.trace,
+                                    /*exact=*/false, /*wcrt_lb_valid=*/false);
+    stage1_analyzer.set_completion_observation(false);
+    stage1_analyzer.set_exact_wcrt(false);
+    stage1_analyzer.set_graph_truncated(stage1_stats.truncated);
+    stage1_analyzer.set_certified_deadlock_vertex(stage1_stats.certified_deadlock_vertex);
+    stage1_analyzer.set_overflowed_places(stage1_stats.overflowed_places);
+    MetricsReport merged = stage1_analyzer.analyze();
+
+    std::size_t cone_tasks_refined = 0;
+    bool all_observed_exact = !stage1_stats.truncated && !options.extrapolation;
+
+    for (TaskMetrics &tm : merged.tasks)
+    {
+        const bool needs_exact_refinement =
+            stage1_stats.truncated || (tm.has_deadline && tm.verdict != DeadlineVerdict::Meets);
+        if (!needs_exact_refinement)
+        {
+            continue;
+        }
+
+        lower::LoweredSystem cone;
+        try
+        {
+            cone = passes::project_task_cone(system, tm.name);
+        }
+        catch (const std::exception &error)
+        {
+            spdlog::warn("[SCREEN] Cannot project undecided task '{}': {}", tm.name, error.what());
+            return false;
+        }
+
+        engine::ExplorationConfig cone_cfg;
+        cone_cfg.canonicalization = options.canonicalization;
+        cone_cfg.project_suspension_clocks = options.project_suspension_clocks;
+        cone_cfg.extrapolation = options.extrapolation;
+        cone_cfg.completion_observation = false;
+        cone_cfg.max_states = options.max_states;
+
+        engine::StateClassExplorer cone_explorer(
+            cone.net, cone_cfg, passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
+            passes::build_job_probes(cone.net, cone.trace));
+        cone_explorer.build(options.max_states);
+        const auto &cone_stats = cone_explorer.statistics();
+        const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
+                                !options.extrapolation && !cone_stats.truncated;
+
+        merged.truncated = merged.truncated || cone_stats.truncated;
+        merged.states += cone_stats.total_states;
+        merged.transitions += cone_stats.total_transitions;
+
+        MetricsAnalyzer cone_analyzer(cone_explorer.graph(), cone.net, cone_explorer.initial_vertices(), &cone.trace,
+                                      cone_exact, /*wcrt_lb_valid=*/true);
+        cone_analyzer.set_completion_observation(cone_explorer.observation_active());
+        cone_analyzer.set_exact_wcrt(options.completion_observation);
+        cone_analyzer.set_graph_truncated(cone_stats.truncated);
+        cone_analyzer.set_overflowed_places(cone_stats.overflowed_places);
+        MetricsReport cone_report = cone_analyzer.analyze();
+
+        merged.bounded = merged.bounded && cone_report.bounded;
+        merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
+                                      cone_report.overflow_places.end());
+        merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
+        merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
+
+        const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
+                                     [&](const TaskMetrics &m) { return m.name == tm.name; });
+        if (it == cone_report.tasks.end())
+        {
+            spdlog::warn("[SCREEN] Cone for task '{}' produced no task metrics", tm.name);
+            return false;
+        }
+        tm = *it;
+        if (merged.hyperperiod > 0 && tm.period > 0)
+        {
+            tm.jobs_per_hyperperiod = static_cast<int>(merged.hyperperiod / tm.period);
+        }
+        if (!tm.wcrt_exact)
+        {
+            all_observed_exact = false;
+        }
+        ++cone_tasks_refined;
     }
 
-    engine::ExplorationConfig cone_cfg;
-    cone_cfg.canonicalization = options.canonicalization;
-    cone_cfg.project_suspension_clocks = options.project_suspension_clocks;
-    cone_cfg.extrapolation = options.extrapolation;
-    cone_cfg.completion_observation = false;
-    cone_cfg.max_states = options.max_states;
-
-    engine::StateClassExplorer cone_explorer(
-        cone.net, cone_cfg,
-        passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
-        passes::build_job_probes(cone.net, cone.trace));
-    cone_explorer.build(options.max_states);
-    const auto& cone_stats = cone_explorer.statistics();
-    const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
-                            !options.extrapolation && !cone_stats.truncated;
-
-    merged.truncated = merged.truncated || cone_stats.truncated;
-    merged.states += cone_stats.total_states;
-    merged.transitions += cone_stats.total_transitions;
-
-    MetricsAnalyzer cone_analyzer(cone_explorer.graph(), cone.net, cone_explorer.initial_vertices(),
-                                  &cone.trace, cone_exact, /*wcrt_lb_valid=*/true);
-    cone_analyzer.set_completion_observation(cone_explorer.observation_active());
-    cone_analyzer.set_exact_wcrt(options.completion_observation);
-    cone_analyzer.set_graph_truncated(cone_stats.truncated);
-    cone_analyzer.set_overflowed_places(cone_stats.overflowed_places);
-    MetricsReport cone_report = cone_analyzer.analyze();
-
-    merged.bounded = merged.bounded && cone_report.bounded;
-    merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
-                                  cone_report.overflow_places.end());
-    merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
-    merged.recurrent_scc_size =
-        std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
-
-    const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
-                                 [&](const TaskMetrics& m) { return m.name == tm.name; });
-    if (it == cone_report.tasks.end()) {
-      spdlog::warn("[SCREEN] Cone for task '{}' produced no task metrics", tm.name);
-      return false;
+    merged.deadlock_analysis_certified = !stage1_stats.truncated;
+    bool unschedulable = !merged.deadlock_states.empty();
+    bool unknown = merged.truncated;
+    for (const auto &tm : merged.tasks)
+    {
+        if (tm.local_deadlock || (tm.has_deadline && tm.deadline_missed))
+        {
+            unschedulable = true;
+            continue;
+        }
+        if (tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown)
+        {
+            unknown = true;
+        }
     }
-    tm = *it;
-    if (merged.hyperperiod > 0 && tm.period > 0) {
-      tm.jobs_per_hyperperiod = static_cast<int>(merged.hyperperiod / tm.period);
-    }
-    if (!tm.wcrt_exact) {
-      all_observed_exact = false;
-    }
-    ++cone_tasks_refined;
-  }
+    merged.schedulability = unschedulable ? Schedulability::Unschedulable
+                                          : (unknown ? Schedulability::Unknown : Schedulability::Schedulable);
+    merged.schedulable = merged.schedulability == Schedulability::Schedulable;
+    merged.exact = !merged.truncated && cone_tasks_refined == merged.tasks.size() &&
+                   options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation;
+    merged.wcrt_exact = all_observed_exact && cone_tasks_refined > 0;
+    merged.wcrt_lb_valid = cone_tasks_refined == merged.tasks.size();
 
-  merged.deadlock_analysis_certified = !stage1_stats.truncated;
-  bool unschedulable = !merged.deadlock_states.empty();
-  bool unknown = merged.truncated;
-  for (const auto& tm : merged.tasks) {
-    if (tm.local_deadlock || (tm.has_deadline && tm.deadline_missed)) {
-      unschedulable = true;
-      continue;
-    }
-    if (tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown) {
-      unknown = true;
-    }
-  }
-  merged.schedulability = unschedulable ? Schedulability::Unschedulable
-                                        : (unknown ? Schedulability::Unknown
-                                                   : Schedulability::Schedulable);
-  merged.schedulable = merged.schedulability == Schedulability::Schedulable;
-  merged.exact = !merged.truncated && cone_tasks_refined == merged.tasks.size() &&
-                 options.canonicalization == engine::CanonicalizationMode::Equality &&
-                 !options.extrapolation;
-  merged.wcrt_exact = all_observed_exact && cone_tasks_refined > 0;
-  merged.wcrt_lb_valid = cone_tasks_refined == merged.tasks.size();
-
-  out.report = std::move(merged);
-  out.exact = out.report->exact;
-  out.max_states_truncated = out.report->truncated;
-  out.exploration_ms = elapsed_ms(start);
-  return true;
+    out.report = std::move(merged);
+    out.exact = out.report->exact;
+    out.max_states_truncated = out.report->truncated;
+    out.exploration_ms = elapsed_ms(start);
+    return true;
 }
 
-Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
-                                                    const AnalysisOptions& options,
-                                                    Diagnostics* diagnostics,
-                                                    long long lowering_ms) {
-  AnalysisWorkflowResult result;
-  result.system = std::move(system);
-  result.lowering_ms = lowering_ms;
-  result.max_states = options.max_states;
+Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system, const AnalysisOptions &options,
+                                                    Diagnostics *diagnostics, long long lowering_ms)
+{
+    AnalysisWorkflowResult result;
+    result.system = std::move(system);
+    result.lowering_ms = lowering_ms;
+    result.max_states = options.max_states;
 
-  const petri::Net& net = result.system.net;
-  const lower::LoweringTrace& trace = result.system.trace;
-  const bool has_trace = !trace.tasks.empty() || !trace.node_spans.empty() ||
-                         !trace.cpu_places.empty() || !trace.lock_places.empty();
-  const lower::LoweringTrace* trace_ptr = has_trace ? &trace : nullptr;
+    const petri::Net &net = result.system.net;
+    const lower::LoweringTrace &trace = result.system.trace;
+    const bool has_trace =
+        !trace.tasks.empty() || !trace.node_spans.empty() || !trace.cpu_places.empty() || !trace.lock_places.empty();
+    const lower::LoweringTrace *trace_ptr = has_trace ? &trace : nullptr;
 
-  try {
-    const bool response_dominance = !options.response_dominance_task.empty();
-    const std::string& response_task =
-        response_dominance ? options.response_dominance_task : options.priority_wcrt_task;
-    const bool focused_response = !response_task.empty();
+    try
+    {
+        const bool response_dominance = !options.response_dominance_task.empty();
+        const std::string &response_task =
+            response_dominance ? options.response_dominance_task : options.priority_wcrt_task;
+        const bool focused_response = !response_task.empty();
 
-    if (options.certify_periodic &&
-        (!options.run_analysis || options.reduction != WorkflowReduction::None ||
-         options.canonicalization != engine::CanonicalizationMode::Equality ||
-         options.extrapolation || options.time_horizon.has_value() || focused_response)) {
-      throw UnsupportedClassError("--certify-periodic requires unreduced whole-model exploration",
-                                  "option:certify-periodic");
-    }
+        if (options.certify_periodic && (!options.run_analysis || options.reduction != WorkflowReduction::None ||
+                                         options.canonicalization != engine::CanonicalizationMode::Equality ||
+                                         options.extrapolation || options.time_horizon.has_value() || focused_response))
+        {
+            throw UnsupportedClassError("--certify-periodic requires unreduced whole-model exploration",
+                                        "option:certify-periodic");
+        }
 
-    if (!options.run_analysis) {
-      return Result<AnalysisWorkflowResult>::success(std::move(result));
-    }
+        if (!options.run_analysis)
+        {
+            return Result<AnalysisWorkflowResult>::success(std::move(result));
+        }
 
-    if (options.reduction == WorkflowReduction::Screen && !options.build_scg_graph && has_trace) {
-      if (run_screen_mode(result.system, options, result)) {
-        if (result.report.has_value()) {
-          record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated,
-                                      false, options.max_states);
+        if (options.reduction == WorkflowReduction::Screen && !options.build_scg_graph && has_trace)
+        {
+            if (run_screen_mode(result.system, options, result))
+            {
+                if (result.report.has_value())
+                {
+                    record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated, false,
+                                                options.max_states);
+                }
+                return Result<AnalysisWorkflowResult>::success(std::move(result));
+            }
+            spdlog::warn("[SCREEN] Two-stage screening unavailable; falling back to full-graph analysis");
+        }
+
+        if (options.reduction == WorkflowReduction::Cone && !options.build_scg_graph && has_trace)
+        {
+            if (run_cone_mode(result.system, options, result))
+            {
+                if (result.report.has_value())
+                {
+                    record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated, false,
+                                                options.max_states);
+                }
+                return Result<AnalysisWorkflowResult>::success(std::move(result));
+            }
+            spdlog::warn("[CONE] Cone analysis unavailable; falling back to full-graph analysis");
+        }
+
+        const bool upper_bound_merging = options.reduction == WorkflowReduction::UpperBound;
+        const bool symmetry_requested = options.reduction == WorkflowReduction::Symmetry;
+
+        std::unique_ptr<passes::TaskSymmetry> symmetry;
+        engine::StateCanonicalizerFn canonicalizer;
+        if (symmetry_requested && has_trace)
+        {
+            symmetry = std::make_unique<passes::TaskSymmetry>(net, trace);
+            if (symmetry->has_nontrivial_group())
+            {
+                canonicalizer = symmetry->as_canonicalizer();
+                result.symmetry_applied = true;
+                result.symmetry_group_order = symmetry->group_order();
+                spdlog::info("[SCG] Reduction: symmetry quotient (verified task permutations, group order {})",
+                             result.symmetry_group_order);
+            }
+            else
+            {
+                spdlog::info("[SCG] Reduction: symmetry requested, but no verified task permutation applies; "
+                             "graph is not reduced");
+            }
+        }
+
+        const bool need_metrics =
+            options.compute_metrics || diagnostics != nullptr || focused_response || options.certify_periodic;
+        const bool observation_exact_graph = options.canonicalization == engine::CanonicalizationMode::Equality &&
+                                             !options.extrapolation && !upper_bound_merging && !symmetry_requested &&
+                                             net.tie_mode() != petri::TieMode::Arbitrary &&
+                                             options.completion_observation;
+
+        engine::ExplorationConfig cfg;
+        cfg.canonicalization = options.canonicalization;
+        cfg.reduction = upper_bound_merging ? engine::ReductionMode::UpperBound : engine::ReductionMode::None;
+        cfg.extrapolation = options.extrapolation;
+        cfg.project_suspension_clocks = options.project_suspension_clocks;
+        cfg.time_horizon = options.time_horizon;
+        cfg.completion_observation = need_metrics && observation_exact_graph && has_trace && response_dominance;
+        cfg.saturate_observation = !focused_response;
+        cfg.stop_on_miss = options.stop_on_miss;
+        cfg.max_states = options.max_states;
+        cfg.budget = options.budget;
+
+        auto rule = has_trace ? passes::ext::make_scheduler_rule(trace.policy, net, &trace)
+                              : std::make_unique<engine::DefaultPtpnRule>();
+        auto probes = has_trace ? passes::build_job_probes(net, trace) : std::vector<engine::JobClockProbe>{};
+
+        engine::StateClassExplorer explorer(net, cfg, std::move(rule), std::move(probes), std::move(canonicalizer));
+        if (response_dominance)
+        {
+            explorer.set_response_dominance_by_name(response_task);
+        }
+
+        const auto scg_start = Clock::now();
+        explorer.build(options.max_states);
+        result.exploration_ms = elapsed_ms(scg_start);
+        result.scg_built = true;
+
+        const auto &stats = explorer.statistics();
+        const bool horizon_truncated = options.time_horizon.has_value() && stats.horizon_truncated;
+        const bool max_states_truncated = stats.truncated && !stats.budget_exhausted && !stats.stopped_on_miss;
+        result.horizon_truncated = horizon_truncated;
+        result.max_states_truncated = max_states_truncated;
+        result.budget_reason = stats.budget_reason;
+        result.exact = options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation &&
+                       !upper_bound_merging && !stats.truncated && !horizon_truncated && !result.symmetry_applied;
+
+        if (need_metrics)
+        {
+            const auto metrics_start = Clock::now();
+            MetricsAnalyzer analyzer(explorer.graph(), net, explorer.initial_vertices(), trace_ptr, result.exact,
+                                     /*wcrt_lb_valid=*/!upper_bound_merging);
+            analyzer.set_completion_observation(explorer.observation_active(),
+                                                /*saturate=*/!focused_response);
+            analyzer.set_exact_wcrt(options.completion_observation);
+            analyzer.set_graph_truncated(stats.truncated);
+            analyzer.set_certified_deadlock_vertex(stats.certified_deadlock_vertex);
+            analyzer.set_periodic_certification(options.certify_periodic);
+            analyzer.set_overflowed_places(stats.overflowed_places);
+            if (options.time_horizon.has_value())
+            {
+                HorizonInfo hi;
+                hi.enabled = true;
+                hi.bound = *options.time_horizon;
+                hi.truncated = stats.horizon_truncated;
+                hi.pruned_states = stats.horizon_pruned_states;
+                analyzer.set_horizon_info(hi);
+            }
+            if (symmetry)
+            {
+                analyzer.set_symmetry_task_groups(symmetry->task_groups());
+            }
+
+            MetricsReport report = analyzer.analyze();
+            if (focused_response)
+            {
+                const auto target = std::find_if(report.tasks.begin(), report.tasks.end(),
+                                                 [&](const TaskMetrics &t) { return t.name == response_task; });
+                if (target == report.tasks.end())
+                {
+                    throw UnsupportedClassError("response target '" + response_task + "' not found in analysis results",
+                                                "task:" + response_task);
+                }
+                TaskMetrics response = *target;
+                report.tasks = {std::move(response)};
+                report.response_task = response_task;
+                report.response_kind = response_dominance ? "response-dominance" : "priority-wcrt";
+                report.response_dominated = stats.response_dominated;
+                report.exact = false;
+                report.wcrt_exact = report.tasks.front().wcrt_exact;
+                report.deadlock_analysis_certified = false;
+                report.deadlock_states.clear();
+                report.schedulability = Schedulability::Unknown;
+            }
+
+            result.metrics_ms = elapsed_ms(metrics_start);
+            result.report = std::move(report);
+            record_analysis_diagnostics(diagnostics, *result.report, max_states_truncated, horizon_truncated,
+                                        options.max_states, stats.budget_reason);
+        }
+
+        if (options.build_scg_graph)
+        {
+            result.graph = std::move(explorer.graph());
         }
         return Result<AnalysisWorkflowResult>::success(std::move(result));
-      }
-      spdlog::warn("[SCREEN] Two-stage screening unavailable; falling back to full-graph analysis");
     }
-
-    if (options.reduction == WorkflowReduction::Cone && !options.build_scg_graph && has_trace) {
-      if (run_cone_mode(result.system, options, result)) {
-        if (result.report.has_value()) {
-          record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated,
-                                      false, options.max_states);
+    catch (const UnsupportedClassError &error)
+    {
+        spdlog::error("[ANALYSIS] Unsupported model or option: {}", error.what());
+        if (diagnostics != nullptr)
+        {
+            const std::string subject = error.subject().value_or("policy:" + to_string(trace.policy));
+            diagnostics->add("E-UNS-001", error.what(), subject, std::nullopt,
+                             "simplify the model or choose a supported policy/option");
         }
-        return Result<AnalysisWorkflowResult>::success(std::move(result));
-      }
-      spdlog::warn("[CONE] Cone analysis unavailable; falling back to full-graph analysis");
+        return Result<AnalysisWorkflowResult>::failure(error.what());
     }
+}
 
-    const bool upper_bound_merging = options.reduction == WorkflowReduction::UpperBound;
-    const bool symmetry_requested = options.reduction == WorkflowReduction::Symmetry;
+} // namespace
 
-    std::unique_ptr<passes::TaskSymmetry> symmetry;
-    engine::StateCanonicalizerFn canonicalizer;
-    if (symmetry_requested && has_trace) {
-      symmetry = std::make_unique<passes::TaskSymmetry>(net, trace);
-      if (symmetry->has_nontrivial_group()) {
-        canonicalizer = symmetry->as_canonicalizer();
-        result.symmetry_applied = true;
-        result.symmetry_group_order = symmetry->group_order();
-        spdlog::info(
-            "[SCG] Reduction: symmetry quotient (verified task permutations, group order {})",
-            result.symmetry_group_order);
-      } else {
-        spdlog::info(
-            "[SCG] Reduction: symmetry requested, but no verified task permutation applies; "
-            "graph is not reduced");
-      }
-    }
-
-    const bool need_metrics =
-        options.compute_metrics || diagnostics != nullptr || focused_response ||
-        options.certify_periodic;
-    const bool observation_exact_graph =
-        options.canonicalization == engine::CanonicalizationMode::Equality &&
-        !options.extrapolation && !upper_bound_merging && !symmetry_requested &&
-        net.tie_mode() != petri::TieMode::Arbitrary && options.completion_observation;
-
-    engine::ExplorationConfig cfg;
-    cfg.canonicalization = options.canonicalization;
-    cfg.reduction = upper_bound_merging ? engine::ReductionMode::UpperBound
-                                        : engine::ReductionMode::None;
-    cfg.extrapolation = options.extrapolation;
-    cfg.project_suspension_clocks = options.project_suspension_clocks;
-    cfg.time_horizon = options.time_horizon;
-    cfg.completion_observation =
-        need_metrics && observation_exact_graph && has_trace && response_dominance;
-    cfg.saturate_observation = !focused_response;
-    cfg.stop_on_miss = options.stop_on_miss;
-    cfg.max_states = options.max_states;
-    cfg.budget = options.budget;
-
-    auto rule = has_trace ? passes::ext::make_scheduler_rule(trace.policy, net, &trace)
-                          : std::make_unique<engine::DefaultPtpnRule>();
-    auto probes = has_trace ? passes::build_job_probes(net, trace)
-                            : std::vector<engine::JobClockProbe>{};
-
-    engine::StateClassExplorer explorer(net, cfg, std::move(rule), std::move(probes),
-                                        std::move(canonicalizer));
-    if (response_dominance) {
-      explorer.set_response_dominance_by_name(response_task);
-    }
-
-    const auto scg_start = Clock::now();
-    explorer.build(options.max_states);
-    result.exploration_ms = elapsed_ms(scg_start);
-    result.scg_built = true;
-
-    const auto& stats = explorer.statistics();
-    const bool horizon_truncated =
-        options.time_horizon.has_value() && stats.horizon_truncated;
-    const bool max_states_truncated =
-        stats.truncated && !stats.budget_exhausted && !stats.stopped_on_miss;
-    result.horizon_truncated = horizon_truncated;
-    result.max_states_truncated = max_states_truncated;
-    result.budget_reason = stats.budget_reason;
-    result.exact =
-        options.canonicalization == engine::CanonicalizationMode::Equality &&
-        !options.extrapolation && !upper_bound_merging && !stats.truncated &&
-        !horizon_truncated && !result.symmetry_applied;
-
-    if (need_metrics) {
-      const auto metrics_start = Clock::now();
-      MetricsAnalyzer analyzer(explorer.graph(), net, explorer.initial_vertices(), trace_ptr,
-                               result.exact, /*wcrt_lb_valid=*/!upper_bound_merging);
-      analyzer.set_completion_observation(explorer.observation_active(),
-                                          /*saturate=*/!focused_response);
-      analyzer.set_exact_wcrt(options.completion_observation);
-      analyzer.set_graph_truncated(stats.truncated);
-      analyzer.set_certified_deadlock_vertex(stats.certified_deadlock_vertex);
-      analyzer.set_periodic_certification(options.certify_periodic);
-      analyzer.set_overflowed_places(stats.overflowed_places);
-      if (options.time_horizon.has_value()) {
-        HorizonInfo hi;
-        hi.enabled = true;
-        hi.bound = *options.time_horizon;
-        hi.truncated = stats.horizon_truncated;
-        hi.pruned_states = stats.horizon_pruned_states;
-        analyzer.set_horizon_info(hi);
-      }
-      if (symmetry) {
-        analyzer.set_symmetry_task_groups(symmetry->task_groups());
-      }
-
-      MetricsReport report = analyzer.analyze();
-      if (focused_response) {
-        const auto target = std::find_if(report.tasks.begin(), report.tasks.end(),
-                                         [&](const TaskMetrics& t) {
-                                           return t.name == response_task;
-                                         });
-        if (target == report.tasks.end()) {
-          throw UnsupportedClassError(
-              "response target '" + response_task + "' not found in analysis results",
-              "task:" + response_task);
+Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph &graph, const AnalysisOptions &options,
+                                                     Diagnostics *diagnostics)
+{
+    std::optional<tdg::Graph> projection;
+    if (!options.priority_wcrt_task.empty() || !options.response_dominance_task.empty())
+    {
+        try
+        {
+            const std::string option = options.response_dominance_task.empty() ? "priority-wcrt" : "response-dominance";
+            if (!options.run_analysis || options.reduction != WorkflowReduction::None || options.extrapolation ||
+                options.time_horizon.has_value() || !options.completion_observation ||
+                options.tie_mode != petri::TieMode::Fifo ||
+                options.canonicalization != engine::CanonicalizationMode::Equality)
+            {
+                throw UnsupportedClassError("--" + option + " requires exact equality exploration with FIFO ties",
+                                            "option:" + option);
+            }
+            if (!options.priority_wcrt_task.empty())
+            {
+                projection = passes::project_priority_wcrt(graph, options.priority_wcrt_task);
+            }
         }
-        TaskMetrics response = *target;
-        report.tasks = {std::move(response)};
-        report.response_task = response_task;
-        report.response_kind = response_dominance ? "response-dominance" : "priority-wcrt";
-        report.response_dominated = stats.response_dominated;
-        report.exact = false;
-        report.wcrt_exact = report.tasks.front().wcrt_exact;
-        report.deadlock_analysis_certified = false;
-        report.deadlock_states.clear();
-        report.schedulability = Schedulability::Unknown;
-      }
-
-      result.metrics_ms = elapsed_ms(metrics_start);
-      result.report = std::move(report);
-      record_analysis_diagnostics(diagnostics, *result.report, max_states_truncated,
-                                  horizon_truncated, options.max_states, stats.budget_reason);
+        catch (const UnsupportedClassError &error)
+        {
+            spdlog::error("[WCRT] {}", error.what());
+            if (diagnostics != nullptr)
+            {
+                diagnostics->add("E-UNS-001", error.what(), error.subject());
+            }
+            return Result<AnalysisWorkflowResult>::failure(error.what());
+        }
     }
 
-    if (options.build_scg_graph) {
-      result.graph = std::move(explorer.graph());
+    const auto lower_start = Clock::now();
+    lower::LowerOptions lower_opts;
+    lower_opts.tie_mode = options.tie_mode;
+    auto lowered = lower::try_lower_tdg(projection ? *projection : graph, lower_opts, diagnostics);
+    if (!lowered)
+    {
+        return Result<AnalysisWorkflowResult>::failure(lowered.error());
     }
-    return Result<AnalysisWorkflowResult>::success(std::move(result));
-  } catch (const UnsupportedClassError& error) {
-    spdlog::error("[ANALYSIS] Unsupported model or option: {}", error.what());
-    if (diagnostics != nullptr) {
-      const std::string subject = error.subject().value_or("policy:" + to_string(trace.policy));
-      diagnostics->add("E-UNS-001", error.what(), subject, std::nullopt,
-                       "simplify the model or choose a supported policy/option");
-    }
-    return Result<AnalysisWorkflowResult>::failure(error.what());
-  }
+    return run_lowered_workflow(std::move(lowered).take(), options, diagnostics, elapsed_ms(lower_start));
 }
 
-}  // namespace
-
-Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph& graph,
-                                                     const AnalysisOptions& options,
-                                                     Diagnostics* diagnostics) {
-  std::optional<tdg::Graph> projection;
-  if (!options.priority_wcrt_task.empty() || !options.response_dominance_task.empty()) {
-    try {
-      const std::string option =
-          options.response_dominance_task.empty() ? "priority-wcrt" : "response-dominance";
-      if (!options.run_analysis || options.reduction != WorkflowReduction::None ||
-          options.extrapolation || options.time_horizon.has_value() ||
-          !options.completion_observation || options.tie_mode != petri::TieMode::Fifo ||
-          options.canonicalization != engine::CanonicalizationMode::Equality) {
-        throw UnsupportedClassError(
-            "--" + option + " requires exact equality exploration with FIFO ties",
-            "option:" + option);
-      }
-      if (!options.priority_wcrt_task.empty()) {
-        projection = passes::project_priority_wcrt(graph, options.priority_wcrt_task);
-      }
-    } catch (const UnsupportedClassError& error) {
-      spdlog::error("[WCRT] {}", error.what());
-      if (diagnostics != nullptr) {
-        diagnostics->add("E-UNS-001", error.what(), error.subject());
-      }
-      return Result<AnalysisWorkflowResult>::failure(error.what());
+Result<AnalysisWorkflowResult> run_net_workflow(const petri::Net &net, const lower::LoweringTrace *trace,
+                                                const AnalysisOptions &options, Diagnostics *diagnostics)
+{
+    lower::LoweredSystem system;
+    system.net = net;
+    if (trace != nullptr)
+    {
+        system.trace = *trace;
     }
-  }
-
-  const auto lower_start = Clock::now();
-  lower::LowerOptions lower_opts;
-  lower_opts.tie_mode = options.tie_mode;
-  auto lowered = lower::try_lower_tdg(projection ? *projection : graph, lower_opts, diagnostics);
-  if (!lowered) {
-    return Result<AnalysisWorkflowResult>::failure(lowered.error());
-  }
-  return run_lowered_workflow(std::move(lowered).take(), options, diagnostics,
-                              elapsed_ms(lower_start));
+    return run_lowered_workflow(std::move(system), options, diagnostics, 0);
 }
 
-Result<AnalysisWorkflowResult> run_net_workflow(const petri::Net& net,
-                                                const lower::LoweringTrace* trace,
-                                                const AnalysisOptions& options,
-                                                Diagnostics* diagnostics) {
-  lower::LoweredSystem system;
-  system.net = net;
-  if (trace != nullptr) {
-    system.trace = *trace;
-  }
-  return run_lowered_workflow(std::move(system), options, diagnostics, 0);
+void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &report, bool max_states_truncated,
+                                 bool horizon_truncated, std::size_t max_states, const std::string &budget_reason)
+{
+    if (diagnostics == nullptr)
+    {
+        return;
+    }
+
+    const bool deadlock = report.deadlock_analysis_certified && !report.deadlock_states.empty();
+    if (deadlock)
+    {
+        diagnostics->add(
+            "R-ANA-001",
+            "reachable deadlock: " + std::to_string(report.deadlock_states.size()) + " illegitimate sink state(s)",
+            "system:deadlock", std::nullopt, "fix the dependency/lock structure or choose a different policy");
+    }
+
+    bool any_local_deadlock = false;
+    bool any_deadline_miss = false;
+    for (const auto &task : report.tasks)
+    {
+        if (report.deadlock_analysis_certified && task.local_deadlock)
+        {
+            any_local_deadlock = true;
+            const std::string finding = report.periodic_certification ? " has a concrete periodic noncompletion witness"
+                                                                      : " is in a periodic local deadlock";
+            diagnostics->add("R-ANA-003", "task '" + task.name + "'" + finding, "task:" + task.name, std::nullopt,
+                             "change the task's period, priority, or core assignment so it can complete");
+        }
+
+        if (!task.observed)
+        {
+            if (!report.response_task.empty() || !report.deadlock_analysis_certified || report.truncated)
+            {
+                continue;
+            }
+            Diagnostic orphan;
+            orphan.code = "R-ANA-004";
+            orphan.message = "task '" + task.name +
+                             "' is never released in the reachable state space (no `start` binding "
+                             "and no incoming dependency edge), so it never executes";
+            orphan.subject = "task:" + task.name;
+            orphan.severity = "hint";
+            orphan.fix = "add a `start` binding or an incoming dependency edge, or remove the task";
+            diagnostics->add(std::move(orphan));
+            continue;
+        }
+
+        if (task.observed && task.has_deadline && task.verdict == DeadlineVerdict::Misses)
+        {
+            any_deadline_miss = true;
+            const std::string evidence = task.periodic_certificate
+                                             ? "a concrete periodic noncompletion witness"
+                                             : (task.wcrt_lb.infinite ? "the job provably never completes"
+                                                                      : "a certified worst-case response of at least " +
+                                                                            std::to_string(task.wcrt_lb.value));
+            diagnostics->add("R-ANA-002",
+                             "task '" + task.name + "' misses its deadline " + std::to_string(task.deadline) + ": " +
+                                 evidence,
+                             "task:" + task.name, std::nullopt,
+                             "adjust priorities, cores, or periods so the task can meet its deadline");
+        }
+    }
+    for (const auto &chain : report.chains)
+    {
+        if (chain.observed && chain.has_deadline && chain.verdict == DeadlineVerdict::Misses)
+        {
+            any_deadline_miss = true;
+            const std::string evidence =
+                chain.wcrt_lb.infinite
+                    ? "the chain provably never completes"
+                    : "a certified worst-case end-to-end latency of at least " + std::to_string(chain.wcrt_lb.value);
+            diagnostics->add("R-ANA-002",
+                             "chain '" + chain.id + "' misses its deadline " + std::to_string(chain.deadline) + ": " +
+                                 evidence,
+                             "chain:" + chain.id, std::nullopt,
+                             "adjust priorities, cores, or periods so the chain can meet its deadline");
+        }
+    }
+
+    const bool counterexample = deadlock || any_local_deadlock || any_deadline_miss;
+    const bool truncated = max_states_truncated || horizon_truncated || !budget_reason.empty();
+    if (truncated)
+    {
+        const std::string fix =
+            counterexample ? "a counterexample was already found; raising the limit cannot change the verdict; "
+                             "fix the model design"
+                           : "no counterexample found; raising the limit may help";
+        if (max_states_truncated)
+        {
+            diagnostics->add("E-PERF-001",
+                             "state-class graph truncated at the max-states bound (" + std::to_string(max_states) + ")",
+                             "system:max_states", std::nullopt, fix);
+        }
+        if (horizon_truncated)
+        {
+            diagnostics->add("E-PERF-002",
+                             "state-class graph truncated by the time horizon; some expansions were "
+                             "pruned",
+                             "system:horizon", std::nullopt,
+                             counterexample ? "a counterexample was already found; raising the limit cannot change "
+                                              "the verdict; fix the model design"
+                                            : "no counterexample found; raising the limit may help, or "
+                                              "increase/disable --horizon");
+        }
+        if (budget_reason == "timeout")
+        {
+            diagnostics->add("E-PERF-003",
+                             "state-class exploration stopped by the --timeout budget; the reported "
+                             "values and verdicts are partial",
+                             "system:timeout", std::nullopt, fix);
+        }
+        else if (budget_reason == "memory")
+        {
+            diagnostics->add("E-PERF-004",
+                             "state-class exploration stopped by the --max-memory budget; the reported "
+                             "values and verdicts are partial",
+                             "system:max_memory", std::nullopt, fix);
+        }
+    }
 }
 
-void record_analysis_diagnostics(Diagnostics* diagnostics, const MetricsReport& report,
-                                 bool max_states_truncated, bool horizon_truncated,
-                                 std::size_t max_states, const std::string& budget_reason) {
-  if (diagnostics == nullptr) {
-    return;
-  }
-
-  const bool deadlock = report.deadlock_analysis_certified && !report.deadlock_states.empty();
-  if (deadlock) {
-    diagnostics->add("R-ANA-001",
-                     "reachable deadlock: " + std::to_string(report.deadlock_states.size()) +
-                         " illegitimate sink state(s)",
-                     "system:deadlock", std::nullopt,
-                     "fix the dependency/lock structure or choose a different policy");
-  }
-
-  bool any_local_deadlock = false;
-  bool any_deadline_miss = false;
-  for (const auto& task : report.tasks) {
-    if (report.deadlock_analysis_certified && task.local_deadlock) {
-      any_local_deadlock = true;
-      const std::string finding = report.periodic_certification
-                                      ? " has a concrete periodic noncompletion witness"
-                                      : " is in a periodic local deadlock";
-      diagnostics->add("R-ANA-003", "task '" + task.name + "'" + finding, "task:" + task.name,
-                       std::nullopt,
-                       "change the task's period, priority, or core assignment so it can complete");
-    }
-
-    if (!task.observed) {
-      if (!report.response_task.empty() || !report.deadlock_analysis_certified || report.truncated) {
-        continue;
-      }
-      Diagnostic orphan;
-      orphan.code = "R-ANA-004";
-      orphan.message = "task '" + task.name +
-                       "' is never released in the reachable state space (no `start` binding "
-                       "and no incoming dependency edge), so it never executes";
-      orphan.subject = "task:" + task.name;
-      orphan.severity = "hint";
-      orphan.fix = "add a `start` binding or an incoming dependency edge, or remove the task";
-      diagnostics->add(std::move(orphan));
-      continue;
-    }
-
-    if (task.observed && task.has_deadline && task.verdict == DeadlineVerdict::Misses) {
-      any_deadline_miss = true;
-      const std::string evidence =
-          task.periodic_certificate
-              ? "a concrete periodic noncompletion witness"
-              : (task.wcrt_lb.infinite ? "the job provably never completes"
-                                       : "a certified worst-case response of at least " +
-                                             std::to_string(task.wcrt_lb.value));
-      diagnostics->add("R-ANA-002",
-                       "task '" + task.name + "' misses its deadline " +
-                           std::to_string(task.deadline) + ": " + evidence,
-                       "task:" + task.name, std::nullopt,
-                       "adjust priorities, cores, or periods so the task can meet its deadline");
-    }
-  }
-  for (const auto& chain : report.chains) {
-    if (chain.observed && chain.has_deadline && chain.verdict == DeadlineVerdict::Misses) {
-      any_deadline_miss = true;
-      const std::string evidence =
-          chain.wcrt_lb.infinite
-              ? "the chain provably never completes"
-              : "a certified worst-case end-to-end latency of at least " +
-                    std::to_string(chain.wcrt_lb.value);
-      diagnostics->add("R-ANA-002",
-                       "chain '" + chain.id + "' misses its deadline " +
-                           std::to_string(chain.deadline) + ": " + evidence,
-                       "chain:" + chain.id, std::nullopt,
-                       "adjust priorities, cores, or periods so the chain can meet its deadline");
-    }
-  }
-
-  const bool counterexample = deadlock || any_local_deadlock || any_deadline_miss;
-  const bool truncated = max_states_truncated || horizon_truncated || !budget_reason.empty();
-  if (truncated) {
-    const std::string fix =
-        counterexample
-            ? "a counterexample was already found; raising the limit cannot change the verdict; "
-              "fix the model design"
-            : "no counterexample found; raising the limit may help";
-    if (max_states_truncated) {
-      diagnostics->add("E-PERF-001",
-                       "state-class graph truncated at the max-states bound (" +
-                           std::to_string(max_states) + ")",
-                       "system:max_states", std::nullopt, fix);
-    }
-    if (horizon_truncated) {
-      diagnostics->add("E-PERF-002",
-                       "state-class graph truncated by the time horizon; some expansions were "
-                       "pruned",
-                       "system:horizon", std::nullopt,
-                       counterexample
-                           ? "a counterexample was already found; raising the limit cannot change "
-                             "the verdict; fix the model design"
-                           : "no counterexample found; raising the limit may help, or "
-                             "increase/disable --horizon");
-    }
-    if (budget_reason == "timeout") {
-      diagnostics->add("E-PERF-003",
-                       "state-class exploration stopped by the --timeout budget; the reported "
-                       "values and verdicts are partial",
-                       "system:timeout", std::nullopt, fix);
-    } else if (budget_reason == "memory") {
-      diagnostics->add("E-PERF-004",
-                       "state-class exploration stopped by the --max-memory budget; the reported "
-                       "values and verdicts are partial",
-                       "system:max_memory", std::nullopt, fix);
-    }
-  }
-}
-
-}  // namespace ptpn::verify
+} // namespace ptpn::verify

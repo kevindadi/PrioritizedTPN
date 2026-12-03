@@ -2,18 +2,23 @@
 
 #include <sstream>
 
-namespace ptpn::petri {
+namespace ptpn::petri
+{
 
-std::string TimeInterval::to_string() const {
-  std::ostringstream oss;
-  oss << (left_open ? "(" : "[") << earliest << ", ";
-  if (latest == kInfTime) {
-    oss << "∞";
-  } else {
-    oss << latest;
-  }
-  oss << (right_open ? ")" : "]");
-  return oss.str();
+std::string TimeInterval::to_string() const
+{
+    std::ostringstream oss;
+    oss << (left_open ? "(" : "[") << earliest << ", ";
+    if (latest == kInfTime)
+    {
+        oss << "∞";
+    }
+    else
+    {
+        oss << latest;
+    }
+    oss << (right_open ? ")" : "]");
+    return oss.str();
 }
 
-}  // namespace ptpn::petri
+} // namespace ptpn::petri

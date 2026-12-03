@@ -14,25 +14,28 @@
 #include "tdg_test_helpers.h"
 #include "verify/metrics.h"
 
-namespace {
+namespace
+{
 
 using namespace ptpn;
 using ptpn_test::load_tdg;
 
-std::string read_text(const std::string& path) {
-  std::ifstream in(path);
-  std::ostringstream buffer;
-  buffer << in.rdbuf();
-  return buffer.str();
+std::string read_text(const std::string &path)
+{
+    std::ifstream in(path);
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    return buffer.str();
 }
 
-struct BenchmarkCounts {
-  const char* input;
-  std::size_t places;
-  std::size_t transitions;
-  std::size_t states;
-  std::size_t edges;
-  std::size_t dedup_hits;
+struct BenchmarkCounts
+{
+    const char *input;
+    std::size_t places;
+    std::size_t transitions;
+    std::size_t states;
+    std::size_t edges;
+    std::size_t dedup_hits;
 };
 
 constexpr BenchmarkCounts kBenchmarks[] = {
@@ -44,166 +47,175 @@ constexpr BenchmarkCounts kBenchmarks[] = {
     {"test/fixtures/p-bench/no-period.json", 6, 6, 9, 9, 1},
 };
 
-TEST(PipelineGolden, TdgPipelineMatchesBaselineCounts) {
-  for (const auto& test_case : kBenchmarks) {
-    SCOPED_TRACE(test_case.input);
-    const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.input);
-    EXPECT_EQ(sys.net.num_places(), test_case.places);
-    EXPECT_EQ(sys.net.num_transitions(), test_case.transitions);
+TEST(PipelineGolden, TdgPipelineMatchesBaselineCounts)
+{
+    for (const auto &test_case : kBenchmarks)
+    {
+        SCOPED_TRACE(test_case.input);
+        const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.input);
+        EXPECT_EQ(sys.net.num_places(), test_case.places);
+        EXPECT_EQ(sys.net.num_transitions(), test_case.transitions);
 
-    auto graph = ptpn_test::make_explorer(sys);
-    graph.build(5000);
-    EXPECT_FALSE(graph.statistics().truncated);
-    EXPECT_EQ(graph.statistics().total_states, test_case.states);
-    EXPECT_EQ(graph.statistics().total_transitions, test_case.edges);
-    EXPECT_EQ(graph.statistics().dedup_hits, test_case.dedup_hits);
-  }
+        auto graph = ptpn_test::make_explorer(sys);
+        graph.build(5000);
+        EXPECT_FALSE(graph.statistics().truncated);
+        EXPECT_EQ(graph.statistics().total_states, test_case.states);
+        EXPECT_EQ(graph.statistics().total_transitions, test_case.edges);
+        EXPECT_EQ(graph.statistics().dedup_hits, test_case.dedup_hits);
+    }
 }
 
-TEST(PipelineGolden, TieModesAgreeOnBaselineCounts) {
-  const lower::LoweredSystem fifo_sys =
-      ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Fifo);
-  auto fifo_graph = ptpn_test::make_explorer(fifo_sys);
-  fifo_graph.build(5000);
-  EXPECT_EQ(fifo_graph.statistics().total_states, 2979u);
-  EXPECT_FALSE(fifo_graph.statistics().truncated);
+TEST(PipelineGolden, TieModesAgreeOnBaselineCounts)
+{
+    const lower::LoweredSystem fifo_sys =
+        ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Fifo);
+    auto fifo_graph = ptpn_test::make_explorer(fifo_sys);
+    fifo_graph.build(5000);
+    EXPECT_EQ(fifo_graph.statistics().total_states, 2979u);
+    EXPECT_FALSE(fifo_graph.statistics().truncated);
 
-  const lower::LoweredSystem arbitrary_sys =
-      ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Arbitrary);
-  auto arbitrary_graph = ptpn_test::make_explorer(arbitrary_sys);
-  arbitrary_graph.build(5000);
-  EXPECT_EQ(arbitrary_graph.statistics().total_states, 3408u);
-  EXPECT_FALSE(arbitrary_graph.statistics().truncated);
+    const lower::LoweredSystem arbitrary_sys =
+        ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Arbitrary);
+    auto arbitrary_graph = ptpn_test::make_explorer(arbitrary_sys);
+    arbitrary_graph.build(5000);
+    EXPECT_EQ(arbitrary_graph.statistics().total_states, 3408u);
+    EXPECT_FALSE(arbitrary_graph.statistics().truncated);
 }
 
-TEST(PipelineGolden, PtpnDotMatchesGolden) {
+TEST(PipelineGolden, PtpnDotMatchesGolden)
+{
 #if defined(_WIN32)
-  GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
+    GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
 #else
-  for (const auto& test_case :
-       {std::make_pair("test/fixtures/motivating-examples/hw.json", "test/golden/hw.ptpn.dot"),
-        std::make_pair("test/fixtures/s-bench/a.json", "test/golden/a.ptpn.dot")}) {
-    SCOPED_TRACE(test_case.first);
-    const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.first);
-    const std::string out = testing::TempDir() + "ptpn_test_ptpn.dot";
-    ASSERT_TRUE(io::write_ptpn_dot(sys.net, out, &sys.trace));
-    EXPECT_EQ(read_text(out), read_text(test_case.second));
-  }
+    for (const auto &test_case :
+         {std::make_pair("test/fixtures/motivating-examples/hw.json", "test/golden/hw.ptpn.dot"),
+          std::make_pair("test/fixtures/s-bench/a.json", "test/golden/a.ptpn.dot")})
+    {
+        SCOPED_TRACE(test_case.first);
+        const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.first);
+        const std::string out = testing::TempDir() + "ptpn_test_ptpn.dot";
+        ASSERT_TRUE(io::write_ptpn_dot(sys.net, out, &sys.trace));
+        EXPECT_EQ(read_text(out), read_text(test_case.second));
+    }
 #endif
 }
 
-TEST(PipelineGolden, ScgDotMatchesGolden) {
+TEST(PipelineGolden, ScgDotMatchesGolden)
+{
 #if defined(_WIN32)
-  GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
+    GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
 #else
-  const lower::LoweredSystem sys =
-      ptpn_test::lower_tdg_file("test/fixtures/motivating-examples/hw.json");
-  auto graph = ptpn_test::make_explorer(sys);
-  graph.build(10000);
-  const std::string out = testing::TempDir() + "ptpn_test_scg.dot";
-  ASSERT_TRUE(io::write_scg_dot(graph.graph(), sys.net, out));
-  EXPECT_EQ(read_text(out), read_text("test/golden/hw.scg.dot"));
-#endif
-}
-
-TEST(PipelineGolden, MetricsJsonMatchesGolden) {
-#if defined(_WIN32)
-  GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
-#else
-  for (const auto& test_case :
-       {std::make_pair("test/fixtures/motivating-examples/hw.json", "test/golden/hw.metrics.json"),
-        std::make_pair("test/fixtures/s-bench/a.json", "test/golden/a.metrics.json")}) {
-    SCOPED_TRACE(test_case.first);
-    const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.first);
+    const lower::LoweredSystem sys = ptpn_test::lower_tdg_file("test/fixtures/motivating-examples/hw.json");
     auto graph = ptpn_test::make_explorer(sys);
     graph.build(10000);
-    auto analyzer = ptpn_test::make_metrics_analyzer(graph, sys, /*exact=*/true);
-    const verify::MetricsReport report = analyzer.analyze();
-    const std::string out = testing::TempDir() + "ptpn_test_metrics.json";
-    ASSERT_TRUE(io::write_metrics_json(report, out));
-    EXPECT_EQ(read_text(out), read_text(test_case.second));
-  }
+    const std::string out = testing::TempDir() + "ptpn_test_scg.dot";
+    ASSERT_TRUE(io::write_scg_dot(graph.graph(), sys.net, out));
+    EXPECT_EQ(read_text(out), read_text("test/golden/hw.scg.dot"));
 #endif
 }
 
-TEST(PipelineGolden, WcetJsonSumsLargeIntervalsWithoutOverflow) {
-  tdg::Graph graph;
-  graph.platform.num_cpus = 1;
-  graph.platform.cores_per_cpu = 1;
-  tdg::TaskSpec big;
-  big.id = "BigTask";
-  big.time = {{INT_MAX, INT_MAX}, {INT_MAX, INT_MAX}};
-  graph.add_task(big);
-
-  const std::string out = testing::TempDir() + "ptpn_test_wcet_overflow.json";
-  ASSERT_TRUE(io::write_wcet_json(graph, out));
-
-  nlohmann::json exported;
-  {
-    std::ifstream in(out);
-    ASSERT_TRUE(in.is_open());
-    in >> exported;
-  }
-  EXPECT_EQ(exported["tasks"][0]["wcet"].get<long long>(), 2LL * INT_MAX);
-  EXPECT_EQ(exported["tasks"][0]["interval"][0].get<long long>(), 2LL * INT_MAX);
-  EXPECT_EQ(exported["tasks"][0]["interval"][1].get<long long>(), 2LL * INT_MAX);
+TEST(PipelineGolden, MetricsJsonMatchesGolden)
+{
+#if defined(_WIN32)
+    GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
+#else
+    for (const auto &test_case :
+         {std::make_pair("test/fixtures/motivating-examples/hw.json", "test/golden/hw.metrics.json"),
+          std::make_pair("test/fixtures/s-bench/a.json", "test/golden/a.metrics.json")})
+    {
+        SCOPED_TRACE(test_case.first);
+        const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.first);
+        auto graph = ptpn_test::make_explorer(sys);
+        graph.build(10000);
+        auto analyzer = ptpn_test::make_metrics_analyzer(graph, sys, /*exact=*/true);
+        const verify::MetricsReport report = analyzer.analyze();
+        const std::string out = testing::TempDir() + "ptpn_test_metrics.json";
+        ASSERT_TRUE(io::write_metrics_json(report, out));
+        EXPECT_EQ(read_text(out), read_text(test_case.second));
+    }
+#endif
 }
 
-TEST(PipelineGolden, WcetJsonReportsIntervalsProvenanceAndCertification) {
-  tdg::Graph graph;
-  graph.platform.num_cpus = 1;
-  graph.platform.cores_per_cpu = 2;
+TEST(PipelineGolden, WcetJsonSumsLargeIntervalsWithoutOverflow)
+{
+    tdg::Graph graph;
+    graph.platform.num_cpus = 1;
+    graph.platform.cores_per_cpu = 1;
+    tdg::TaskSpec big;
+    big.id = "BigTask";
+    big.time = {{INT_MAX, INT_MAX}, {INT_MAX, INT_MAX}};
+    graph.add_task(big);
 
-  tdg::TaskSpec certified;
-  certified.id = "Certified";
-  certified.time = {{2, 4}, {1, 3}};
-  certified.wcet = {"certified", "OTAWA", "sha256:abc"};
-  graph.add_task(certified);
+    const std::string out = testing::TempDir() + "ptpn_test_wcet_overflow.json";
+    ASSERT_TRUE(io::write_wcet_json(graph, out));
 
-  tdg::TaskSpec modeled;
-  modeled.id = "Modeled";
-  modeled.time = {{5, 7}};
-  graph.add_task(modeled);
-
-  const std::string out = testing::TempDir() + "ptpn_test_wcet.json";
-  ASSERT_TRUE(io::write_wcet_json(graph, out));
-
-  nlohmann::json exported;
-  {
-    std::ifstream in(out);
-    ASSERT_TRUE(in.is_open());
-    in >> exported;
-  }
-
-  EXPECT_FALSE(exported["all_certified"].get<bool>());
-  ASSERT_EQ(exported["tasks"].size(), 2u);
-
-  const auto& certified_json = exported["tasks"][0];
-  EXPECT_EQ(certified_json["name"], "Certified");
-  EXPECT_EQ(certified_json["wcet"], 7);
-  EXPECT_EQ(certified_json["interval"][0], 3);
-  EXPECT_EQ(certified_json["interval"][1], 7);
-  EXPECT_EQ(certified_json["segments"], 2);
-  EXPECT_EQ(certified_json["wcet_kind"], "certified");
-  EXPECT_EQ(certified_json["wcet_method"], "OTAWA");
-  EXPECT_EQ(certified_json["wcet_artifact"], "sha256:abc");
-
-  const auto& modeled_json = exported["tasks"][1];
-  EXPECT_EQ(modeled_json["name"], "Modeled");
-  EXPECT_EQ(modeled_json["wcet"], 7);
-  EXPECT_EQ(modeled_json["segments"], 1);
-  EXPECT_EQ(modeled_json["wcet_kind"], "model");
-  EXPECT_EQ(modeled_json["wcet_method"], "");
-  EXPECT_EQ(modeled_json["wcet_artifact"], "");
-
-  graph.find_task("Modeled")->wcet = {"certified", "OTAWA", "sha256:def"};
-  const std::string all_certified_path = testing::TempDir() + "ptpn_test_wcet_certified.json";
-  ASSERT_TRUE(io::write_wcet_json(graph, all_certified_path));
-  std::ifstream in(all_certified_path);
-  ASSERT_TRUE(in.is_open());
-  nlohmann::json all_certified;
-  in >> all_certified;
-  EXPECT_TRUE(all_certified["all_certified"].get<bool>());
+    nlohmann::json exported;
+    {
+        std::ifstream in(out);
+        ASSERT_TRUE(in.is_open());
+        in >> exported;
+    }
+    EXPECT_EQ(exported["tasks"][0]["wcet"].get<long long>(), 2LL * INT_MAX);
+    EXPECT_EQ(exported["tasks"][0]["interval"][0].get<long long>(), 2LL * INT_MAX);
+    EXPECT_EQ(exported["tasks"][0]["interval"][1].get<long long>(), 2LL * INT_MAX);
 }
 
-}  // namespace
+TEST(PipelineGolden, WcetJsonReportsIntervalsProvenanceAndCertification)
+{
+    tdg::Graph graph;
+    graph.platform.num_cpus = 1;
+    graph.platform.cores_per_cpu = 2;
+
+    tdg::TaskSpec certified;
+    certified.id = "Certified";
+    certified.time = {{2, 4}, {1, 3}};
+    certified.wcet = {"certified", "OTAWA", "sha256:abc"};
+    graph.add_task(certified);
+
+    tdg::TaskSpec modeled;
+    modeled.id = "Modeled";
+    modeled.time = {{5, 7}};
+    graph.add_task(modeled);
+
+    const std::string out = testing::TempDir() + "ptpn_test_wcet.json";
+    ASSERT_TRUE(io::write_wcet_json(graph, out));
+
+    nlohmann::json exported;
+    {
+        std::ifstream in(out);
+        ASSERT_TRUE(in.is_open());
+        in >> exported;
+    }
+
+    EXPECT_FALSE(exported["all_certified"].get<bool>());
+    ASSERT_EQ(exported["tasks"].size(), 2u);
+
+    const auto &certified_json = exported["tasks"][0];
+    EXPECT_EQ(certified_json["name"], "Certified");
+    EXPECT_EQ(certified_json["wcet"], 7);
+    EXPECT_EQ(certified_json["interval"][0], 3);
+    EXPECT_EQ(certified_json["interval"][1], 7);
+    EXPECT_EQ(certified_json["segments"], 2);
+    EXPECT_EQ(certified_json["wcet_kind"], "certified");
+    EXPECT_EQ(certified_json["wcet_method"], "OTAWA");
+    EXPECT_EQ(certified_json["wcet_artifact"], "sha256:abc");
+
+    const auto &modeled_json = exported["tasks"][1];
+    EXPECT_EQ(modeled_json["name"], "Modeled");
+    EXPECT_EQ(modeled_json["wcet"], 7);
+    EXPECT_EQ(modeled_json["segments"], 1);
+    EXPECT_EQ(modeled_json["wcet_kind"], "model");
+    EXPECT_EQ(modeled_json["wcet_method"], "");
+    EXPECT_EQ(modeled_json["wcet_artifact"], "");
+
+    graph.find_task("Modeled")->wcet = {"certified", "OTAWA", "sha256:def"};
+    const std::string all_certified_path = testing::TempDir() + "ptpn_test_wcet_certified.json";
+    ASSERT_TRUE(io::write_wcet_json(graph, all_certified_path));
+    std::ifstream in(all_certified_path);
+    ASSERT_TRUE(in.is_open());
+    nlohmann::json all_certified;
+    in >> all_certified;
+    EXPECT_TRUE(all_certified["all_certified"].get<bool>());
+}
+
+} // namespace

@@ -9,77 +9,99 @@
 
 #include "model/tdg/graph.h"
 
-namespace ptpn::verify {
+namespace ptpn::verify
+{
 
-enum class AllocationObjective { MaxWcrt, MaxUtilization, MaxLoad };
-
-enum class AllocationStrategy { Exhaustive, Heuristic };
-
-struct AllocationOptions {
-  std::size_t max_candidates = 64;
-  std::size_t candidate_max_states = 200000;
-  AllocationObjective objective = AllocationObjective::MaxWcrt;
-  bool require_certified_wcet = false;
+/// Optimization objective for multicore task allocation search.
+enum class AllocationObjective
+{
+    MaxWcrt,
+    MaxUtilization,
+    MaxLoad
 };
 
-struct CandidateSummary {
-  std::vector<std::pair<std::string, int>> assignment;
-  bool feasible = false;
-  bool analysis_exact = false;
-  bool utilization_complete = false;
-  bool max_wcrt_infinite = false;
-  long long max_wcrt = 0;
-  double max_utilization = 0.0;
-  long long max_core_load = 0;
-  std::size_t states = 0;
-  std::size_t deadlock_states = 0;
-  std::vector<std::string> deadline_misses;
+/// Search strategy (`Exhaustive` enumeration vs MILP-seeded `Heuristic`).
+enum class AllocationStrategy
+{
+    Exhaustive,
+    Heuristic
 };
 
-struct AllocationReport {
-  AllocationStrategy strategy = AllocationStrategy::Exhaustive;
-  bool complete = false;
-  std::size_t domain_size = 0;
-  std::size_t evaluated = 0;
-  std::size_t feasible_count = 0;
-  bool truncated = false;
-  bool all_wcet_certified = false;
-  std::vector<std::string> task_names;
-  std::vector<CandidateSummary> pareto;
-  std::optional<CandidateSummary> best;
-  std::string reason;
-
-  AllocationObjective objective = AllocationObjective::MaxWcrt;
-  bool utilization_complete = true;
-  bool pareto_truncated = false;
-  std::vector<std::pair<std::string, std::string>> wcet_kinds;
+/// Configuration parameters for `search_allocations`.
+struct AllocationOptions
+{
+    std::size_t max_candidates = 64;
+    std::size_t candidate_max_states = 200000;
+    AllocationObjective objective = AllocationObjective::MaxWcrt;
+    bool require_certified_wcet = false;
 };
 
-struct TaskAllocSpec {
-  std::string name;
-  std::vector<int> domain;
-  long long wcet_upper = 0;
-  long long bcet_lower = 0;
-  int period = 0;
-  int deadline = 0;
-  bool fixed = false;
+struct CandidateSummary
+{
+    std::vector<std::pair<std::string, int>> assignment;
+    bool feasible = false;
+    bool analysis_exact = false;
+    bool utilization_complete = false;
+    bool max_wcrt_infinite = false;
+    long long max_wcrt = 0;
+    double max_utilization = 0.0;
+    long long max_core_load = 0;
+    std::size_t states = 0;
+    std::size_t deadlock_states = 0;
+    std::vector<std::string> deadline_misses;
 };
 
-struct CapacityCheckResult {
-  bool prunable = false;
-  double max_utilization = 0.0;
-  long long max_core_load = 0;
+struct AllocationReport
+{
+    AllocationStrategy strategy = AllocationStrategy::Exhaustive;
+    bool complete = false;
+    std::size_t domain_size = 0;
+    std::size_t evaluated = 0;
+    std::size_t feasible_count = 0;
+    bool truncated = false;
+    bool all_wcet_certified = false;
+    std::vector<std::string> task_names;
+    std::vector<CandidateSummary> pareto;
+    std::optional<CandidateSummary> best;
+    std::string reason;
+
+    AllocationObjective objective = AllocationObjective::MaxWcrt;
+    bool utilization_complete = true;
+    bool pareto_truncated = false;
+    std::vector<std::pair<std::string, std::string>> wcet_kinds;
 };
 
-[[nodiscard]] CapacityCheckResult check_capacity_lower_bound(
-    const std::vector<TaskAllocSpec>& specs, const std::vector<int>& cores, std::size_t real_cores);
+struct TaskAllocSpec
+{
+    std::string name;
+    std::vector<int> domain;
+    long long wcet_upper = 0;
+    long long bcet_lower = 0;
+    int period = 0;
+    int deadline = 0;
+    bool fixed = false;
+};
 
-[[nodiscard]] std::optional<std::vector<int>> compute_milp_seed_assignment(
-    const std::vector<TaskAllocSpec>& specs, std::size_t real_cores, bool minimize_utilization);
+struct CapacityCheckResult
+{
+    bool prunable = false;
+    double max_utilization = 0.0;
+    long long max_core_load = 0;
+};
 
-[[nodiscard]] AllocationReport search_allocations(const tdg::Graph& graph,
-                                                  const AllocationOptions& options = {});
+/// Checks whether candidate `cores` passes per-core capacity/utilization pruning.
+[[nodiscard]] CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> &specs,
+                                                             const std::vector<int> &cores, std::size_t real_cores);
 
-}  // namespace ptpn::verify
+/// Uses HiGHS MILP to compute a load-balanced initial core assignment seed.
+[[nodiscard]] std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<TaskAllocSpec> &specs,
+                                                                           std::size_t real_cores,
+                                                                           bool minimize_utilization);
 
-#endif  // PTPN_VERIFY_ALLOCATION_H
+/// Searches over `allowed_cores` domains using capacity pruning, MILP seeding,
+/// and exact P-TPN verification to find Pareto-optimal feasible core allocations.
+[[nodiscard]] AllocationReport search_allocations(const tdg::Graph &graph, const AllocationOptions &options = {});
+
+} // namespace ptpn::verify
+
+#endif // PTPN_VERIFY_ALLOCATION_H
