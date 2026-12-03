@@ -105,6 +105,8 @@ Given marking $M: P \to \mathbb{N}_0$ and symbolic clock zone $Z$:
 
 ### 2.4 Minimal Isomorphic Lowering $\mathcal{L}_{\min}$ & Exact SCG-LP Verification
 
+*For the complete lowering specification and standalone Mermaid (`.mmd`) diagrams, see [`doc/tdg-to-ptpn-lowering.md`](doc/tdg-to-ptpn-lowering.md).*
+
 After resolving per-core `rm`/`dm` effective priorities, minimal lowering $\mathcal{L}_{\min}: \mathcal{G} \to (\mathcal{N}, \Theta)$ constructs a structural isomorphism:
 
 ```mermaid
