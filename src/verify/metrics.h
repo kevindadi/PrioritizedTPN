@@ -204,6 +204,18 @@ struct TaskMetrics
 
     TimeValue wcrt;
     TimeValue wcrt_lb;
+    TimeValue raw_dbm_wcrt;
+    TimeValue raw_dbm_wcrt_lb;
+    TimeValue raw_dbm_bcrt;
+    TimeValue r_disp_min;
+    TimeValue r_disp_max;
+    bool has_completing_branch_bounds = false;
+    TimeValue completing_branch_min;
+    TimeValue completing_branch_max;
+    bool prefix_verified = true;
+    std::string prefix_status = "verified";
+    std::size_t window_states = 0;
+    std::size_t window_edges = 0;
     bool wcrt_interval_tight = false;
     bool wcrt_exact = false;
     bool wcrt_capped = false;
@@ -234,6 +246,7 @@ struct TaskMetrics
 
     bool local_deadlock = false;
     std::size_t local_deadlock_scc_size = 0;
+    std::size_t candidate_scc_count = 0;
     struct PeriodicStep
     {
         std::size_t transition_id = 0;
@@ -277,6 +290,24 @@ struct HorizonInfo
     std::size_t pruned_states = 0;
 };
 
+struct TargetTaskAblation
+{
+    bool evaluated = false;
+    std::string task;
+    std::size_t window_states = 0;
+    std::size_t window_edges = 0;
+    double engine_dbm_ms = 0.0;
+    double engine_local_lp_ms = 0.0;
+    double engine_full_lp_ms = 0.0;
+    TimeValue dbm_bcrt;
+    TimeValue dbm_wcrt;
+    TimeValue local_lp_wcrt;
+    TimeValue lp_bcrt;
+    TimeValue lp_wcrt;
+    bool prefix_verified = false;
+    std::string prefix_status;
+};
+
 /// End-to-end multi-task chain timing and deadline verdict summary.
 struct ChainMetrics
 {
@@ -318,11 +349,24 @@ struct MetricsReport
     bool wcrt_exact = false;
     std::size_t states = 0;
     std::size_t transitions = 0;
+    std::size_t net_places = 0;
+    std::size_t net_transitions = 0;
+    std::size_t t1_transitions = 0;
+    std::size_t t2_transitions = 0;
+    std::size_t uniform_2t_clock_slots = 0;
+    std::size_t formal_clock_slots = 0;
+    std::size_t max_active_clocks = 0;
+    std::size_t scg_table_bytes = 0;
     std::size_t peak_clock_dim = 0;
     std::size_t peak_memory_kb = 0;
     double lowering_ms = 0.0;
     double exploration_ms = 0.0;
     double metrics_ms = 0.0;
+    double scg_build_ms = 0.0;
+    double dbm_query_ms = 0.0;
+    double path_lp_ms = 0.0;
+    double scc_starv_ms = 0.0;
+    TargetTaskAblation target_ablation;
     bool suspension_clocks_projected = true;
     std::size_t peak_projected_suspension_dims = 0;
     std::size_t peak_kept_suspension_dims = 0;
@@ -407,6 +451,7 @@ class MetricsAnalyzer
     void set_check_max_suspension(bool enabled);
     void set_suspension_threshold(std::optional<double> threshold);
     void set_suspension_focus_task(std::string task_name);
+    void set_ablate_target_task(std::string task_name);
 
     [[nodiscard]] MetricsReport analyze();
 
@@ -471,12 +516,17 @@ class MetricsAnalyzer
         long long verified_lb = 0;
         bool has_upper_bound = false;
         long long upper_bound = 0;
+        bool has_completing_branch = false;
+        long long completing_branch_min = 0;
+        long long completing_branch_max = 0;
         bool unbounded_completing = false;
         bool non_completion_certified = false;
         std::optional<NonCompletionCertificate> non_completion_certificate;
         bool budget_exceeded = false;
         bool prefix_unverified = false;
         bool unverified_cycle = false;
+        std::size_t window_states = 0;
+        std::size_t window_edges = 0;
     };
 
     const engine::ZoneGraph &graph_;
@@ -499,6 +549,7 @@ class MetricsAnalyzer
     bool check_max_suspension_ = false;
     std::optional<double> suspension_threshold_;
     std::string suspension_focus_task_;
+    std::string ablate_target_task_;
     std::vector<engine::JobClockProbe> probes_;
 
     std::size_t num_vertices_ = 0;

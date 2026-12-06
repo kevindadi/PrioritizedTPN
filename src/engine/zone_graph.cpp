@@ -80,4 +80,17 @@ StateClass ZoneGraph::vertex(SCVertex v) const
     return s;
 }
 
+std::size_t ZoneGraph::memory_bytes() const noexcept
+{
+    std::size_t bytes = vertices_.capacity() * sizeof(CompactVertex) +
+                        out_edges_.capacity() * sizeof(std::vector<OutEdgeRecord>) +
+                        edge_count_ * sizeof(OutEdgeRecord) + layouts_.memory_bytes() + zone_arena_.memory_bytes();
+    for (const auto &[v, vec] : frozen_clocks_by_vertex_)
+    {
+        (void)v;
+        bytes += sizeof(SCVertex) + sizeof(vec) + vec.capacity() * sizeof(std::size_t);
+    }
+    return bytes;
+}
+
 } // namespace ptpn::engine

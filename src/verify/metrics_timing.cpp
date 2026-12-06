@@ -1,6 +1,7 @@
 #include "verify/metrics.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -191,6 +192,15 @@ void apply_lp_wcrt_fields(MetricT &m, const EvalResultT &res, bool graph_complet
 {
     m.worst_case_path = res.witness_path;
     m.worst_case_trace = res.witness_trace;
+    if (res.has_completing_branch)
+    {
+        if constexpr (requires { m.has_completing_branch_bounds; })
+        {
+            m.has_completing_branch_bounds = true;
+            m.completing_branch_min = TimeValue{std::max<long long>(m.bcet, res.completing_branch_min), false};
+            m.completing_branch_max = TimeValue{std::max<long long>(m.completing_branch_min.value, res.completing_branch_max), false};
+        }
+    }
     if (res.has_verified_lb)
     {
         m.has_completed_wcrt_lb = true;
@@ -530,6 +540,12 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
         }
     }
 
+    res.window_states = order.size();
+    for (std::size_t st : order)
+    {
+        res.window_edges += adj[st].size();
+    }
+
     // Backward reachability to completion.
     std::vector<char> can_reach_comp(total_states, 0);
     std::queue<std::size_t> rbfs;
@@ -709,8 +725,10 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
         }
 
         std::vector<char> can_reach_target(num_vertices_, 0);
+        std::vector<std::size_t> dist_to_target(num_vertices_, std::numeric_limits<std::size_t>::max());
         std::queue<std::size_t> rb;
         can_reach_target[target_v] = 1;
+        dist_to_target[target_v] = 0;
         rb.push(target_v);
         while (!rb.empty())
         {
@@ -721,6 +739,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                 if (!can_reach_target[prev])
                 {
                     can_reach_target[prev] = 1;
+                    dist_to_target[prev] = dist_to_target[cur] + 1;
                     rb.push(prev);
                 }
             }
@@ -728,25 +747,41 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
 
         struct PrefixSearchState
         {
+            std::size_t f_score = 0;
+            std::size_t dist_rem = 0;
             std::size_t initial_id = 0;
             std::size_t current_v = 0;
             std::vector<ScgPathStep> steps;
+
+            bool operator>(const PrefixSearchState &other) const noexcept
+            {
+                if (f_score != other.f_score)
+                {
+                    return f_score > other.f_score;
+                }
+                if (dist_rem != other.dist_rem)
+                {
+                    return dist_rem > other.dist_rem;
+                }
+                return steps.size() > other.steps.size();
+            }
         };
-        std::queue<PrefixSearchState> q;
+        std::priority_queue<PrefixSearchState, std::vector<PrefixSearchState>, std::greater<PrefixSearchState>> q;
         for (std::size_t init_id : initial_compact_ids)
         {
             if (init_id < num_vertices_ && can_reach_target[init_id])
             {
-                q.push({init_id, init_id, {}});
+                const std::size_t d = dist_to_target[init_id];
+                q.push({d, d, init_id, init_id, {}});
             }
         }
         constexpr std::size_t kMaxPrefixes = 16;
-        constexpr std::size_t kMaxPrefixDepth = 256;
-        constexpr std::size_t kMaxExpansions = 4096;
+        constexpr std::size_t kMaxPrefixDepth = 1024;
+        constexpr std::size_t kMaxExpansions = 65536;
         std::size_t expansions = 0;
         while (!q.empty() && found.size() < kMaxPrefixes && expansions < kMaxExpansions)
         {
-            PrefixSearchState cur = std::move(q.front());
+            PrefixSearchState cur = q.top();
             q.pop();
             ++expansions;
             for (const Edge &e : out_edges_[cur.current_v])
@@ -791,6 +826,9 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                 nxt.current_v = e.target;
                 nxt.steps = cur.steps;
                 nxt.steps.push_back(step);
+                const std::size_t d_rem = dist_to_target[e.target];
+                nxt.dist_rem = d_rem;
+                nxt.f_score = nxt.steps.size() + d_rem;
                 q.push(std::move(nxt));
             }
         }
@@ -811,6 +849,8 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     std::vector<WitnessStepRecord> best_ub_records;
     std::vector<WitnessStepRecord> best_lb_records;
     std::size_t lp_queries = 0;
+    std::size_t dfs_steps = 0;
+    const std::size_t max_dfs_steps = std::max<std::size_t>(lp_query_budget_ * 128, 262144);
     bool budget_exceeded = false;
 
     std::vector<ScgPathStep> path_steps;
@@ -819,13 +859,19 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     std::size_t current_start_vertex = 0;
 
     auto should_stop = [&]() {
-        return budget_exceeded || (maximize && (res.non_completion_certified || res.unbounded_completing));
+        return budget_exceeded ||
+               (maximize && (res.unbounded_completing || (res.non_completion_certified && num_vertices_ > 200)));
     };
 
     std::function<void(std::size_t, long long, long long)> dfs = [&](std::size_t st, long long prefix_ub,
                                                                      long long prefix_lb) {
         if (should_stop())
         {
+            return;
+        }
+        if (++dfs_steps > max_dfs_steps)
+        {
+            budget_exceeded = true;
             return;
         }
         if (maximize)
@@ -998,7 +1044,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                         concrete_unbounded = true;
                                         break;
                                     }
-                                    if (!has_verified_lb || full_lp.max_response > best_verified_lb)
+                                    if (!res.non_completion_certified && (!has_verified_lb || full_lp.max_response > best_verified_lb))
                                     {
                                         has_verified_lb = true;
                                         best_verified_lb = full_lp.max_response;
@@ -1031,7 +1077,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                             continue;
                         }
 
-                        if (!has_window_ub || window_lp.max_response > best_window_ub)
+                        if (!res.non_completion_certified && (!has_window_ub || window_lp.max_response > best_window_ub))
                         {
                             has_window_ub = true;
                             best_window_ub = window_lp.max_response;
@@ -1045,7 +1091,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
 
                         if (!verify_prefixes || initial_compact_set.contains(current_start_vertex))
                         {
-                            if (!has_verified_lb || window_lp.max_response > best_verified_lb)
+                            if (!res.non_completion_certified && (!has_verified_lb || window_lp.max_response > best_verified_lb))
                             {
                                 has_verified_lb = true;
                                 best_verified_lb = window_lp.max_response;
@@ -1055,6 +1101,29 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                     best_lb_trace =
                                         build_witness_trace_steps(net_, path_steps, window_lp.step_durations);
                                     best_lb_records = build_step_records(path_steps, window_lp.step_durations);
+                                }
+                            }
+                            if (verify_prefixes)
+                            {
+                                const PathTimingResult win_min_lp = solve_scg_window_lp(
+                                    net_, graph_, trace_, current_start_vertex, path_steps, 0, path_weights, true, false);
+                                if (win_min_lp.feasible)
+                                {
+                                    const long long br_max = std::max<long long>(
+                                        0, static_cast<long long>(std::ceil(window_lp.max_response - 1e-6)));
+                                    const long long br_min = std::max<long long>(
+                                        0, static_cast<long long>(std::floor(win_min_lp.min_response + 1e-6)));
+                                    if (!res.has_completing_branch)
+                                    {
+                                        res.has_completing_branch = true;
+                                        res.completing_branch_min = br_min;
+                                        res.completing_branch_max = br_max;
+                                    }
+                                    else
+                                    {
+                                        res.completing_branch_min = std::min(res.completing_branch_min, br_min);
+                                        res.completing_branch_max = std::max(res.completing_branch_max, br_max);
+                                    }
                                 }
                             }
                         }
@@ -1094,7 +1163,27 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                                         path_weights.pop_back();
                                         return;
                                     }
-                                    if (!has_verified_lb || full_lp.max_response > best_verified_lb)
+                                    const PathTimingResult full_min_lp =
+                                        solve_scg_window_lp(net_, graph_, trace_, p0.initial_id, full_steps,
+                                                            p0.steps.size(), full_weights, true, false);
+                                    const long long br_max = std::max<long long>(
+                                        0, static_cast<long long>(std::ceil(full_lp.max_response - 1e-6)));
+                                    const long long br_min = full_min_lp.feasible
+                                                                 ? std::max<long long>(0, static_cast<long long>(
+                                                                                              std::floor(full_min_lp.min_response + 1e-6)))
+                                                                 : br_max;
+                                    if (!res.has_completing_branch)
+                                    {
+                                        res.has_completing_branch = true;
+                                        res.completing_branch_min = br_min;
+                                        res.completing_branch_max = br_max;
+                                    }
+                                    else
+                                    {
+                                        res.completing_branch_min = std::min(res.completing_branch_min, br_min);
+                                        res.completing_branch_max = std::max(res.completing_branch_max, br_max);
+                                    }
+                                    if (!res.non_completion_certified && (!has_verified_lb || full_lp.max_response > best_verified_lb))
                                     {
                                         has_verified_lb = true;
                                         best_verified_lb = full_lp.max_response;
@@ -1138,7 +1227,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
             const auto sit = stack_pos.find(te->next_state);
             if (sit != stack_pos.end())
             {
-                if (!maximize)
+                if (!maximize || res.non_completion_certified)
                 {
                     continue;
                 }
@@ -1219,8 +1308,16 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                         {
                             res.witness_path = name_scg_steps(net_, cyc_test);
                         }
-                        return;
+                        if (num_vertices_ > 200)
+                        {
+                            return;
+                        }
+                        break;
                     }
+                }
+                if (res.non_completion_certified)
+                {
+                    continue;
                 }
                 if (budget_exceeded)
                 {
@@ -1232,7 +1329,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                 continue;
             }
 
-            if (!can_reach_comp[te->next_state] && !maximize)
+            if (!can_reach_comp[te->next_state] && (!maximize || (!certify_cycles && res.unverified_cycle)))
             {
                 continue;
             }
@@ -1473,126 +1570,26 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
             bool capped = false;
             bool infinite_proven = false;
             bool upper_bound_complete = true;
+            std::optional<std::chrono::steady_clock::time_point> lp_t0;
 
-            if (observation_usable)
             {
-                int cap = kInfTime;
-                if (saturate_observation_)
+                const auto dbm_t0 = std::chrono::steady_clock::now();
+                const DPResult dp_max = run_dp(task, w_dwell_max, true, release_states);
+                const DPResult dp_lb = wcrt_lb_valid_ ? run_dp(task, w_dwell_min, true, release_states) : DPResult{};
+                const DPResult dp_min = run_dp(task, w_dwell_min, false, release_states);
+                const auto dbm_t1 = std::chrono::steady_clock::now();
+                report.dbm_query_ms += std::chrono::duration<double, std::milli>(dbm_t1 - dbm_t0).count();
+
+                tm.raw_dbm_wcrt = to_time(dp_max);
+                tm.raw_dbm_wcrt_lb = wcrt_lb_valid_ ? to_time(dp_lb) : TimeValue{0, false};
+                tm.raw_dbm_bcrt = to_time(dp_min);
+                if (!tm.raw_dbm_bcrt.infinite && tm.bcet > tm.raw_dbm_bcrt.value)
                 {
-                    cap = engine::task_observation_cap(tm.deadline, tm.period);
-                    if (is_inf(cap))
-                    {
-                        cap = engine::fallback_observation_cap(net_, probes_);
-                    }
-                }
-                const CompletionObservation obs = observe_completions(task, cap);
-                observation_used = true;
-                if (!obs.has_completion)
-                {
-                    tm.wcrt.infinite = true;
-                    upper_bound_complete = false;
-                    infinite_proven = false;
-                    tm.wcrt_evidence = "undecided";
-                    tm.undecided_reason = "no_completion_observed";
-                }
-                else if (obs.infinite)
-                {
-                    tm.wcrt.infinite = true;
-                    infinite_proven = true;
-                    if (obs.capped)
-                    {
-                        capped = true;
-                        tm.wcrt_capped = true;
-                        tm.wcrt.value = obs.value;
-                    }
-                    if (tm.has_deadline && obs.capped)
-                    {
-                        tm.worst_case_path = build_witness_path(release_states, obs.witness_target);
-                    }
-                }
-                else
-                {
-                    tm.wcrt.value = obs.value;
-                    if (obs.capped)
-                    {
-                        capped = true;
-                        tm.wcrt_capped = true;
-                        tm.wcrt.infinite = true;
-                        infinite_proven = wcrt_lb_valid_;
-                    }
-                    if (tm.has_deadline && (obs.capped || obs.value > tm.deadline))
-                    {
-                        tm.worst_case_path = build_witness_path(release_states, obs.witness_target);
-                        if (!exact_ && !tm.worst_case_path.empty() && trace_ != nullptr &&
-                            (trace_->policy == tdg::SchedulePolicy::Fixed ||
-                             trace_->policy == tdg::SchedulePolicy::FixedResume))
-                        {
-                            std::vector<std::size_t> seq;
-                            seq.reserve(tm.worst_case_path.size());
-                            for (const std::string &tname : tm.worst_case_path)
-                            {
-                                for (std::size_t tid = 0; tid < net_.num_transitions(); ++tid)
-                                {
-                                    if (net_.transition(TransitionId{tid}).name == tname)
-                                    {
-                                        seq.push_back(tid);
-                                        break;
-                                    }
-                                }
-                            }
-                            if (seq.size() == tm.worst_case_path.size())
-                            {
-                                const auto lp_res = verify_path_timing_lp(net_, seq);
-                                if (!lp_res.feasible)
-                                {
-                                    tm.worst_case_path.clear();
-                                }
-                            }
-                        }
-                    }
-                }
-                if (wcrt_lb_valid_)
-                {
-                    if (capped || !tm.wcrt.infinite)
-                    {
-                        tm.wcrt_lb.value = tm.wcrt.value;
-                        tm.wcrt_lb.infinite = false;
-                        tm.has_completed_wcrt_lb = true;
-                        tm.completed_wcrt_lb = tm.wcrt_lb;
-                    }
-                    else
-                    {
-                        tm.wcrt_lb.infinite = true;
-                    }
-                }
-                if (!tm.wcrt.infinite)
-                {
-                    tm.has_completed_wcrt_ub = true;
-                    tm.completed_wcrt_ub = tm.wcrt;
-                }
-                tm.wcrt_interval_tight =
-                    wcrt_lb_valid_ && !tm.wcrt.infinite && !tm.wcrt_lb.infinite && tm.wcrt.value == tm.wcrt_lb.value;
-                tm.wcrt_exact = !capped && !tm.wcrt.infinite && exact_;
-                if (tm.wcrt_evidence.empty())
-                {
-                    tm.wcrt_evidence =
-                        tm.wcrt_exact ? "exact_observation" : (capped ? "observation_capped" : "bounded_interval");
-                }
-                if (!tm.wcrt_exact && tm.undecided_reason.empty())
-                {
-                    tm.undecided_reason = capped ? "observation_capped"
-                                                 : (!graph_complete() ? "graph_truncated" : "dbm_overapproximation");
+                    tm.raw_dbm_bcrt.value = tm.bcet;
                 }
             }
-            else if (exact_wcrt_ && has_zones && wcrt_lb_valid_)
-            {
-                scg_lp_used = true;
-                const auto unit_w = [](std::size_t, const Edge &) { return 1.0; };
-                const WindowEvalResult wcrt_res = evaluate_window_lp({&task}, release_states, unit_w, w_dwell_max,
-                                                                     w_dwell_min, true, true, true, true);
-                apply_lp_wcrt_fields(tm, wcrt_res, graph_complete(), exact_, wcrt_lb_valid_, infinite_proven,
-                                     upper_bound_complete);
 
+            auto populate_decomposition = [&](const WindowEvalResult &wcrt_res) {
                 int inferred_delta = 0;
                 for (std::size_t r_tid : task.recovery_transitions)
                 {
@@ -1780,14 +1777,159 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
                                              decomp.inter_segment_wait + decomp.other_wait;
                     decomp.identity_residual = std::fabs(decomp.total_response - parts_sum);
                 }
+            };
+
+            auto classify_prefix_status = [](const WindowEvalResult &r) -> std::string {
+                if (r.non_completion_certified)
+                {
+                    return "non_completion";
+                }
+                if (r.budget_exceeded)
+                {
+                    return "budget_exceeded";
+                }
+                if (r.unverified_cycle)
+                {
+                    return "unverified_cycle";
+                }
+                if (r.prefix_unverified)
+                {
+                    return "prefix_unverified";
+                }
+                return "verified";
+            };
+
+            if (observation_usable)
+            {
+                int cap = kInfTime;
+                if (saturate_observation_)
+                {
+                    cap = engine::task_observation_cap(tm.deadline, tm.period);
+                    if (is_inf(cap))
+                    {
+                        cap = engine::fallback_observation_cap(net_, probes_);
+                    }
+                }
+                const CompletionObservation obs = observe_completions(task, cap);
+                observation_used = true;
+                if (!obs.has_completion)
+                {
+                    tm.wcrt.infinite = true;
+                    upper_bound_complete = false;
+                    infinite_proven = false;
+                    tm.wcrt_evidence = "undecided";
+                    tm.undecided_reason = "no_completion_observed";
+                }
+                else if (obs.infinite)
+                {
+                    tm.wcrt.infinite = true;
+                    infinite_proven = true;
+                    if (obs.capped)
+                    {
+                        capped = true;
+                        tm.wcrt_capped = true;
+                        tm.wcrt.value = obs.value;
+                    }
+                    if (tm.has_deadline && obs.capped)
+                    {
+                        tm.worst_case_path = build_witness_path(release_states, obs.witness_target);
+                    }
+                }
+                else
+                {
+                    tm.wcrt.value = obs.value;
+                    if (obs.capped)
+                    {
+                        capped = true;
+                        tm.wcrt_capped = true;
+                        tm.wcrt.infinite = true;
+                        infinite_proven = wcrt_lb_valid_;
+                    }
+                    if (tm.has_deadline && (obs.capped || obs.value > tm.deadline))
+                    {
+                        tm.worst_case_path = build_witness_path(release_states, obs.witness_target);
+                        if (!exact_ && !tm.worst_case_path.empty() && trace_ != nullptr &&
+                            (trace_->policy == tdg::SchedulePolicy::Fixed ||
+                             trace_->policy == tdg::SchedulePolicy::FixedResume))
+                        {
+                            std::vector<std::size_t> seq;
+                            seq.reserve(tm.worst_case_path.size());
+                            for (const std::string &tname : tm.worst_case_path)
+                            {
+                                for (std::size_t tid = 0; tid < net_.num_transitions(); ++tid)
+                                {
+                                    if (net_.transition(TransitionId{tid}).name == tname)
+                                    {
+                                        seq.push_back(tid);
+                                        break;
+                                    }
+                                }
+                            }
+                            if (seq.size() == tm.worst_case_path.size())
+                            {
+                                const auto lp_res = verify_path_timing_lp(net_, seq);
+                                if (!lp_res.feasible)
+                                {
+                                    tm.worst_case_path.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+                if (wcrt_lb_valid_)
+                {
+                    if (capped || !tm.wcrt.infinite)
+                    {
+                        tm.wcrt_lb.value = tm.wcrt.value;
+                        tm.wcrt_lb.infinite = false;
+                        tm.has_completed_wcrt_lb = true;
+                        tm.completed_wcrt_lb = tm.wcrt_lb;
+                    }
+                    else
+                    {
+                        tm.wcrt_lb.infinite = true;
+                    }
+                }
+                if (!tm.wcrt.infinite)
+                {
+                    tm.has_completed_wcrt_ub = true;
+                    tm.completed_wcrt_ub = tm.wcrt;
+                }
+                tm.wcrt_interval_tight =
+                    wcrt_lb_valid_ && !tm.wcrt.infinite && !tm.wcrt_lb.infinite && tm.wcrt.value == tm.wcrt_lb.value;
+                tm.wcrt_exact = !capped && !tm.wcrt.infinite && exact_;
+                if (tm.wcrt_evidence.empty())
+                {
+                    tm.wcrt_evidence =
+                        tm.wcrt_exact ? "exact_observation" : (capped ? "observation_capped" : "bounded_interval");
+                }
+                if (!tm.wcrt_exact && tm.undecided_reason.empty())
+                {
+                    tm.undecided_reason = capped ? "observation_capped"
+                                                 : (!graph_complete() ? "graph_truncated" : "dbm_overapproximation");
+                }
+            }
+            else if (exact_wcrt_ && has_zones && wcrt_lb_valid_)
+            {
+                scg_lp_used = true;
+                lp_t0 = std::chrono::steady_clock::now();
+                const auto unit_w = [](std::size_t, const Edge &) { return 1.0; };
+                const WindowEvalResult wcrt_res = evaluate_window_lp({&task}, release_states, unit_w, w_dwell_max,
+                                                                     w_dwell_min, true, true, true, true);
+                apply_lp_wcrt_fields(tm, wcrt_res, graph_complete(), exact_, wcrt_lb_valid_, infinite_proven,
+                                     upper_bound_complete);
+                tm.window_states = wcrt_res.window_states;
+                tm.window_edges = wcrt_res.window_edges;
+                tm.prefix_verified = !wcrt_res.prefix_unverified && !wcrt_res.unverified_cycle && !wcrt_res.budget_exceeded;
+                tm.prefix_status = classify_prefix_status(wcrt_res);
+                populate_decomposition(wcrt_res);
             }
             else
             {
-                tm.wcrt = to_time(run_dp(task, w_dwell_max, true, release_states));
-                if (wcrt_lb_valid_)
-                {
-                    tm.wcrt_lb = to_time(run_dp(task, w_dwell_min, true, release_states));
-                }
+                tm.wcrt = tm.raw_dbm_wcrt;
+                tm.wcrt_lb = tm.raw_dbm_wcrt_lb;
+                tm.prefix_verified = false;
+                tm.prefix_status = "raw_dbm_only";
                 // Uncertified symbolic cycles in pure DBM DP must not claim proven infinity.
                 infinite_proven = false;
                 upper_bound_complete = !tm.wcrt.infinite;
@@ -1876,16 +2018,136 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
                         tm.worst_spin_wait.value = spin_res.upper_bound;
                     }
                 }
+                if (lp_t0.has_value())
+                {
+                    report.path_lp_ms +=
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - *lp_t0).count();
+                }
+
+                // R_disp interval [min, max]: first dispatch to completion
+                const auto rdisp_w = [&](std::size_t v, const Edge &) { return task_waiting_initial(task, v) ? 0.0 : 1.0; };
+                const auto w_rdisp_max = [&](std::size_t v, const Edge &e) {
+                    return task_waiting_initial(task, v) ? 0 : e.dwell_max;
+                };
+                const auto w_rdisp_min = [&](std::size_t v, const Edge &e) {
+                    return task_waiting_initial(task, v) ? 0 : e.dwell_min;
+                };
+                const WindowEvalResult rdisp_min_res =
+                    evaluate_window_lp({&task}, release_states, rdisp_w, w_rdisp_max, w_rdisp_min, false, false, false, false);
+                if (!rdisp_min_res.reachable || !rdisp_min_res.has_upper_bound)
+                {
+                    tm.r_disp_min.infinite = true;
+                }
+                else
+                {
+                    tm.r_disp_min.value = std::max<long long>(tm.bcet, rdisp_min_res.value);
+                }
+                if (tm.non_completion_certified || tm.wcrt.infinite)
+                {
+                    tm.r_disp_max.infinite = true;
+                }
+                else
+                {
+                    const WindowEvalResult rdisp_max_res = evaluate_window_lp(
+                        {&task}, release_states, rdisp_w, w_rdisp_max, w_rdisp_min, true, false, true, true);
+                    if (rdisp_max_res.infinite || !rdisp_max_res.has_upper_bound)
+                    {
+                        tm.r_disp_max.infinite = true;
+                    }
+                    else
+                    {
+                        tm.r_disp_max.value = std::max<long long>(tm.r_disp_min.infinite ? tm.bcet : tm.r_disp_min.value,
+                                                                  rdisp_max_res.upper_bound);
+                    }
+                }
             }
             else
             {
-                tm.bcrt = to_time(run_dp(task, w_dwell_min, false, release_states));
+                const auto dbm_t2 = std::chrono::steady_clock::now();
+                tm.bcrt = tm.raw_dbm_bcrt;
                 tm.worst_interference = to_time(run_dp(task, w_interf, true, release_states));
                 tm.worst_blocking = to_time(run_dp(task, w_block, true, release_states));
                 tm.worst_initial_wait = to_time(run_dp(task, w_init_wait, true, release_states));
                 if (!task.spin_wait_places.empty())
                 {
                     tm.worst_spin_wait = to_time(run_dp(task, w_spin, true, release_states));
+                }
+                const auto w_rdisp_max = [&](std::size_t v, const Edge &e) {
+                    return task_waiting_initial(task, v) ? 0 : e.dwell_max;
+                };
+                const auto w_rdisp_min = [&](std::size_t v, const Edge &e) {
+                    return task_waiting_initial(task, v) ? 0 : e.dwell_min;
+                };
+                tm.r_disp_min = to_time(run_dp(task, w_rdisp_min, false, release_states));
+                if (!tm.r_disp_min.infinite && tm.r_disp_min.value < tm.bcet)
+                {
+                    tm.r_disp_min.value = tm.bcet;
+                }
+                tm.r_disp_max = to_time(run_dp(task, w_rdisp_max, true, release_states));
+                if (!tm.r_disp_max.infinite && !tm.r_disp_min.infinite && tm.r_disp_max.value < tm.r_disp_min.value)
+                {
+                    tm.r_disp_max.value = tm.r_disp_min.value;
+                }
+                report.dbm_query_ms +=
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dbm_t2).count();
+            }
+
+            if (!ablate_target_task_.empty() && task.name == ablate_target_task_ && has_zones)
+            {
+                TargetTaskAblation &ab = report.target_ablation;
+                ab.evaluated = true;
+                ab.task = task.name;
+
+                const auto t_dbm0 = std::chrono::steady_clock::now();
+                const DPResult ab_dp_max = run_dp(task, w_dwell_max, true, release_states);
+                const DPResult ab_dp_min = run_dp(task, w_dwell_min, false, release_states);
+                const auto t_dbm1 = std::chrono::steady_clock::now();
+                ab.engine_dbm_ms = std::chrono::duration<double, std::milli>(t_dbm1 - t_dbm0).count();
+                ab.dbm_wcrt = to_time(ab_dp_max);
+                ab.dbm_bcrt = to_time(ab_dp_min);
+                if (!ab.dbm_bcrt.infinite && tm.bcet > ab.dbm_bcrt.value)
+                {
+                    ab.dbm_bcrt.value = tm.bcet;
+                }
+
+                const auto unit_w = [](std::size_t, const Edge &) { return 1.0; };
+                const auto t_loc0 = std::chrono::steady_clock::now();
+                const WindowEvalResult local_res = evaluate_window_lp({&task}, release_states, unit_w, w_dwell_max,
+                                                                      w_dwell_min, true, false, false, false);
+                const auto t_loc1 = std::chrono::steady_clock::now();
+                ab.engine_local_lp_ms = std::chrono::duration<double, std::milli>(t_loc1 - t_loc0).count();
+                ab.window_states = local_res.window_states;
+                ab.window_edges = local_res.window_edges;
+                ab.local_lp_wcrt = local_res.has_upper_bound ? TimeValue{local_res.upper_bound, false}
+                                                             : TimeValue{0, true};
+
+                const auto t_ful0 = std::chrono::steady_clock::now();
+                const WindowEvalResult full_res = evaluate_window_lp({&task}, release_states, unit_w, w_dwell_max,
+                                                                     w_dwell_min, true, true, true, true);
+                const WindowEvalResult full_min = evaluate_window_lp({&task}, release_states, unit_w, w_dwell_max,
+                                                                     w_dwell_min, false, false, false, false);
+                const auto t_ful1 = std::chrono::steady_clock::now();
+                ab.engine_full_lp_ms = std::chrono::duration<double, std::milli>(t_ful1 - t_ful0).count();
+                ab.lp_wcrt = full_res.has_upper_bound ? TimeValue{full_res.upper_bound, false} : TimeValue{0, true};
+                ab.lp_bcrt = (full_min.reachable && full_min.has_upper_bound) ? TimeValue{full_min.value, false}
+                                                                              : TimeValue{0, true};
+                if (!ab.lp_bcrt.infinite && tm.bcet > ab.lp_bcrt.value)
+                {
+                    ab.lp_bcrt.value = tm.bcet;
+                }
+                ab.prefix_verified =
+                    !full_res.prefix_unverified && !full_res.unverified_cycle && !full_res.budget_exceeded;
+                ab.prefix_status = classify_prefix_status(full_res);
+                if (!scg_lp_used)
+                {
+                    apply_lp_wcrt_fields(tm, full_res, graph_complete(), exact_, wcrt_lb_valid_, infinite_proven,
+                                         upper_bound_complete);
+                    tm.window_states = full_res.window_states;
+                    tm.window_edges = full_res.window_edges;
+                    tm.prefix_verified = ab.prefix_verified;
+                    tm.prefix_status = ab.prefix_status;
+                    tm.bcrt = ab.lp_bcrt;
+                    populate_decomposition(full_res);
                 }
             }
 

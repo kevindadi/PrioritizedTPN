@@ -189,6 +189,9 @@ class AnalyzeCommand final : public CommandHandler
         app_->add_option("--export-ptpn,--dot", export_ptpn_, "Write PTPN structure Graphviz DOT to PATH");
         app_->add_option("--export-scg,--scg-dot", export_scg_, "Write state-class reachability graph DOT to PATH");
         app_->add_option("--export-metrics,--metrics", export_metrics_, "Write performance metrics JSON to PATH");
+        app_->add_option("--export-telemetry", export_telemetry_, "Write detailed R3 telemetry JSON to PATH");
+        app_->add_option("--ablate-target-task", ablate_target_task_,
+                         "Run isolated DBM vs local-LP vs full-LP ablation on TASK");
 
         return app_;
     }
@@ -241,7 +244,8 @@ class AnalyzeCommand final : public CommandHandler
             return emit_write_failure(diagnostics, "WCET JSON", export_wcet_);
         }
 
-        const bool force_analysis = !export_scg_.empty() || !export_metrics_.empty() || certify_periodic_;
+        const bool force_analysis =
+            !export_scg_.empty() || !export_metrics_.empty() || !export_telemetry_.empty() || certify_periodic_;
         const bool run_analysis = force_analysis || !skip_analysis_;
         const bool need_ptpn = run_analysis || !export_ptpn_.empty();
         if (!need_ptpn)
@@ -251,8 +255,9 @@ class AnalyzeCommand final : public CommandHandler
 
         verify::AnalysisOptions opts;
         opts.run_analysis = run_analysis;
-        opts.compute_metrics = !export_metrics_.empty() || diagnostics != nullptr || !priority_wcrt_task_.empty() ||
-                               !response_dominance_task_.empty() || certify_periodic_;
+        opts.compute_metrics = !export_metrics_.empty() || !export_telemetry_.empty() || diagnostics != nullptr ||
+                               !priority_wcrt_task_.empty() || !response_dominance_task_.empty() ||
+                               !ablate_target_task_.empty() || certify_periodic_;
         opts.build_scg_graph = !export_scg_.empty();
         opts.canonicalization = parse_canonicalization_flag(canonicalization_);
         opts.reduction = parse_reduction_flag(reduction_);
@@ -275,6 +280,46 @@ class AnalyzeCommand final : public CommandHandler
         opts.budget.max_memory_mb = max_memory_mb_;
         opts.priority_wcrt_task = priority_wcrt_task_;
         opts.response_dominance_task = response_dominance_task_;
+        opts.ablate_target_task = ablate_target_task_;
+
+        if (!export_telemetry_.empty())
+        {
+            tdg::Graph warm;
+            warm.name = "r3_warmup";
+            warm.platform.num_cpus = 1;
+            warm.policy = tdg::SchedulePolicy::FixedResume;
+            warm.has_policy = true;
+
+            tdg::TaskSpec h;
+            h.id = "W_H";
+            h.core = 0;
+            h.has_core = true;
+            h.priority = 2;
+            h.has_priority = true;
+            h.time.push_back(tdg::TimeSegment{1, 1, true, std::nullopt});
+            warm.add_task(std::move(h));
+
+            tdg::TaskSpec l;
+            l.id = "W_L";
+            l.core = 0;
+            l.has_core = true;
+            l.priority = 1;
+            l.has_priority = true;
+            l.time.push_back(tdg::TimeSegment{2, 3, true, std::nullopt});
+            warm.add_task(std::move(l));
+
+            warm.start_bindings.push_back(tdg::StartBinding{"W_L", 1});
+            warm.periodic_bindings.push_back(tdg::PeriodicBinding{"W_H", 5, 1, 0, false});
+
+            verify::AnalysisOptions warm_opts;
+            warm_opts.run_analysis = true;
+            warm_opts.compute_metrics = true;
+            warm_opts.canonicalization = engine::CanonicalizationMode::Equality;
+            warm_opts.completion_observation = true;
+            warm_opts.certify_periodic = true;
+            warm_opts.max_states = 100;
+            (void)verify::run_analysis_workflow(warm, warm_opts, nullptr);
+        }
 
         auto wf = verify::run_analysis_workflow(graph, opts, diagnostics);
         if (!wf)
@@ -306,6 +351,11 @@ class AnalyzeCommand final : public CommandHandler
             !io::write_metrics_json(*result.report, export_metrics_))
         {
             return emit_write_failure(diagnostics, "metrics JSON", export_metrics_);
+        }
+        if (!export_telemetry_.empty() && result.report.has_value() &&
+            !io::write_telemetry_json(*result.report, export_telemetry_))
+        {
+            return emit_write_failure(diagnostics, "telemetry JSON", export_telemetry_);
         }
 
         if (diagnostics != nullptr)
@@ -349,6 +399,8 @@ class AnalyzeCommand final : public CommandHandler
     std::string export_ptpn_;
     std::string export_scg_;
     std::string export_metrics_;
+    std::string export_telemetry_;
+    std::string ablate_target_task_;
 };
 
 // --- check ------------------------------------------------------------------

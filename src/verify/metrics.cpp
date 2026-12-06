@@ -1,6 +1,7 @@
 #include "verify/metrics.h"
 
 #include <algorithm>
+#include <chrono>
 #include <numeric>
 #include <set>
 #include <unordered_map>
@@ -134,6 +135,11 @@ void MetricsAnalyzer::set_suspension_threshold(std::optional<double> threshold)
 void MetricsAnalyzer::set_suspension_focus_task(std::string task_name)
 {
     suspension_focus_task_ = std::move(task_name);
+}
+
+void MetricsAnalyzer::set_ablate_target_task(std::string task_name)
+{
+    ablate_target_task_ = std::move(task_name);
 }
 
 void MetricsAnalyzer::flatten_graph()
@@ -556,11 +562,15 @@ bool MetricsAnalyzer::task_blocked_by_lower(const TaskTopology &task, std::size_
         {
             continue;
         }
-        if (tr.priority < task.priority)
+        const int owner = t < transition_task_.size() ? transition_task_[t] : -1;
+        const int owner_prio = (owner >= 0 && static_cast<std::size_t>(owner) < tasks_.size())
+                                   ? tasks_[static_cast<std::size_t>(owner)].priority
+                                   : tr.priority;
+        if (owner_prio < task.priority)
         {
             return true;
         }
-        if (tr.priority > task.priority)
+        if (owner_prio > task.priority)
         {
             higher_on_core = true;
         }
@@ -1161,6 +1171,27 @@ MetricsReport MetricsAnalyzer::analyze()
         peak_dim = std::max(peak_dim, graph_.zone_dim(static_cast<engine::SCVertex>(v)));
     }
     report.peak_clock_dim = peak_dim;
+    report.net_places = net_.num_places();
+    report.net_transitions = net_.num_transitions();
+    std::size_t t1_count = 0;
+    std::size_t t2_count = 0;
+    for (std::size_t t = 0; t < net_.num_transitions(); ++t)
+    {
+        if (net_.transition(TransitionId{t}).suspendable)
+        {
+            ++t2_count;
+        }
+        else
+        {
+            ++t1_count;
+        }
+    }
+    report.t1_transitions = t1_count;
+    report.t2_transitions = t2_count;
+    report.uniform_2t_clock_slots = 2 * net_.num_transitions();
+    report.formal_clock_slots = t1_count + 2 * t2_count;
+    report.max_active_clocks = peak_dim > 0 ? peak_dim - 1 : 0;
+    report.scg_table_bytes = graph_.memory_bytes();
     report.peak_memory_kb = get_peak_memory_usage_kb();
 
     compute_structural(report);
@@ -1215,7 +1246,13 @@ MetricsReport MetricsAnalyzer::analyze()
     }
     compute_locks(report);
     compute_utilisation(report);
+    const auto susp_start = std::chrono::steady_clock::now();
     compute_suspension_metrics(report);
+    if (check_max_suspension_)
+    {
+        report.path_lp_ms +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - susp_start).count();
+    }
     return report;
 }
 

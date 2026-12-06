@@ -140,6 +140,38 @@ void DiscreteLayoutTable::clear()
     layout_buckets_.clear();
 }
 
+std::size_t DiscreteLayoutTable::memory_bytes() const noexcept
+{
+    std::size_t bytes = 0;
+    for (const auto &m : markings_)
+    {
+        bytes += sizeof(m) + m.capacity() * sizeof(int);
+    }
+    for (const auto &s : active_sets_)
+    {
+        bytes += sizeof(s) + s.capacity() * sizeof(std::size_t);
+    }
+    for (const auto &l : layouts_)
+    {
+        bytes += sizeof(l) + l.marking.capacity() * sizeof(int) +
+                 (l.struct_enabled.capacity() + l.priority_enabled.capacity() + l.suspended.capacity() +
+                  l.recovery_pending.capacity()) *
+                     sizeof(std::size_t) +
+                 l.clock_vars.capacity() * sizeof(ClockVar) +
+                 (l.exec_clock_of_transition.capacity() + l.susp_clock_of_transition.capacity() +
+                  l.release_clock_of_task.capacity() + l.laxity_clock_of_task.capacity()) *
+                     sizeof(int);
+    }
+    bytes += marking_to_id_.size() * (sizeof(const std::vector<int> *) + sizeof(std::uint32_t));
+    bytes += marking_active_to_id_.size() * (sizeof(MarkingActivePair) + sizeof(std::uint32_t));
+    for (const auto &[hash, vec] : layout_buckets_)
+    {
+        (void)hash;
+        bytes += sizeof(std::uint64_t) + sizeof(vec) + vec.capacity() * sizeof(std::uint32_t);
+    }
+    return bytes;
+}
+
 const int *ZoneArena::allocate_copy(const int *data, std::size_t count)
 {
     if (count == 0 || data == nullptr)
@@ -167,6 +199,11 @@ void ZoneArena::clear()
 {
     slabs_.clear();
     total_ints_ = 0;
+}
+
+std::size_t ZoneArena::memory_bytes() const noexcept
+{
+    return total_ints_ * sizeof(int) + slabs_.size() * sizeof(Slab);
 }
 
 } // namespace ptpn::engine

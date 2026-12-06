@@ -1,6 +1,7 @@
 #include "verify/metrics.h"
 
 #include <algorithm>
+#include <chrono>
 #include <deque>
 #include <optional>
 #include <string>
@@ -273,6 +274,17 @@ std::vector<long long> tarjan_components(const std::vector<std::vector<std::size
 
 void MetricsAnalyzer::compute_local_deadlocks(MetricsReport &report)
 {
+    const auto scc_start = std::chrono::steady_clock::now();
+    struct SccTimerGuard
+    {
+        std::chrono::steady_clock::time_point start;
+        double &out_ms;
+        ~SccTimerGuard()
+        {
+            out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        }
+    } scc_timer{scc_start, report.scc_starv_ms};
+
     if (trace_ == nullptr || tasks_.empty())
     {
         return;
@@ -520,15 +532,21 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport &report)
             }
         }
 
+        std::size_t cyclic_sccs = 0;
         for (std::size_t c = 0; c < component_size.size(); ++c)
         {
             const bool cyclic = component_size[c] > 1 || component_cyclic[c] != 0;
+            if (cyclic)
+            {
+                ++cyclic_sccs;
+            }
             if (cyclic && progress_component[c] != 0)
             {
                 metrics.local_deadlock = true;
                 metrics.local_deadlock_scc_size = std::max(metrics.local_deadlock_scc_size, component_size[c]);
             }
         }
+        metrics.candidate_scc_count = cyclic_sccs;
     }
 }
 

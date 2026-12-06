@@ -62,6 +62,8 @@ class DiscreteLayoutTable
         return layouts_.size();
     }
 
+    [[nodiscard]] std::size_t memory_bytes() const noexcept;
+
   private:
     struct MarkingKeyEqual
     {
@@ -123,6 +125,8 @@ class ZoneArena
     {
         return slabs_.size();
     }
+
+    [[nodiscard]] std::size_t memory_bytes() const noexcept;
 
   private:
     struct Slab

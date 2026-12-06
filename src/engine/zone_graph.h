@@ -97,6 +97,8 @@ class ZoneGraph
         return zone_arena_;
     }
 
+    [[nodiscard]] std::size_t memory_bytes() const noexcept;
+
   private:
     std::vector<CompactVertex> vertices_;
     std::vector<std::vector<OutEdgeRecord>> out_edges_;

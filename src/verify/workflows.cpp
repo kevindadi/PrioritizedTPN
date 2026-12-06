@@ -490,7 +490,9 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
 
         const auto scg_start = Clock::now();
         explorer.build(options.max_states);
-        result.exploration_ms = elapsed_ms(scg_start);
+        const auto scg_end = Clock::now();
+        result.scg_build_ms = std::chrono::duration<double, std::milli>(scg_end - scg_start).count();
+        result.exploration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(scg_end - scg_start).count();
         result.scg_built = true;
 
         const auto &stats = explorer.statistics();
@@ -519,6 +521,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             analyzer.set_suspension_threshold(options.max_suspension_threshold);
             analyzer.set_suspension_focus_task(options.max_suspension_task.empty() ? options.suspension_observer_task
                                                                                    : options.max_suspension_task);
+            analyzer.set_ablate_target_task(options.ablate_target_task);
             analyzer.set_overflowed_places(stats.overflowed_places);
             if (options.time_horizon.has_value())
             {
@@ -561,6 +564,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             report.lowering_ms = static_cast<double>(result.lowering_ms);
             report.exploration_ms = static_cast<double>(result.exploration_ms);
             report.metrics_ms = static_cast<double>(result.metrics_ms);
+            report.scg_build_ms = result.scg_build_ms;
             result.report = std::move(report);
             record_analysis_diagnostics(diagnostics, *result.report, max_states_truncated, horizon_truncated,
                                         options.max_states, stats.budget_reason);

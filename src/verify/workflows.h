@@ -53,6 +53,7 @@ struct AnalysisOptions
     std::optional<double> max_suspension_threshold;
     std::string max_suspension_task;
     std::string suspension_observer_task;
+    std::string ablate_target_task;
     int recovery_cost = 0;
 };
 
@@ -73,6 +74,7 @@ struct AnalysisWorkflowResult
     long long lowering_ms = 0;
     long long exploration_ms = 0;
     long long metrics_ms = 0;
+    double scg_build_ms = 0.0;
 };
 
 // Pure-memory TDG verification workflow: lowers the TDG (with optional

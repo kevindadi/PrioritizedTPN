@@ -707,6 +707,198 @@ bool write_metrics_json(const verify::MetricsReport &report, const std::string &
     return write_text_file(path, format_metrics_json(report));
 }
 
+namespace
+{
+
+nlohmann::json tv_json(const verify::TimeValue &tv)
+{
+    return tv.infinite ? nlohmann::json(nullptr) : nlohmann::json(tv.value);
+}
+
+} // namespace
+
+std::string format_telemetry_json(const verify::MetricsReport &report)
+{
+    nlohmann::json j;
+    j["net_places"] = report.net_places;
+    j["net_transitions"] = report.net_transitions;
+    j["t1_transitions"] = report.t1_transitions;
+    j["t2_transitions"] = report.t2_transitions;
+    j["uniform_2t_clock_slots"] = report.uniform_2t_clock_slots;
+    j["formal_clock_slots"] = report.formal_clock_slots;
+    j["max_active_clocks"] = report.max_active_clocks;
+    j["peak_clock_dim"] = report.peak_clock_dim;
+    j["scg_classes"] = report.states;
+    j["scg_edges"] = report.transitions;
+    j["scg_table_bytes"] = report.scg_table_bytes;
+    j["peak_memory_kb"] = report.peak_memory_kb;
+    j["exact"] = report.exact;
+    j["wcrt_exact"] = report.wcrt_exact;
+    j["truncated"] = report.truncated;
+    j["schedulable"] = report.schedulable;
+    j["schedulability"] = verify::schedulability_to_string(report.schedulability);
+    j["deadlock_states"] = report.deadlock_states;
+    j["peak_projected_suspension_dims"] = report.peak_projected_suspension_dims;
+    j["peak_kept_suspension_dims"] = report.peak_kept_suspension_dims;
+    j["states_with_projected_suspension"] = report.states_with_projected_suspension;
+    j["recovery_cost"] = report.recovery_cost;
+
+    j["timing_ms"] = {
+        {"scg_build_ms", report.scg_build_ms},
+        {"dbm_query_ms", report.dbm_query_ms},
+        {"path_lp_ms", report.path_lp_ms},
+        {"scc_starv_ms", report.scc_starv_ms},
+        {"lowering_ms", report.lowering_ms},
+        {"exploration_ms", report.exploration_ms},
+        {"metrics_ms", report.metrics_ms},
+    };
+
+    if (report.target_ablation.evaluated)
+    {
+        const auto &ab = report.target_ablation;
+        j["target_ablation"] = {
+            {"task", ab.task},
+            {"window_states", ab.window_states},
+            {"window_edges", ab.window_edges},
+            {"engine_dbm_ms", ab.engine_dbm_ms},
+            {"engine_local_lp_ms", ab.engine_local_lp_ms},
+            {"engine_full_lp_ms", ab.engine_full_lp_ms},
+            {"dbm_bcrt", tv_json(ab.dbm_bcrt)},
+            {"dbm_wcrt", tv_json(ab.dbm_wcrt)},
+            {"local_lp_wcrt", tv_json(ab.local_lp_wcrt)},
+            {"lp_bcrt", tv_json(ab.lp_bcrt)},
+            {"lp_wcrt", tv_json(ab.lp_wcrt)},
+            {"prefix_verified", ab.prefix_verified},
+            {"prefix_status", ab.prefix_status},
+        };
+    }
+
+    nlohmann::json tasks = nlohmann::json::array();
+    for (const auto &t : report.tasks)
+    {
+        nlohmann::json tj;
+        tj["name"] = t.name;
+        tj["core"] = t.core;
+        tj["priority"] = t.priority;
+        tj["bcet"] = t.bcet;
+        tj["wcet"] = t.wcet;
+        tj["period"] = t.period;
+        tj["deadline"] = t.deadline;
+        tj["observed"] = t.observed;
+        tj["bcrt"] = tv_json(t.bcrt);
+        tj["wcrt"] = tv_json(t.wcrt);
+        tj["wcrt_lb"] = report.wcrt_lb_valid ? tv_json(t.wcrt_lb) : nlohmann::json(nullptr);
+        tj["wcrt_exact"] = t.wcrt_exact;
+        tj["wcrt_evidence"] = t.wcrt_evidence;
+        tj["undecided_reason"] = t.undecided_reason;
+        tj["verdict"] = t.has_deadline ? nlohmann::json(verify::deadline_verdict_to_string(t.verdict))
+                                       : nlohmann::json(nullptr);
+        tj["worst_blocking"] = tv_json(t.worst_blocking);
+        tj["worst_interference"] = tv_json(t.worst_interference);
+        tj["worst_initial_wait"] = tv_json(t.worst_initial_wait);
+        tj["worst_spin_wait"] = tv_json(t.worst_spin_wait);
+        tj["max_preemptions"] = t.max_preemptions;
+        tj["local_deadlock"] = t.local_deadlock;
+        tj["local_deadlock_scc_size"] = t.local_deadlock_scc_size;
+        tj["candidate_scc_count"] = t.candidate_scc_count;
+        tj["non_completion_certified"] = t.non_completion_certified;
+        tj["completed_wcrt_lb"] = t.has_completed_wcrt_lb ? tv_json(t.completed_wcrt_lb) : nlohmann::json(nullptr);
+        tj["completed_wcrt_ub"] = t.has_completed_wcrt_ub ? tv_json(t.completed_wcrt_ub) : nlohmann::json(nullptr);
+        tj["window_states"] = t.window_states;
+        tj["window_edges"] = t.window_edges;
+        tj["raw_dbm_bound"] = {
+            {"min", tv_json(t.raw_dbm_bcrt)},
+            {"max", tv_json(t.raw_dbm_wcrt)},
+            {"lb", report.wcrt_lb_valid ? tv_json(t.raw_dbm_wcrt_lb) : nlohmann::json(nullptr)},
+        };
+        tj["r_disp_bound"] = {
+            {"min", tv_json(t.r_disp_min)},
+            {"max", tv_json(t.r_disp_max)},
+        };
+        tj["completing_branch_bound"] = t.has_completing_branch_bounds
+                                            ? nlohmann::json{{"min", tv_json(t.completing_branch_min)},
+                                                             {"max", tv_json(t.completing_branch_max)}}
+                                            : nlohmann::json(nullptr);
+        tj["path_lp_bound"] = {
+            {"min", tv_json(t.bcrt)},
+            {"max", tv_json(t.wcrt)},
+            {"lb", report.wcrt_lb_valid ? tv_json(t.wcrt_lb) : nlohmann::json(nullptr)},
+            {"prefix_verified", t.prefix_verified},
+            {"prefix_status", t.prefix_status},
+        };
+        if (t.non_completion_certificate.has_value())
+        {
+            tj["non_completion_certificate"] = non_completion_certificate_to_json(*t.non_completion_certificate);
+        }
+        if (t.periodic_certificate.has_value())
+        {
+            const auto &pc = *t.periodic_certificate;
+            tj["periodic_certificate"] = {
+                {"cycle_duration", pc.cycle_duration},
+                {"prefix_len", pc.prefix.size()},
+                {"cycle_len", pc.cycle.size()},
+            };
+        }
+        if (t.wcrt_decomposition.available)
+        {
+            const auto &d = t.wcrt_decomposition;
+            tj["wcrt_decomposition"] = {
+                {"completed", d.completed},
+                {"recovery_cost_param", d.recovery_cost_param},
+                {"total_response", d.total_response},
+                {"initial_queue", d.initial_queue},
+                {"service_time", d.service_time},
+                {"interruption_time", d.interruption_time},
+                {"recovery_time", d.recovery_time},
+                {"spin_wait", d.spin_wait},
+                {"lock_wait", d.lock_wait},
+                {"inter_segment_wait", d.inter_segment_wait},
+                {"other_wait", d.other_wait},
+                {"first_dispatch_time", d.first_dispatch_time},
+                {"first_dispatch_to_completion", d.first_dispatch_to_completion},
+                {"identity_residual", d.identity_residual},
+                {"true_resumptions", d.true_resumptions},
+                {"recovery_firings", d.recovery_firings},
+                {"preemption_episodes", d.preemption_episodes},
+            };
+        }
+        if (t.suspension.evaluated)
+        {
+            const auto &s = t.suspension;
+            nlohmann::json sj = {
+                {"verdict", verify::suspension_verdict_to_string(s.verdict)},
+                {"threshold", s.has_threshold ? nlohmann::json(s.threshold) : nlohmann::json(nullptr)},
+                {"max_continuous_lb", s.has_max_continuous_lb ? nlohmann::json(s.max_continuous_lb) : nlohmann::json(nullptr)},
+                {"max_continuous_ub",
+                 s.max_continuous_ub_infinite
+                     ? nlohmann::json("inf")
+                     : (s.has_max_continuous_ub ? nlohmann::json(s.max_continuous_ub) : nlohmann::json(nullptr))},
+                {"raw_clock_ub", s.has_raw_clock_ub ? nlohmann::json(s.raw_clock_ub) : nlohmann::json(nullptr)},
+                {"raw_vs_merged_discrepancy", s.raw_vs_merged_discrepancy},
+                {"lp_queries_used", s.lp_queries_used},
+                {"prefix_verified", s.prefix_verified},
+                {"verdict_reason", s.verdict_reason},
+            };
+            if (s.witness.has_value())
+            {
+                sj["witness_duration"] =
+                    s.witness->unbounded ? nlohmann::json("inf") : nlohmann::json(s.witness->duration);
+                sj["witness_ongoing"] = s.witness->ongoing;
+                sj["witness_permanent"] = s.witness->permanent;
+            }
+            tj["suspension"] = std::move(sj);
+        }
+        tasks.push_back(std::move(tj));
+    }
+    j["tasks"] = std::move(tasks);
+    return j.dump(2) + "\n";
+}
+
+bool write_telemetry_json(const verify::MetricsReport &report, const std::string &path)
+{
+    return write_text_file(path, format_telemetry_json(report));
+}
+
 std::string format_wcet_json(const tdg::Graph &graph)
 {
     nlohmann::json wcet = nlohmann::json::object();

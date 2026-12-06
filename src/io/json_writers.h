@@ -22,6 +22,9 @@ namespace ptpn::io
 [[nodiscard]] std::string format_metrics_json(const verify::MetricsReport &report);
 bool write_metrics_json(const verify::MetricsReport &report, const std::string &path);
 
+[[nodiscard]] std::string format_telemetry_json(const verify::MetricsReport &report);
+bool write_telemetry_json(const verify::MetricsReport &report, const std::string &path);
+
 [[nodiscard]] std::string format_wcet_json(const tdg::Graph &graph);
 bool write_wcet_json(const tdg::Graph &graph, const std::string &path);
 
