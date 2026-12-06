@@ -1,0 +1,15 @@
+.git
+.cache
+.clangd
+.claude
+.idea
+.ptpn-build-dir
+build*/
+cmake-build-*/
+vcpkg_installed/
+**/__pycache__/
+*.tar.gz
+benchmarks/tools/*/*
+!benchmarks/tools/*/.gitkeep
+benchmarks/round3_evaluation/raw_logs
+benchmarks/round3_evaluation/.cache

@@ -35,6 +35,20 @@ All runner scripts auto-discover tools under `benchmarks/tools/<tool>/` by defau
 - `ORIS_HOME`: directory containing `sirio-*.jar` and Oris dependencies
 - `JDK24_HOME`: root directory of JDK 24+ (for `Oris / Sirio 2.0.5`)
 - `ROMEO_CLI`: path to `romeo-cli.exe`
-- `PTOPNER_BIN`: path to `ptopner.exe`
+- `PTOPNER_BIN`: path to `ptopner.exe` / `ptopner`
 - `TINA_TGZ`: path to `tina-*-amd64-linux.tgz` (used by `setup_ubuntu_test.ps1`)
+- `TINA_BIN` / `TINA_HOME`: path to `tina` binary or TINA install directory (Round-3 runner & Docker)
+- `ROMEO_HOME` / `UPPAAL_HOME`: alternative root directories for Roméo and UPPAAL
+- `PTPN_TOOLS_CONFIG`: optional JSON file mapping tool keys (`ptpn`, `ptopner`, `tina`, `romeo`, `oris_home`, `uppaal`) to paths for `benchmarks/round3_evaluation/run_all.py`
 - `TINA_CONTAINER`: Docker container name for Linux TINA (default: `ubuntu-test`)
+
+## Unified Docker Runner (Round-3 Suite)
+
+From repository root, build the container (which compiles `ptpn` in Release mode) and mount host-installed comparison tools into `/opt/tools`:
+
+```bash
+docker build -t prioritized-tpn:bench .
+docker run --rm -v /path/to/tools:/opt/tools:ro -v "$(pwd)/out:/results" -e PTPN_RESULTS_DIR=/results prioritized-tpn:bench --all
+```
+
+See [../round3_evaluation/README.md](../round3_evaluation/README.md) for full CLI flags and environment configuration.
