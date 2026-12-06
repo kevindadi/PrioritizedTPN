@@ -1,0 +1,167 @@
+{
+  "graph": {
+    "name": "C5_huawei6_lock_npcs_T1"
+  },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "resources": [
+      {
+        "id": "L1",
+        "kind": "mutex"
+      }
+    ],
+    "end": [
+      "C",
+      "F"
+    ],
+    "periodic": [
+      {
+        "task": "A",
+        "period": 100
+      },
+      {
+        "task": "D",
+        "period": 50
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "A",
+      "type": "task",
+      "core": 0,
+      "priority": 194,
+      "locks": [],
+      "time": [
+        {
+          "min": 3,
+          "max": 5,
+          "preemptible": true
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "type": "task",
+      "core": 0,
+      "priority": 196,
+      "locks": [],
+      "time": [
+        {
+          "min": 5,
+          "max": 5,
+          "preemptible": true
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "type": "task",
+      "core": 1,
+      "priority": 198,
+      "locks": [],
+      "time": [
+        {
+          "min": 8,
+          "max": 8,
+          "preemptible": true
+        }
+      ]
+    },
+    {
+      "id": "D",
+      "type": "task",
+      "core": 1,
+      "priority": 194,
+      "locks": [],
+      "time": [
+        {
+          "min": 8,
+          "max": 8,
+          "preemptible": true
+        }
+      ]
+    },
+    {
+      "id": "E",
+      "type": "task",
+      "core": 1,
+      "priority": 196,
+      "locks": [
+        "L1"
+      ],
+      "time": [
+        {
+          "min": 10,
+          "max": 10,
+          "preemptible": true
+        },
+        {
+          "min": 8,
+          "max": 8,
+          "preemptible": false
+        },
+        {
+          "min": 10,
+          "max": 10,
+          "preemptible": true
+        }
+      ]
+    },
+    {
+      "id": "F",
+      "type": "task",
+      "core": 0,
+      "priority": 192,
+      "locks": [
+        "L1"
+      ],
+      "time": [
+        {
+          "min": 1,
+          "max": 1,
+          "preemptible": true
+        },
+        {
+          "min": 1,
+          "max": 1,
+          "preemptible": false
+        },
+        {
+          "min": 1,
+          "max": 1,
+          "preemptible": true
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "source": "A",
+      "target": "B",
+      "label": "0,0"
+    },
+    {
+      "source": "B",
+      "target": "C",
+      "label": "0,0"
+    },
+    {
+      "source": "D",
+      "target": "E",
+      "label": "0,0"
+    },
+    {
+      "source": "E",
+      "target": "C",
+      "label": "0,0"
+    },
+    {
+      "source": "D",
+      "target": "F",
+      "label": "0,0"
+    }
+  ]
+}

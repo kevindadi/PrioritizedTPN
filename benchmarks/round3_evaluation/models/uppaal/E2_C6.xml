@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE nta PUBLIC '-//Uppaal Team//DTD Flat System 1.6//EN' 'http://www.it.uu.se/research/group/darts/uppaal/flat-1_6.dtd'>
+<nta>
+  <declaration>
+const int PRIO_NONE = 0;
+bool ready_H = true;
+bool ready_L = true;
+const int TID_H = 1;
+const int TID_L = 2;
+int active_task_c0() {
+  if (ready_H) return TID_H;
+  if (ready_L) return TID_L;
+  return PRIO_NONE;
+}
+  </declaration>
+  <template>
+    <name>H</name>
+    <declaration>clock exec_H;
+clock per_H;</declaration>
+    <location id="H_L0"><name>Idle</name><label kind="invariant">exec_H' == 0 &amp;&amp; per_H &lt;= 2</label></location>
+    <location id="H_L1"><name>Active</name><label kind="invariant">exec_H' == (active_task_c0() == TID_H ? 1 : 0) &amp;&amp; exec_H &lt;= 2 &amp;&amp; per_H &lt;= 2</label></location>
+    <init ref="H_L1"/>
+    <transition><source ref="H_L1"/><target ref="H_L0"/><label kind="guard">active_task_c0() == TID_H &amp;&amp; exec_H &gt;= 2</label><label kind="assignment">ready_H = false</label></transition>
+    <transition><source ref="H_L0"/><target ref="H_L1"/><label kind="guard">per_H == 2</label><label kind="assignment">per_H = 0, exec_H = 0, ready_H = true</label></transition>
+  </template>
+  <template>
+    <name>L</name>
+    <declaration>clock exec_L;</declaration>
+    <location id="L_L0"><name>Done</name><label kind="invariant">exec_L' == 0</label></location>
+    <location id="L_L1"><name>Active</name><label kind="invariant">exec_L' == (active_task_c0() == TID_L ? 1 : 0) &amp;&amp; exec_L &lt;= 2</label></location>
+    <init ref="L_L1"/>
+    <transition><source ref="L_L1"/><target ref="L_L0"/><label kind="guard">active_task_c0() == TID_L &amp;&amp; exec_L &gt;= 2</label><label kind="assignment">ready_L = false</label></transition>
+  </template>
+  <system>system H, L;</system>
+  <queries>
+    <query><formula>A[] not deadlock</formula><comment>Deadlock check</comment></query>
+  </queries>
+</nta>

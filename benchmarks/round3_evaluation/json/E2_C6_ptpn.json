@@ -1,0 +1,195 @@
+{
+  "deadlock_states": [],
+  "exact": true,
+  "formal_clock_slots": 5,
+  "max_active_clocks": 3,
+  "net_places": 3,
+  "net_transitions": 3,
+  "peak_clock_dim": 4,
+  "peak_kept_suspension_dims": 0,
+  "peak_memory_kb": 9728,
+  "peak_projected_suspension_dims": 1,
+  "recovery_cost": 0,
+  "scg_classes": 9,
+  "scg_edges": 12,
+  "scg_table_bytes": 4316,
+  "schedulability": "unschedulable",
+  "schedulable": false,
+  "states_with_projected_suspension": 2,
+  "t1_transitions": 1,
+  "t2_transitions": 2,
+  "tasks": [
+    {
+      "bcet": 2,
+      "bcrt": 2,
+      "candidate_scc_count": 0,
+      "completed_wcrt_lb": 2,
+      "completed_wcrt_ub": 2,
+      "completing_branch_bound": {
+        "max": 2,
+        "min": 2
+      },
+      "core": 0,
+      "deadline": 2,
+      "local_deadlock": false,
+      "local_deadlock_scc_size": 0,
+      "max_preemptions": 0,
+      "name": "H",
+      "non_completion_certified": false,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": 2,
+        "max": 2,
+        "min": 2,
+        "prefix_status": "verified",
+        "prefix_verified": true
+      },
+      "period": 2,
+      "priority": 10,
+      "r_disp_bound": {
+        "max": 2,
+        "min": 2
+      },
+      "raw_dbm_bound": {
+        "lb": 2,
+        "max": 2,
+        "min": 2
+      },
+      "undecided_reason": "",
+      "verdict": "meets",
+      "wcet": 2,
+      "wcrt": 2,
+      "wcrt_decomposition": {
+        "completed": true,
+        "first_dispatch_time": 0.0,
+        "first_dispatch_to_completion": 2.0,
+        "identity_residual": 0.0,
+        "initial_queue": 0.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 2.0,
+        "spin_wait": 0.0,
+        "total_response": 2.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "exact_lp",
+      "wcrt_exact": true,
+      "wcrt_lb": 2,
+      "window_edges": 7,
+      "window_states": 5,
+      "worst_blocking": 0,
+      "worst_initial_wait": 0,
+      "worst_interference": 0,
+      "worst_spin_wait": 0
+    },
+    {
+      "bcet": 2,
+      "bcrt": 4,
+      "candidate_scc_count": 1,
+      "completed_wcrt_lb": 4,
+      "completed_wcrt_ub": null,
+      "completing_branch_bound": {
+        "max": 4,
+        "min": 4
+      },
+      "core": 0,
+      "deadline": 5,
+      "local_deadlock": true,
+      "local_deadlock_scc_size": 2,
+      "max_preemptions": -1,
+      "name": "L",
+      "non_completion_certificate": {
+        "cycle": [
+          {
+            "delay": 2.0,
+            "transition": "H_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 0.0,
+            "transition": "H_fire",
+            "transition_id": 2
+          }
+        ],
+        "cycle_duration": 2.0,
+        "initial_state": 0,
+        "prefix": []
+      },
+      "non_completion_certified": true,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": null,
+        "max": null,
+        "min": 4,
+        "prefix_status": "non_completion",
+        "prefix_verified": true
+      },
+      "period": 0,
+      "periodic_certificate": {
+        "cycle_duration": 2,
+        "cycle_len": 2,
+        "prefix_len": 1
+      },
+      "priority": 1,
+      "r_disp_bound": {
+        "max": null,
+        "min": 2
+      },
+      "raw_dbm_bound": {
+        "lb": null,
+        "max": null,
+        "min": 4
+      },
+      "undecided_reason": "",
+      "verdict": "misses",
+      "wcet": 2,
+      "wcrt": null,
+      "wcrt_decomposition": {
+        "completed": false,
+        "first_dispatch_time": 0.0,
+        "first_dispatch_to_completion": 0.0,
+        "identity_residual": 0.0,
+        "initial_queue": 0.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 0.0,
+        "spin_wait": 0.0,
+        "total_response": 0.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "non_completion_certificate",
+      "wcrt_exact": false,
+      "wcrt_lb": null,
+      "window_edges": 7,
+      "window_states": 5,
+      "worst_blocking": 0,
+      "worst_initial_wait": null,
+      "worst_interference": null,
+      "worst_spin_wait": 0
+    }
+  ],
+  "timing_ms": {
+    "dbm_query_ms": 0.0017,
+    "exploration_ms": 0.0,
+    "lowering_ms": 0.0,
+    "metrics_ms": 2.0,
+    "path_lp_ms": 1.5885,
+    "scc_starv_ms": 0.0213,
+    "scg_build_ms": 0.323
+  },
+  "truncated": false,
+  "uniform_2t_clock_slots": 6,
+  "wcrt_exact": false
+}

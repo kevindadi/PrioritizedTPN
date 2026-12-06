@@ -1,0 +1,40 @@
+transition  preset  postset  time  prior  is_suspend
+A_fire      1.      1,2.     20    0      0
+A_acq       0,2.    3.       0     2.1    0
+A_preemptF  7,2.    6,3.     0     2.0    0
+A_exec      3.      0,4.     6     0      1
+B_acq       0,4.    5.       0     3.1    0
+B_preemptF  7,4.    6,5.     0     3.0    0
+B_exec      5.      0,8.     3     0      0
+B_clear     8.      .        0     4.0    0
+F_acq       0,6.    7.       0     1.0    0
+F_exec      7.      0,9.     10    0      1  @
+place    name    tokens
+0        c1      1
+1        pAp     1
+2        pAr     1
+3        pAx     0
+4        pBr     0
+5        pBx     0
+6        pFr     1
+7        pFx     0
+8        pBd     0
+9        pFd     0  @
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      pFd       0               0
+2        <=           19     AF        0               1
+3        0            0      pFr       0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  #
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      pFd       0               0
+2        <=           18     AF        0               1
+3        0            0      pFr       0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  #
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      pBd       0               0
+2        <=           3      AF        0               1
+3        0            0      pBr       0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  @

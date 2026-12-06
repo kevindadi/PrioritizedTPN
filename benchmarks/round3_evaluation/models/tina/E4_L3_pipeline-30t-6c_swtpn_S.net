@@ -1,0 +1,167 @@
+net MultiLanePipeline30T6C1L_swtpn_S
+pl T00_ready (1)
+pl T01_ready (0)
+pl T01_req_1 (0)
+pl T01_hold_1 (0)
+pl T01_seg_2_done (0)
+pl T02_ready (0)
+pl T03_ready (0)
+pl T03_in_0 (0)
+pl T03_in_1 (0)
+pl T04_ready (0)
+pl T05_ready (0)
+pl T06_ready (0)
+pl T07_ready (0)
+pl T08_ready (0)
+pl T09_ready (0)
+pl T10_ready (1)
+pl T11_ready (0)
+pl T11_req_1 (0)
+pl T11_hold_1 (0)
+pl T11_seg_2_done (0)
+pl T12_ready (0)
+pl T13_ready (0)
+pl T13_in_0 (0)
+pl T13_in_1 (0)
+pl T14_ready (0)
+pl T15_ready (0)
+pl T16_ready (0)
+pl T17_ready (0)
+pl T18_ready (0)
+pl T19_ready (0)
+pl T20_ready (1)
+pl T21_ready (0)
+pl T22_ready (0)
+pl T23_ready (0)
+pl T23_in_0 (0)
+pl T23_in_1 (0)
+pl T24_ready (0)
+pl T25_ready (0)
+pl T26_ready (0)
+pl T27_ready (0)
+pl T28_ready (0)
+pl T29_ready (0)
+pl T29_in_0 (0)
+pl T29_in_1 (0)
+pl T29_in_2 (0)
+pl mutex0 (1)
+pl T00_per (1)
+pl T10_per (1)
+tr T00_exec [2,2] T00_ready T01_ready!-1 T01_hold_1!-1 T01_seg_2_done!-1 T04_ready!-1 T06_ready!-1 T08_ready!-1 -> T01_ready T02_ready
+tr T01_exec_1 [1,1] T01_ready T04_ready!-1 T06_ready!-1 T08_ready!-1 -> T01_req_1
+tr T01_acq_1 [0,0] T01_req_1 mutex0 -> T01_hold_1
+tr T01_exec_2 [2,2] T01_hold_1 T04_ready!-1 T06_ready!-1 T08_ready!-1 -> T01_seg_2_done mutex0
+tr T01_exec_3 [1,1] T01_seg_2_done T04_ready!-1 T06_ready!-1 T08_ready!-1 -> T03_in_0
+tr T02_exec [3,4] T02_ready T03_ready!-1 T05_ready!-1 T07_ready!-1 T09_ready!-1 -> T03_in_1
+tr T03_join [0,0] T03_in_0 T03_in_1 -> T03_ready
+tr T03_exec [2,2] T03_ready T05_ready!-1 T07_ready!-1 T09_ready!-1 -> T04_ready
+tr T04_exec [3,3] T04_ready T06_ready!-1 T08_ready!-1 -> T05_ready
+tr T05_exec [4,4] T05_ready T07_ready!-1 T09_ready!-1 -> T06_ready
+tr T06_exec [2,2] T06_ready T08_ready!-1 -> T07_ready
+tr T07_exec [3,3] T07_ready T09_ready!-1 -> T08_ready
+tr T08_exec [4,4] T08_ready -> T09_ready
+tr T09_exec [2,2] T09_ready -> T29_in_0
+tr T10_exec [3,3] T10_ready T11_ready!-1 T11_hold_1!-1 T11_seg_2_done!-1 T14_ready!-1 T16_ready!-1 T18_ready!-1 -> T11_ready T12_ready
+tr T11_exec_1 [1,1] T11_ready T14_ready!-1 T16_ready!-1 T18_ready!-1 -> T11_req_1
+tr T11_acq_1 [0,0] T11_req_1 mutex0 -> T11_hold_1
+tr T11_exec_2 [2,2] T11_hold_1 T14_ready!-1 T16_ready!-1 T18_ready!-1 -> T11_seg_2_done mutex0
+tr T11_exec_3 [1,1] T11_seg_2_done T14_ready!-1 T16_ready!-1 T18_ready!-1 -> T13_in_0
+tr T12_exec [2,2] T12_ready T13_ready!-1 T15_ready!-1 T17_ready!-1 T19_ready!-1 -> T13_in_1
+tr T13_join [0,0] T13_in_0 T13_in_1 -> T13_ready
+tr T13_exec [2,4] T13_ready T15_ready!-1 T17_ready!-1 T19_ready!-1 -> T14_ready
+tr T14_exec [4,4] T14_ready T16_ready!-1 T18_ready!-1 -> T15_ready
+tr T15_exec [2,2] T15_ready T17_ready!-1 T19_ready!-1 -> T16_ready
+tr T16_exec [3,3] T16_ready T18_ready!-1 -> T17_ready
+tr T17_exec [4,4] T17_ready T19_ready!-1 -> T18_ready
+tr T18_exec [2,2] T18_ready -> T19_ready
+tr T19_exec [3,3] T19_ready -> T29_in_1
+tr T20_exec [4,4] T20_ready T21_ready!-1 T24_ready!-1 T26_ready!-1 T28_ready!-1 -> T21_ready T22_ready
+tr T21_exec [2,2] T21_ready T24_ready!-1 T26_ready!-1 T28_ready!-1 -> T23_in_0
+tr T22_exec [3,3] T22_ready T23_ready!-1 T25_ready!-1 T27_ready!-1 T29_ready!-1 -> T23_in_1
+tr T23_join [0,0] T23_in_0 T23_in_1 -> T23_ready
+tr T23_exec [4,4] T23_ready T25_ready!-1 T27_ready!-1 T29_ready!-1 -> T24_ready
+tr T24_exec [3,4] T24_ready T26_ready!-1 T28_ready!-1 -> T25_ready
+tr T25_exec [3,3] T25_ready T27_ready!-1 T29_ready!-1 -> T26_ready
+tr T26_exec [4,4] T26_ready T28_ready!-1 -> T27_ready
+tr T27_exec [2,2] T27_ready T29_ready!-1 -> T28_ready
+tr T28_exec [3,3] T28_ready -> T29_in_2
+tr T29_join [0,0] T29_in_0 T29_in_1 T29_in_2 -> T29_ready
+tr T29_exec [2,2] T29_ready ->
+tr T00_fire [60,60] T00_per -> T00_per T00_ready
+tr T10_fire [60,60] T10_per -> T10_per T10_ready
+pr T00_exec < T01_exec_1
+pr T00_exec < T01_exec_2
+pr T00_exec < T01_exec_3
+pr T00_exec < T04_exec
+pr T00_exec < T06_exec
+pr T00_exec < T08_exec
+pr T01_exec_1 < T04_exec
+pr T01_exec_1 < T06_exec
+pr T01_exec_1 < T08_exec
+pr T01_exec_2 < T04_exec
+pr T01_exec_2 < T06_exec
+pr T01_exec_2 < T08_exec
+pr T01_exec_3 < T04_exec
+pr T01_exec_3 < T06_exec
+pr T01_exec_3 < T08_exec
+pr T02_exec < T03_exec
+pr T02_exec < T05_exec
+pr T02_exec < T07_exec
+pr T02_exec < T09_exec
+pr T03_exec < T05_exec
+pr T03_exec < T07_exec
+pr T03_exec < T09_exec
+pr T04_exec < T06_exec
+pr T04_exec < T08_exec
+pr T05_exec < T07_exec
+pr T05_exec < T09_exec
+pr T06_exec < T08_exec
+pr T07_exec < T09_exec
+pr T10_exec < T11_exec_1
+pr T10_exec < T11_exec_2
+pr T10_exec < T11_exec_3
+pr T10_exec < T14_exec
+pr T10_exec < T16_exec
+pr T10_exec < T18_exec
+pr T11_exec_1 < T14_exec
+pr T11_exec_1 < T16_exec
+pr T11_exec_1 < T18_exec
+pr T11_exec_2 < T14_exec
+pr T11_exec_2 < T16_exec
+pr T11_exec_2 < T18_exec
+pr T11_exec_3 < T14_exec
+pr T11_exec_3 < T16_exec
+pr T11_exec_3 < T18_exec
+pr T12_exec < T13_exec
+pr T12_exec < T15_exec
+pr T12_exec < T17_exec
+pr T12_exec < T19_exec
+pr T13_exec < T15_exec
+pr T13_exec < T17_exec
+pr T13_exec < T19_exec
+pr T14_exec < T16_exec
+pr T14_exec < T18_exec
+pr T15_exec < T17_exec
+pr T15_exec < T19_exec
+pr T16_exec < T18_exec
+pr T17_exec < T19_exec
+pr T20_exec < T21_exec
+pr T20_exec < T24_exec
+pr T20_exec < T26_exec
+pr T20_exec < T28_exec
+pr T21_exec < T24_exec
+pr T21_exec < T26_exec
+pr T21_exec < T28_exec
+pr T22_exec < T23_exec
+pr T22_exec < T25_exec
+pr T22_exec < T27_exec
+pr T22_exec < T29_exec
+pr T23_exec < T25_exec
+pr T23_exec < T27_exec
+pr T23_exec < T29_exec
+pr T24_exec < T26_exec
+pr T24_exec < T28_exec
+pr T25_exec < T27_exec
+pr T25_exec < T29_exec
+pr T26_exec < T28_exec
+pr T27_exec < T29_exec

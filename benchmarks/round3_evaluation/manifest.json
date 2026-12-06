@@ -1,0 +1,146 @@
+{
+  "suite": "PrioritizedTPN Round-3 Comprehensive Evaluation",
+  "workspace_root": "/mnt/e/local-repos/PrioritizedTPN",
+  "hardware_os": {
+    "cpu_model": "Intel(R) Core(TM) i9-14900HX",
+    "physical_cores": 16,
+    "logical_cores": 32,
+    "mem_total_kb": 16224268,
+    "mem_total_gib": 15.47,
+    "os_system": "Linux",
+    "os_release": "6.6.114.1-microsoft-standard-WSL2",
+    "os_version": "#1 SMP PREEMPT_DYNAMIC Mon Dec  1 20:46:23 UTC 2025",
+    "machine": "x86_64"
+  },
+  "compilers_and_runtimes": {
+    "g++": {
+      "available": true,
+      "version": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+    },
+    "python3": {
+      "available": true,
+      "version": "Python 3.14.4"
+    },
+    "java": {
+      "available": true,
+      "version": "openjdk version \"25.0.4.1\" 2026-08-18"
+    },
+    "javac": {
+      "available": true,
+      "version": "javac 25.0.4.1"
+    },
+    "cmake": {
+      "available": true,
+      "version": "cmake version 4.2.3"
+    }
+  },
+  "measurement_rules": {
+    "timeout_sec": 600,
+    "e4_external_timeout_sec": 300,
+    "memlimit_gb": 12,
+    "repeat_under_2s": 3,
+    "aggregation": "median",
+    "iron_laws": [
+      "timing_separation_internal_us_vs_wall_ms",
+      "dual_track_memory_scg_table_bytes_vs_peak_rss_kb",
+      "same_scg_paired_ablation_raw_dbm_vs_path_lp"
+    ]
+  },
+  "tools": {
+    "ptpn": {
+      "path": "/mnt/e/local-repos/PrioritizedTPN/build-r3-linux/ptpn",
+      "status": "available",
+      "version": "PrioritizedTPN (-O3 -DNDEBUG, HiGHS LP + DBM SCG)",
+      "modes": {
+        "raw_dbm": {
+          "status": "available"
+        },
+        "path_lp": {
+          "status": "available"
+        }
+      }
+    },
+    "ptopner": {
+      "path": "/mnt/e/local-repos/PrioritizedTPN/build-r3-linux/ptopner/ptopner",
+      "status": "available",
+      "version": "Note: `ptopner <file>` is deprecated. Use `ptopner verify <file>` instead.",
+      "constraints": {
+        "max_places": 30,
+        "max_time": 70010,
+        "deterministic_only": true
+      },
+      "modes": {
+        "upper_point": {
+          "status": "available"
+        }
+      }
+    },
+    "tina": {
+      "path": "/mnt/e/local-repos/PrioritizedTPN/benchmarks/tools/tina/tina-4.0.0/bin/tina",
+      "nd_path": "/mnt/e/local-repos/PrioritizedTPN/benchmarks/tools/tina/tina-4.0.0/bin/nd",
+      "selt_path": "/mnt/e/local-repos/PrioritizedTPN/benchmarks/tools/tina/tina-4.0.0/bin/selt",
+      "nd_available": true,
+      "selt_available": true,
+      "status": "available",
+      "version": "Tina version 4.0.0 -- 07/04/26 -- LAAS/CNRS",
+      "modes": {
+        "tpn_reset": {
+          "status": "available",
+          "flags": [
+            "-R"
+          ]
+        },
+        "swtpn_W": {
+          "status": "available",
+          "flags": [
+            "-W"
+          ]
+        },
+        "swtpn_S": {
+          "status": "available",
+          "flags": [
+            "-S"
+          ]
+        }
+      }
+    },
+    "romeo": {
+      "path": "/mnt/e/local-repos/PrioritizedTPN/build-r3-linux/romeo-src/romeo-3.10.11/romeo-cli/romeo-cli",
+      "status": "available",
+      "version": "[info] romeo-cli by Didier Lime, \u00c9cole Centrale de Nantes",
+      "modes": {
+        "swtpn_resume": {
+          "status": "available"
+        },
+        "cts_restart": {
+          "status": "available"
+        }
+      }
+    },
+    "oris": {
+      "path": "/mnt/e/petrinet/oris/sirio-2.0.5.jar",
+      "driver_classes": "/mnt/e/local-repos/PrioritizedTPN/build-r3-linux/oris_classes",
+      "status": "available",
+      "version": "Sirio 2.0.5 (Oris 2.x library)",
+      "modes": {
+        "tpn_restart": {
+          "status": "available"
+        },
+        "ptpn_resume": {
+          "status": "missing_binary",
+          "reason": "Oris 2.x / Sirio 2.0.5 provides TimedAnalysis (TPN Reset) without CLI stopwatch pTPN engine; .xpn models retained for static scale audit."
+        }
+      }
+    },
+    "uppaal": {
+      "path": "/mnt/e/petrinet/UPPAAL-5.0.0/bin/verifyta.exe",
+      "status": "available",
+      "version": "UPPAAL 5.0.0 (rev. 714BA9DB36F49691), June 2023",
+      "modes": {
+        "swta_ctpn": {
+          "status": "available"
+        }
+      }
+    }
+  }
+}

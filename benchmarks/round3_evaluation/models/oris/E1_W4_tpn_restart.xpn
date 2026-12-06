@@ -1,0 +1,24 @@
+<xpn>
+  <place name="A_ready" marking="1"/>
+  <place name="B_ready" marking="0"/>
+  <place name="F_ready" marking="1"/>
+  <place name="A_per" marking="1"/>
+  <place name="A_to_B_buf" marking="0"/>
+  <transition name="A_exec" eft="4" lft="6" priority="97"/>
+  <transition name="B_exec" eft="2" lft="3" priority="98"/>
+  <transition name="F_exec" eft="12" lft="14" priority="96"/>
+  <transition name="A_fire" eft="20" lft="20"/>
+  <transition name="A_to_B" eft="1" lft="1"/>
+  <pre place="A_ready" transition="A_exec"/>
+  <pre place="B_ready" transition="B_exec"/>
+  <pre place="F_ready" transition="F_exec"/>
+  <pre place="A_per" transition="A_fire"/>
+  <pre place="A_to_B_buf" transition="A_to_B"/>
+  <post transition="A_fire" place="A_per"/>
+  <post transition="A_fire" place="A_ready"/>
+  <post transition="A_exec" place="A_to_B_buf"/>
+  <post transition="A_to_B" place="B_ready"/>
+  <inhibitor place="B_ready" transition="A_exec"/>
+  <inhibitor place="A_ready" transition="F_exec"/>
+  <inhibitor place="B_ready" transition="F_exec"/>
+</xpn>

@@ -1,0 +1,297 @@
+variant_id,family,variant_name,tool,mode,task,Q,Q_max,C,S,R_disp,R_disp_min,R_disp_max,R_disp_interval,raw_dbm_min,raw_dbm_max,raw_dbm_wcrt,path_lp_min,path_lp_max,path_lp_wcrt,prefix_verified,scg_classes,scg_edges,scg_table_bytes,peak_rss_kb,scg_build_ms,engine_ms,cpu_ms,wall_ms,status,diagnostic_note
+P1,P-Bench,initial,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,22,25,13472,9956,0.3922,5.87,10.0,339.36,ok,
+P1,P-Bench,initial,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,22,25,13472,9956,0.3922,5.87,10.0,339.36,ok,
+P1,P-Bench,initial,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,22,25,13472,9956,0.3922,5.87,10.0,339.36,ok,
+P1,P-Bench,initial,ptpn,raw_dbm+path_lp,D,2.0,2,8.0,0.0,8.0,8,8,"[8, 8]",8,10,"[8, 10]",8,10,"[8, 10]",True,22,25,13472,9956,0.3922,5.87,10.0,339.36,ok,
+P1,P-Bench,initial,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,28,36,"[28, 36]",28,36,"[28, 36]",28,36,"[28, 36]",True,22,25,13472,9956,0.3922,5.87,10.0,339.36,ok,
+P1,P-Bench,initial,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",3,8,"[3, 8]",3,8,"[3, 8]",True,22,25,13472,9956,0.3922,5.87,10.0,339.36,ok,
+P1,P-Bench,initial,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,58,59,,1738240,,937.57,830.0,937.57,ok,upper_point_deterministic_match
+P1,P-Bench,initial,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,58,59,,1738752,,606.05,520.0,606.05,ok,upper_point_deterministic_match
+P1,P-Bench,initial,romeo,swtpn_resume,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,22,25,,6912,,18.74,0.0,18.74,ok,leadsto_verified=True; per_job_observer_release_to_done
+P1,P-Bench,initial,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,22,25,,6912,,18.74,0.0,18.74,ok,leadsto_verified=True; per_job_observer_release_to_done
+P1,P-Bench,initial,tina,swtpn_S,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,22,25,,4608,,1.0,0.0,49.6,ok,recurrent_observer_all_jobs
+P1,P-Bench,initial,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,22,25,,4608,,1.0,0.0,49.6,ok,recurrent_observer_all_jobs
+P1,P-Bench,initial,uppaal,swta_ctpn,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,26,26,,19496,,66.67,0.0,66.67,ok,swta_ctpn_ok
+P1,P-Bench,initial,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,26,26,,19508,,76.76,0.0,76.76,ok,swta_ctpn_ok
+P2,P-Bench,no-period,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,9,9,6772,10236,0.3189,3.71,10.0,73.32,ok,
+P2,P-Bench,no-period,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,9,9,6772,10236,0.3189,3.71,10.0,73.32,ok,
+P2,P-Bench,no-period,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,9,9,6772,10236,0.3189,3.71,10.0,73.32,ok,
+P2,P-Bench,no-period,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,9,9,6772,10236,0.3189,3.71,10.0,73.32,ok,
+P2,P-Bench,no-period,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,9,9,6772,10236,0.3189,3.71,10.0,73.32,ok,
+P2,P-Bench,no-period,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,9,9,6772,10236,0.3189,3.71,10.0,73.32,ok,
+P2,P-Bench,no-period,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,27,28,,1738752,,591.45,540.0,591.45,ok,upper_point_deterministic_match
+P2,P-Bench,no-period,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,27,28,,1738752,,548.1,510.0,548.1,ok,upper_point_deterministic_match
+P2,P-Bench,no-period,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,9,9,,6656,,14.37,0.0,14.37,ok,leadsto_verified=True; per_job_observer_release_to_done
+P2,P-Bench,no-period,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,9,9,,6656,,14.37,0.0,14.37,ok,leadsto_verified=True; per_job_observer_release_to_done
+P2,P-Bench,no-period,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,9,9,,4352,,0.0,0.0,48.49,ok,recurrent_observer_all_jobs
+P2,P-Bench,no-period,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,9,9,,4352,,0.0,0.0,48.49,ok,recurrent_observer_all_jobs
+P2,P-Bench,no-period,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,9,9,,19428,,63.77,0.0,63.77,ok,swta_ctpn_ok
+P2,P-Bench,no-period,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,9,9,,19436,,122.87,0.0,122.87,ok,swta_ctpn_ok
+P3,P-Bench,same-priority,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,18,21,13844,10240,0.3519,5.53,0.0,46.76,ok,
+P3,P-Bench,same-priority,ptpn,raw_dbm+path_lp,B,3.0,3,5.0,0.0,5.0,5,5,"[5, 5]",5,8,"[5, 8]",5,8,"[5, 8]",True,18,21,13844,10240,0.3519,5.53,0.0,46.76,ok,
+P3,P-Bench,same-priority,ptpn,raw_dbm+path_lp,C,23.0,23,8.0,0.0,8.0,8,8,"[8, 8]",8,31,"[8, 31]",8,31,"[8, 31]",True,18,21,13844,10240,0.3519,5.53,0.0,46.76,ok,
+P3,P-Bench,same-priority,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,18,21,13844,10240,0.3519,5.53,0.0,46.76,ok,
+P3,P-Bench,same-priority,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,0.0,28.0,28,28,"[28, 28]",28,28,"[28, 28]",28,28,"[28, 28]",True,18,21,13844,10240,0.3519,5.53,0.0,46.76,ok,
+P3,P-Bench,same-priority,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",3,8,"[3, 8]",3,8,"[3, 8]",True,18,21,13844,10240,0.3519,5.53,0.0,46.76,ok,
+P3,P-Bench,same-priority,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,64,65,,1738752,,806.73,780.0,806.73,ok,upper_point_deterministic_match
+P3,P-Bench,same-priority,ptopner,upper_point,C,,,,,,,,,31,31,"[31, 31]",31,31,"[31, 31]",,64,65,,1738752,,571.74,510.0,571.74,ok,upper_point_deterministic_match
+P3,P-Bench,same-priority,romeo,swtpn_resume,F,,,,,,,,,3,3,"[3, 3]",3,3,"[3, 3]",,21,23,,6144,,22.31,0.0,22.31,ok,leadsto_verified=True; swtpn_no_core_place_allows_equal_prio_parallelism; per_job_observer_release_to_done
+P3,P-Bench,same-priority,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,21,23,,6144,,22.31,0.0,22.31,ok,leadsto_verified=True; swtpn_no_core_place_allows_equal_prio_parallelism; per_job_observer_release_to_done
+P3,P-Bench,same-priority,tina,swtpn_S,F,,,,,,,,,3,3,"[3, 3]",3,3,"[3, 3]",,17,19,,4864,,0.0,0.0,96.25,ok,swtpn_no_core_place_allows_equal_prio_parallelism
+P3,P-Bench,same-priority,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,17,19,,4864,,0.0,0.0,96.25,ok,swtpn_no_core_place_allows_equal_prio_parallelism
+P3,P-Bench,same-priority,uppaal,swta_ctpn,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,26,26,,19532,,73.16,0.0,73.16,ok,swta_ctpn_ok
+P3,P-Bench,same-priority,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,26,26,,19504,,66.97,0.0,66.97,ok,swta_ctpn_ok
+P4,P-Bench,same-core,ptpn,raw_dbm+path_lp,A,344.0,344,8.0,0.0,8.0,8,8,"[8, 8]",8,352,"[8, 352]",8,352,"[8, 352]",True,2979,3526,742144,30948,6.8563,175.66,180.0,234.81,ok,
+P4,P-Bench,same-core,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,2979,3526,742144,30948,6.8563,175.66,180.0,234.81,ok,
+P4,P-Bench,same-core,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,2979,3526,742144,30948,6.8563,175.66,180.0,234.81,ok,
+P4,P-Bench,same-core,ptpn,raw_dbm+path_lp,D,72.0,72,8.0,0.0,8.0,8,8,"[8, 8]",8,80,"[8, 80]",8,80,"[8, 80]",True,2979,3526,742144,30948,6.8563,175.66,180.0,234.81,ok,
+P4,P-Bench,same-core,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,0.0,28.0,28,28,"[28, 28]",28,28,"[28, 28]",28,28,"[28, 28]",True,2979,3526,742144,30948,6.8563,175.66,180.0,234.81,ok,
+P4,P-Bench,same-core,ptpn,raw_dbm+path_lp,F,0.0,,0.0,0.0,0.0,3,,"[3, inf]",39,,"[39, inf]",39,,"[39, inf]",True,2979,3526,742144,30948,6.8563,175.66,180.0,234.81,ok,non_completion_certified
+P4,P-Bench,same-core,ptopner,upper_point,F,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45057.38,0.0,45057.38,timeout,ptopner_timeout_45s
+P4,P-Bench,same-core,ptopner,upper_point,C,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45057.38,0.0,45057.38,timeout,ptopner_state_explosion_timeout_on_same_net
+P4,P-Bench,same-core,romeo,swtpn_resume,F,,,,,,,,,inf,inf,"[inf, inf]",inf,inf,"[inf, inf]",,694,776,,10752,,197.0,90.0,197.0,ok,leadsto_verified=False; per_job_observer_release_to_done
+P4,P-Bench,same-core,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,694,776,,10752,,197.0,90.0,197.0,ok,leadsto_verified=True; per_job_observer_release_to_done
+P4,P-Bench,same-core,tina,swtpn_S,F,,,,,,,,,unknown,unknown,,unknown,unknown,,,39,44,,4608,,1.0,0.0,398.17,marking_overflow,tina_marking_overflow:F_ready
+P4,P-Bench,same-core,tina,swtpn_S,C,,,,,,,,,unknown,unknown,,unknown,unknown,,,39,44,,4608,,1.0,0.0,398.17,marking_overflow,tina_marking_overflow:F_ready
+P4,P-Bench,same-core,uppaal,swta_ctpn,F,,,,,,,,,39,39,"[39, 39]",39,39,"[39, 39]",,51,51,,19548,,66.48,0.0,66.48,ok,swta_ctpn_ok
+P4,P-Bench,same-core,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,51,51,,19556,,62.26,0.0,62.26,ok,swta_ctpn_ok
+P5,P-Bench,single-core-same-priority,ptpn,raw_dbm+path_lp,A,797.0,797,8.0,0.0,8.0,8,8,"[8, 8]",8,805,"[8, 805]",8,805,"[8, 805]",True,10000,23773,3271484,20324,33.0693,231.88,260.0,416.55,ok,
+P5,P-Bench,single-core-same-priority,ptpn,raw_dbm+path_lp,B,0.0,,0.0,0.0,0.0,5,,"[5, inf]",5,,"[5, inf]",5,,"[5, inf]",True,10000,23773,3271484,20324,33.0693,231.88,260.0,416.55,ok,non_completion_certified
+P5,P-Bench,single-core-same-priority,ptpn,raw_dbm+path_lp,C,434.0,434,8.0,0.0,8.0,8,8,"[8, 8]",8,442,"[8, 442]",8,442,"[8, 442]",True,10000,23773,3271484,20324,33.0693,231.88,260.0,416.55,ok,
+P5,P-Bench,single-core-same-priority,ptpn,raw_dbm+path_lp,D,84.0,84,8.0,0.0,8.0,8,8,"[8, 8]",8,92,"[8, 92]",8,92,"[8, 92]",True,10000,23773,3271484,20324,33.0693,231.88,260.0,416.55,ok,
+P5,P-Bench,single-core-same-priority,ptpn,raw_dbm+path_lp,E,77.0,77,28.0,0.0,28.0,28,28,"[28, 28]",28,105,"[28, 105]",28,105,"[28, 105]",True,10000,23773,3271484,20324,33.0693,231.88,260.0,416.55,ok,
+P5,P-Bench,single-core-same-priority,ptpn,raw_dbm+path_lp,F,0.0,,0.0,0.0,0.0,3,,"[3, inf]",3,,"[3, inf]",3,,"[3, inf]",True,10000,23773,3271484,20324,33.0693,231.88,260.0,416.55,ok,non_completion_certified
+P5,P-Bench,single-core-same-priority,ptopner,upper_point,F,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45057.86,0.0,45057.86,timeout,ptopner_timeout_45s
+P5,P-Bench,single-core-same-priority,ptopner,upper_point,C,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45057.86,0.0,45057.86,timeout,ptopner_state_explosion_timeout_on_same_net
+P5,P-Bench,single-core-same-priority,romeo,swtpn_resume,F,,,,,,,,,3,3,"[3, 3]",3,3,"[3, 3]",,21,23,,5888,,14.04,0.0,14.04,ok,leadsto_verified=True; swtpn_no_core_place_allows_equal_prio_parallelism; per_job_observer_release_to_done
+P5,P-Bench,single-core-same-priority,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,21,23,,5888,,14.04,0.0,14.04,ok,leadsto_verified=True; swtpn_no_core_place_allows_equal_prio_parallelism; per_job_observer_release_to_done
+P5,P-Bench,single-core-same-priority,tina,swtpn_S,F,,,,,,,,,3,3,"[3, 3]",3,3,"[3, 3]",,17,19,,5120,,0.0,0.0,48.77,ok,swtpn_no_core_place_allows_equal_prio_parallelism
+P5,P-Bench,single-core-same-priority,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,17,19,,5120,,0.0,0.0,48.77,ok,swtpn_no_core_place_allows_equal_prio_parallelism
+P5,P-Bench,single-core-same-priority,uppaal,swta_ctpn,F,,,,,,,,,39,47,"[39, 47]",39,47,"[39, 47]",,24,24,,19504,,79.95,0.0,79.95,ok,arbitrary_tie_id_order_F_fixed_behind_equal_prio_peers
+P5,P-Bench,single-core-same-priority,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,21,21,,19512,,70.12,0.0,70.12,ok,arbitrary_tie_id_order_F_fixed_behind_equal_prio_peers
+P6,P-Bench,single-core-diff-priority,ptpn,raw_dbm+path_lp,A,93.0,93,8.0,44.0,52.0,8,52,"[8, 52]",96,145,"[96, 145]",96,145,"[96, 145]",True,101,114,42492,11012,0.6158,12.32,20.0,52.7,ok,
+P6,P-Bench,single-core-diff-priority,ptpn,raw_dbm+path_lp,B,0.0,44,5.0,44.0,49.0,5,49,"[5, 49]",5,49,"[5, 49]",5,49,"[5, 49]",True,101,114,42492,11012,0.6158,12.32,20.0,52.7,ok,
+P6,P-Bench,single-core-diff-priority,ptpn,raw_dbm+path_lp,C,0.0,36,8.0,36.0,44.0,8,44,"[8, 44]",8,44,"[8, 44]",8,44,"[8, 44]",True,101,114,42492,11012,0.6158,12.32,20.0,52.7,ok,
+P6,P-Bench,single-core-diff-priority,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,101,114,42492,11012,0.6158,12.32,20.0,52.7,ok,
+P6,P-Bench,single-core-diff-priority,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,0.0,28.0,28,28,"[28, 28]",28,28,"[28, 28]",28,28,"[28, 28]",True,101,114,42492,11012,0.6158,12.32,20.0,52.7,ok,
+P6,P-Bench,single-core-diff-priority,ptpn,raw_dbm+path_lp,F,686.0,686,3.0,0.0,3.0,3,3,"[3, 3]",39,689,"[39, 689]",39,689,"[39, 689]",True,101,114,42492,11012,0.6158,12.32,20.0,52.7,ok,
+P6,P-Bench,single-core-diff-priority,ptopner,upper_point,F,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45056.91,0.0,45056.91,timeout,ptopner_timeout_45s
+P6,P-Bench,single-core-diff-priority,ptopner,upper_point,C,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45056.91,0.0,45056.91,timeout,ptopner_state_explosion_timeout_on_same_net
+P6,P-Bench,single-core-diff-priority,romeo,swtpn_resume,F,,,,,,,,,39,689,"[39, 689]",39,689,"[39, 689]",,88,95,,7168,,26.31,0.0,26.31,ok,leadsto_verified=True; per_job_observer_release_to_done
+P6,P-Bench,single-core-diff-priority,romeo,swtpn_resume,C,,,,,,,,,8,44,"[8, 44]",8,44,"[8, 44]",,88,95,,7168,,26.31,0.0,26.31,ok,leadsto_verified=True; per_job_observer_release_to_done
+P6,P-Bench,single-core-diff-priority,tina,swtpn_S,F,,,,,,,,,unknown,unknown,,unknown,unknown,,,25,26,,4608,,1.0,0.0,67.58,marking_overflow,tina_marking_overflow:F_ready
+P6,P-Bench,single-core-diff-priority,tina,swtpn_S,C,,,,,,,,,unknown,unknown,,unknown,unknown,,,25,26,,4608,,1.0,0.0,67.58,marking_overflow,tina_marking_overflow:F_ready
+P6,P-Bench,single-core-diff-priority,uppaal,swta_ctpn,F,,,,,,,,,39,39,"[39, 39]",39,39,"[39, 39]",,78,78,,19548,,63.28,0.0,63.28,ok,swta_ctpn_ok
+P6,P-Bench,single-core-diff-priority,uppaal,swta_ctpn,C,,,,,,,,,8,44,"[8, 44]",8,44,"[8, 44]",,78,78,,19536,,63.35,0.0,63.35,ok,swta_ctpn_ok
+S1,S-Bench,a,ptpn,raw_dbm+path_lp,A,0.0,0,5.0,0.0,5.0,3,5,"[3, 5]",3,5,"[3, 5]",3,5,"[3, 5]",True,33,38,16108,10172,0.3642,7.1,10.0,45.38,ok,
+S1,S-Bench,a,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,7,"[5, 7]",5,5,"[5, 5]",True,33,38,16108,10172,0.3642,7.1,10.0,45.38,ok,lp_tightened_dbm:7->5
+S1,S-Bench,a,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,12,"[8, 12]",8,8,"[8, 8]",True,33,38,16108,10172,0.3642,7.1,10.0,45.38,ok,lp_tightened_dbm:12->8
+S1,S-Bench,a,ptpn,raw_dbm+path_lp,D,4.0,4,8.0,0.0,8.0,8,8,"[8, 8]",8,12,"[8, 12]",8,12,"[8, 12]",False,33,38,16108,10172,0.3642,7.1,10.0,45.38,ok,
+S1,S-Bench,a,ptpn,raw_dbm+path_lp,E,0.0,8,28.0,8.0,36.0,28,36,"[28, 36]",28,38,"[28, 38]",28,36,"[28, 36]",True,33,38,16108,10172,0.3642,7.1,10.0,45.38,ok,lp_tightened_dbm:38->36
+S1,S-Bench,a,ptpn,raw_dbm+path_lp,F,2.0,2,3.0,0.0,3.0,3,3,"[3, 3]",3,5,"[3, 5]",3,5,"[3, 5]",True,33,38,16108,10172,0.3642,7.1,10.0,45.38,ok,
+S1,S-Bench,a,romeo,swtpn_resume,F,,,,,,,,,3,5,"[3, 5]",3,5,"[3, 5]",,25,28,,6912,,18.27,0.0,18.27,ok,leadsto_verified=True; per_job_observer_release_to_done
+S1,S-Bench,a,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,25,28,,6912,,18.27,0.0,18.27,ok,leadsto_verified=True; per_job_observer_release_to_done
+S1,S-Bench,a,tina,swtpn_S,F,,,,,,,,,3,5,"[3, 5]",3,5,"[3, 5]",,25,28,,4608,,1.0,0.0,53.03,ok,recurrent_observer_all_jobs
+S1,S-Bench,a,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,25,28,,4608,,1.0,0.0,53.03,ok,recurrent_observer_all_jobs
+S1,S-Bench,a,uppaal,swta_ctpn,F,,,,,,,,,3,5,"[3, 5]",3,5,"[3, 5]",,28,28,,19520,,74.09,0.0,74.09,ok,swta_ctpn_ok
+S1,S-Bench,a,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,28,28,,19512,,81.59,0.0,81.59,ok,swta_ctpn_ok
+S2,S-Bench,b,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,23,27,13572,10240,0.3751,6.78,10.0,50.44,ok,
+S2,S-Bench,b,ptpn,raw_dbm+path_lp,B,0.0,0,8.0,0.0,8.0,6,8,"[6, 8]",6,8,"[6, 8]",6,8,"[6, 8]",True,23,27,13572,10240,0.3751,6.78,10.0,50.44,ok,
+S2,S-Bench,b,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,12,"[8, 12]",8,8,"[8, 8]",True,23,27,13572,10240,0.3751,6.78,10.0,50.44,ok,lp_tightened_dbm:12->8
+S2,S-Bench,b,ptpn,raw_dbm+path_lp,D,4.0,4,8.0,0.0,8.0,8,8,"[8, 8]",8,12,"[8, 12]",8,12,"[8, 12]",False,23,27,13572,10240,0.3751,6.78,10.0,50.44,ok,
+S2,S-Bench,b,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,28,36,"[28, 36]",28,38,"[28, 38]",28,36,"[28, 36]",True,23,27,13572,10240,0.3751,6.78,10.0,50.44,ok,lp_tightened_dbm:38->36
+S2,S-Bench,b,ptpn,raw_dbm+path_lp,F,8.0,8,3.0,0.0,3.0,3,3,"[3, 3]",3,11,"[3, 11]",3,11,"[3, 11]",True,23,27,13572,10240,0.3751,6.78,10.0,50.44,ok,
+S2,S-Bench,b,romeo,swtpn_resume,F,,,,,,,,,3,11,"[3, 11]",3,11,"[3, 11]",,22,25,,6912,,35.85,0.0,35.85,ok,leadsto_verified=True; per_job_observer_release_to_done
+S2,S-Bench,b,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,22,25,,6912,,35.85,0.0,35.85,ok,leadsto_verified=True; per_job_observer_release_to_done
+S2,S-Bench,b,tina,swtpn_S,F,,,,,,,,,3,11,"[3, 11]",3,11,"[3, 11]",,22,25,,4608,,1.0,0.0,55.5,ok,recurrent_observer_all_jobs
+S2,S-Bench,b,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,22,25,,4608,,1.0,0.0,55.5,ok,recurrent_observer_all_jobs
+S2,S-Bench,b,uppaal,swta_ctpn,F,,,,,,,,,3,11,"[3, 11]",3,11,"[3, 11]",,27,27,,19512,,60.47,0.0,60.47,ok,swta_ctpn_ok
+S2,S-Bench,b,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,27,27,,19532,,60.98,0.0,60.98,ok,swta_ctpn_ok
+S3,S-Bench,c,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,23,27,13572,10244,0.344,5.72,10.0,48.99,ok,
+S3,S-Bench,c,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,23,27,13572,10244,0.344,5.72,10.0,48.99,ok,
+S3,S-Bench,c,ptpn,raw_dbm+path_lp,C,0.0,0,9.0,0.0,9.0,7,9,"[7, 9]",7,11,"[7, 11]",7,9,"[7, 9]",True,23,27,13572,10244,0.344,5.72,10.0,48.99,ok,lp_tightened_dbm:11->9
+S3,S-Bench,c,ptpn,raw_dbm+path_lp,D,4.0,4,8.0,0.0,8.0,8,8,"[8, 8]",8,12,"[8, 12]",8,12,"[8, 12]",True,23,27,13572,10244,0.344,5.72,10.0,48.99,ok,
+S3,S-Bench,c,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,9.0,37.0,28,37,"[28, 37]",28,37,"[28, 37]",28,37,"[28, 37]",True,23,27,13572,10244,0.344,5.72,10.0,48.99,ok,
+S3,S-Bench,c,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",3,8,"[3, 8]",3,8,"[3, 8]",True,23,27,13572,10244,0.344,5.72,10.0,48.99,ok,
+S3,S-Bench,c,romeo,swtpn_resume,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,27,31,,6912,,19.03,0.0,19.03,ok,leadsto_verified=True; per_job_observer_release_to_done
+S3,S-Bench,c,romeo,swtpn_resume,C,,,,,,,,,7,9,"[7, 9]",7,9,"[7, 9]",,27,31,,6912,,19.03,0.0,19.03,ok,leadsto_verified=True; per_job_observer_release_to_done
+S3,S-Bench,c,tina,swtpn_S,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,23,27,,4608,,2.0,0.0,420.43,ok,recurrent_observer_all_jobs
+S3,S-Bench,c,tina,swtpn_S,C,,,,,,,,,7,9,"[7, 9]",7,9,"[7, 9]",,23,27,,4608,,2.0,0.0,420.43,ok,recurrent_observer_all_jobs
+S3,S-Bench,c,uppaal,swta_ctpn,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,27,27,,19512,,63.8,0.0,63.8,ok,swta_ctpn_ok
+S3,S-Bench,c,uppaal,swta_ctpn,C,,,,,,,,,7,9,"[7, 9]",7,9,"[7, 9]",,27,27,,19528,,61.99,0.0,61.99,ok,swta_ctpn_ok
+S4,S-Bench,d,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,9,"[8, 9]",8,8,"[8, 8]",True,33,37,16336,10244,0.3595,6.25,0.0,39.63,ok,lp_tightened_dbm:9->8
+S4,S-Bench,d,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,6,"[5, 6]",5,5,"[5, 5]",True,33,37,16336,10244,0.3595,6.25,0.0,39.63,ok,lp_tightened_dbm:6->5
+S4,S-Bench,d,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,9,"[8, 9]",8,8,"[8, 8]",True,33,37,16336,10244,0.3595,6.25,0.0,39.63,ok,lp_tightened_dbm:9->8
+S4,S-Bench,d,ptpn,raw_dbm+path_lp,D,3.0,3,9.0,0.0,9.0,7,9,"[7, 9]",7,12,"[7, 12]",7,12,"[7, 12]",True,33,37,16336,10244,0.3595,6.25,0.0,39.63,ok,
+S4,S-Bench,d,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,28,36,"[28, 36]",28,37,"[28, 37]",28,36,"[28, 36]",True,33,37,16336,10244,0.3595,6.25,0.0,39.63,ok,lp_tightened_dbm:37->36
+S4,S-Bench,d,ptpn,raw_dbm+path_lp,F,6.0,6,3.0,0.0,3.0,3,3,"[3, 3]",3,9,"[3, 9]",3,9,"[3, 9]",True,33,37,16336,10244,0.3595,6.25,0.0,39.63,ok,
+S4,S-Bench,d,romeo,swtpn_resume,F,,,,,,,,,3,9,"[3, 9]",3,9,"[3, 9]",,33,37,,6912,,18.48,0.0,18.48,ok,leadsto_verified=True; per_job_observer_release_to_done
+S4,S-Bench,d,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,33,37,,6912,,18.48,0.0,18.48,ok,leadsto_verified=True; per_job_observer_release_to_done
+S4,S-Bench,d,tina,swtpn_S,F,,,,,,,,,3,9,"[3, 9]",3,9,"[3, 9]",,33,37,,4608,,1.0,0.0,44.06,ok,recurrent_observer_all_jobs
+S4,S-Bench,d,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,33,37,,4608,,1.0,0.0,44.06,ok,recurrent_observer_all_jobs
+S4,S-Bench,d,uppaal,swta_ctpn,F,,,,,,,,,3,9,"[3, 9]",3,9,"[3, 9]",,36,36,,19536,,61.57,0.0,61.57,ok,swta_ctpn_ok
+S4,S-Bench,d,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,36,36,,19524,,77.43,0.0,77.43,ok,swta_ctpn_ok
+S5,S-Bench,e,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,26,34,15644,10244,0.3597,6.09,10.0,40.91,ok,
+S5,S-Bench,e,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,26,34,15644,10244,0.3597,6.09,10.0,40.91,ok,
+S5,S-Bench,e,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,22,"[8, 22]",8,8,"[8, 8]",True,26,34,15644,10244,0.3597,6.09,10.0,40.91,ok,lp_tightened_dbm:22->8
+S5,S-Bench,e,ptpn,raw_dbm+path_lp,D,4.0,4,8.0,0.0,8.0,8,8,"[8, 8]",8,12,"[8, 12]",8,12,"[8, 12]",True,26,34,15644,10244,0.3597,6.09,10.0,40.91,ok,
+S5,S-Bench,e,ptpn,raw_dbm+path_lp,E,0.0,0,30.0,8.0,38.0,20,38,"[20, 38]",20,38,"[20, 38]",20,38,"[20, 38]",True,26,34,15644,10244,0.3597,6.09,10.0,40.91,ok,
+S5,S-Bench,e,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",3,8,"[3, 8]",3,8,"[3, 8]",True,26,34,15644,10244,0.3597,6.09,10.0,40.91,ok,
+S5,S-Bench,e,romeo,swtpn_resume,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,27,31,,6912,,17.35,0.0,17.35,ok,leadsto_verified=True; per_job_observer_release_to_done
+S5,S-Bench,e,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,27,31,,6912,,17.35,0.0,17.35,ok,leadsto_verified=True; per_job_observer_release_to_done
+S5,S-Bench,e,tina,swtpn_S,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,26,34,,4352,,1.0,0.0,45.96,ok,recurrent_observer_all_jobs
+S5,S-Bench,e,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,26,34,,4352,,1.0,0.0,45.96,ok,recurrent_observer_all_jobs
+S5,S-Bench,e,uppaal,swta_ctpn,F,,,,,,,,,3,8,"[3, 8]",3,8,"[3, 8]",,30,30,,19528,,60.87,0.0,60.87,ok,swta_ctpn_ok
+S5,S-Bench,e,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,30,30,,19532,,64.81,0.0,64.81,ok,swta_ctpn_ok
+S6,S-Bench,f,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,22,25,12748,10240,0.3378,5.61,0.0,44.24,ok,
+S6,S-Bench,f,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,22,25,12748,10240,0.3378,5.61,0.0,44.24,ok,
+S6,S-Bench,f,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,22,25,12748,10240,0.3378,5.61,0.0,44.24,ok,
+S6,S-Bench,f,ptpn,raw_dbm+path_lp,D,2.0,2,8.0,0.0,8.0,8,8,"[8, 8]",8,10,"[8, 10]",8,10,"[8, 10]",True,22,25,12748,10240,0.3378,5.61,0.0,44.24,ok,
+S6,S-Bench,f,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,28,36,"[28, 36]",28,38,"[28, 38]",28,36,"[28, 36]",True,22,25,12748,10240,0.3378,5.61,0.0,44.24,ok,lp_tightened_dbm:38->36
+S6,S-Bench,f,ptpn,raw_dbm+path_lp,F,5.0,5,12.0,0.0,12.0,10,12,"[10, 12]",10,17,"[10, 17]",10,17,"[10, 17]",True,22,25,12748,10240,0.3378,5.61,0.0,44.24,ok,
+S6,S-Bench,f,romeo,swtpn_resume,F,,,,,,,,,10,17,"[10, 17]",10,17,"[10, 17]",,22,25,,6912,,16.16,0.0,16.16,ok,leadsto_verified=True; per_job_observer_release_to_done
+S6,S-Bench,f,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,22,25,,6912,,16.16,0.0,16.16,ok,leadsto_verified=True; per_job_observer_release_to_done
+S6,S-Bench,f,tina,swtpn_S,F,,,,,,,,,10,17,"[10, 17]",10,17,"[10, 17]",,22,25,,4608,,1.0,0.0,43.41,ok,recurrent_observer_all_jobs
+S6,S-Bench,f,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,22,25,,4608,,1.0,0.0,43.41,ok,recurrent_observer_all_jobs
+S6,S-Bench,f,uppaal,swta_ctpn,F,,,,,,,,,10,17,"[10, 17]",10,17,"[10, 17]",,26,26,,19512,,77.41,0.0,77.41,ok,swta_ctpn_ok
+S6,S-Bench,f,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,26,26,,19524,,125.64,0.0,125.64,ok,swta_ctpn_ok
+T1,T-Bench,d-100,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,12,15,10208,10240,0.3194,4.07,10.0,44.14,ok,
+T1,T-Bench,d-100,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,12,15,10208,10240,0.3194,4.07,10.0,44.14,ok,
+T1,T-Bench,d-100,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,12,15,10208,10240,0.3194,4.07,10.0,44.14,ok,
+T1,T-Bench,d-100,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,12,15,10208,10240,0.3194,4.07,10.0,44.14,ok,
+T1,T-Bench,d-100,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,12,15,10208,10240,0.3194,4.07,10.0,44.14,ok,
+T1,T-Bench,d-100,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,12,15,10208,10240,0.3194,4.07,10.0,44.14,ok,
+T1,T-Bench,d-100,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,32,33,,1738752,,652.41,520.0,652.41,ok,upper_point_deterministic_match
+T1,T-Bench,d-100,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,32,33,,1738752,,554.32,500.0,554.32,ok,upper_point_deterministic_match
+T1,T-Bench,d-100,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,20,24,,6912,,35.76,0.0,35.76,ok,leadsto_verified=True; per_job_observer_release_to_done
+T1,T-Bench,d-100,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,20,24,,6912,,35.76,0.0,35.76,ok,leadsto_verified=True; per_job_observer_release_to_done
+T1,T-Bench,d-100,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,12,15,,4352,,0.0,0.0,83.52,ok,recurrent_observer_all_jobs
+T1,T-Bench,d-100,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,12,15,,4352,,0.0,0.0,83.52,ok,recurrent_observer_all_jobs
+T1,T-Bench,d-100,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,18,18,,19488,,63.13,0.0,63.13,ok,swta_ctpn_ok
+T1,T-Bench,d-100,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,18,18,,19512,,62.54,0.0,62.54,ok,swta_ctpn_ok
+T2,T-Bench,d-500,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,28,30,13052,10500,0.3623,4.37,0.0,239.06,ok,
+T2,T-Bench,d-500,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,28,30,13052,10500,0.3623,4.37,0.0,239.06,ok,
+T2,T-Bench,d-500,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,28,30,13052,10500,0.3623,4.37,0.0,239.06,ok,
+T2,T-Bench,d-500,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,28,30,13052,10500,0.3623,4.37,0.0,239.06,ok,
+T2,T-Bench,d-500,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,28,30,13052,10500,0.3623,4.37,0.0,239.06,ok,
+T2,T-Bench,d-500,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,28,30,13052,10500,0.3623,4.37,0.0,239.06,ok,
+T2,T-Bench,d-500,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,72,73,,1738752,,786.26,650.0,786.26,ok,upper_point_deterministic_match
+T2,T-Bench,d-500,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,72,73,,1738496,,649.93,520.0,649.93,ok,upper_point_deterministic_match
+T2,T-Bench,d-500,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,51,55,,6912,,20.79,0.0,20.79,ok,leadsto_verified=True; per_job_observer_release_to_done
+T2,T-Bench,d-500,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,51,55,,6912,,20.79,0.0,20.79,ok,leadsto_verified=True; per_job_observer_release_to_done
+T2,T-Bench,d-500,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,28,30,,4352,,1.0,0.0,96.13,ok,recurrent_observer_all_jobs
+T2,T-Bench,d-500,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,28,30,,4352,,1.0,0.0,96.13,ok,recurrent_observer_all_jobs
+T2,T-Bench,d-500,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,48,48,,19516,,89.34,0.0,89.34,ok,swta_ctpn_ok
+T2,T-Bench,d-500,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,48,48,,19500,,75.53,0.0,75.53,ok,swta_ctpn_ok
+T3,T-Bench,d-1000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,48,50,16368,10756,0.4007,4.72,10.0,199.18,ok,
+T3,T-Bench,d-1000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,48,50,16368,10756,0.4007,4.72,10.0,199.18,ok,
+T3,T-Bench,d-1000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,48,50,16368,10756,0.4007,4.72,10.0,199.18,ok,
+T3,T-Bench,d-1000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,48,50,16368,10756,0.4007,4.72,10.0,199.18,ok,
+T3,T-Bench,d-1000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,48,50,16368,10756,0.4007,4.72,10.0,199.18,ok,
+T3,T-Bench,d-1000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,48,50,16368,10756,0.4007,4.72,10.0,199.18,ok,
+T3,T-Bench,d-1000,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,122,123,,1738752,,578.69,530.0,578.69,ok,upper_point_deterministic_match
+T3,T-Bench,d-1000,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,122,123,,1738752,,581.06,530.0,581.06,ok,upper_point_deterministic_match
+T3,T-Bench,d-1000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,91,95,,7168,,46.38,0.0,46.38,ok,leadsto_verified=True; per_job_observer_release_to_done
+T3,T-Bench,d-1000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,91,95,,7168,,46.38,0.0,46.38,ok,leadsto_verified=True; per_job_observer_release_to_done
+T3,T-Bench,d-1000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,48,50,,4608,,1.0,0.0,143.19,ok,recurrent_observer_all_jobs
+T3,T-Bench,d-1000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,48,50,,4608,,1.0,0.0,143.19,ok,recurrent_observer_all_jobs
+T3,T-Bench,d-1000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,88,88,,19560,,75.5,0.0,75.5,ok,swta_ctpn_ok
+T3,T-Bench,d-1000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,88,88,,19524,,74.87,0.0,74.87,ok,swta_ctpn_ok
+T4,T-Bench,d-2000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,88,90,23000,11524,0.4755,6.95,20.0,100.92,ok,
+T4,T-Bench,d-2000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,88,90,23000,11524,0.4755,6.95,20.0,100.92,ok,
+T4,T-Bench,d-2000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,88,90,23000,11524,0.4755,6.95,20.0,100.92,ok,
+T4,T-Bench,d-2000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,88,90,23000,11524,0.4755,6.95,20.0,100.92,ok,
+T4,T-Bench,d-2000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,88,90,23000,11524,0.4755,6.95,20.0,100.92,ok,
+T4,T-Bench,d-2000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,88,90,23000,11524,0.4755,6.95,20.0,100.92,ok,
+T4,T-Bench,d-2000,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,222,223,,1738752,,889.63,800.0,889.63,ok,upper_point_deterministic_match
+T4,T-Bench,d-2000,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,222,223,,1739008,,608.68,540.0,608.68,ok,upper_point_deterministic_match
+T4,T-Bench,d-2000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,171,175,,7424,,26.78,10.0,26.78,ok,leadsto_verified=True; per_job_observer_release_to_done
+T4,T-Bench,d-2000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,171,175,,7424,,26.78,10.0,26.78,ok,leadsto_verified=True; per_job_observer_release_to_done
+T4,T-Bench,d-2000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,88,90,,4608,,1.0,0.0,52.05,ok,recurrent_observer_all_jobs
+T4,T-Bench,d-2000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,88,90,,4608,,1.0,0.0,52.05,ok,recurrent_observer_all_jobs
+T4,T-Bench,d-2000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,168,168,,19632,,62.24,0.0,62.24,ok,swta_ctpn_ok
+T4,T-Bench,d-2000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,168,168,,19616,,63.78,0.0,63.78,ok,swta_ctpn_ok
+T5,T-Bench,d-3000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,128,130,26560,11776,0.4842,9.14,10.0,92.27,ok,
+T5,T-Bench,d-3000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,128,130,26560,11776,0.4842,9.14,10.0,92.27,ok,
+T5,T-Bench,d-3000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,128,130,26560,11776,0.4842,9.14,10.0,92.27,ok,
+T5,T-Bench,d-3000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,128,130,26560,11776,0.4842,9.14,10.0,92.27,ok,
+T5,T-Bench,d-3000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,128,130,26560,11776,0.4842,9.14,10.0,92.27,ok,
+T5,T-Bench,d-3000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,128,130,26560,11776,0.4842,9.14,10.0,92.27,ok,
+T5,T-Bench,d-3000,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,322,323,,1738496,,827.41,770.0,827.41,ok,upper_point_deterministic_match
+T5,T-Bench,d-3000,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,322,323,,1739008,,707.32,630.0,707.32,ok,upper_point_deterministic_match
+T5,T-Bench,d-3000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,251,255,,7680,,69.9,10.0,69.9,ok,leadsto_verified=True; per_job_observer_release_to_done
+T5,T-Bench,d-3000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,251,255,,7680,,69.9,10.0,69.9,ok,leadsto_verified=True; per_job_observer_release_to_done
+T5,T-Bench,d-3000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,128,130,,4736,,2.0,0.0,186.19,ok,recurrent_observer_all_jobs
+T5,T-Bench,d-3000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,128,130,,4736,,2.0,0.0,186.19,ok,recurrent_observer_all_jobs
+T5,T-Bench,d-3000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,248,248,,19712,,77.61,0.0,77.61,ok,swta_ctpn_ok
+T5,T-Bench,d-3000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,248,248,,19608,,69.74,0.0,69.74,ok,swta_ctpn_ok
+T6,T-Bench,d-4000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,168,170,36264,12764,0.5605,13.75,20.0,76.11,ok,
+T6,T-Bench,d-4000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,168,170,36264,12764,0.5605,13.75,20.0,76.11,ok,
+T6,T-Bench,d-4000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,168,170,36264,12764,0.5605,13.75,20.0,76.11,ok,
+T6,T-Bench,d-4000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,168,170,36264,12764,0.5605,13.75,20.0,76.11,ok,
+T6,T-Bench,d-4000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,168,170,36264,12764,0.5605,13.75,20.0,76.11,ok,
+T6,T-Bench,d-4000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,168,170,36264,12764,0.5605,13.75,20.0,76.11,ok,
+T6,T-Bench,d-4000,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,422,423,,1739008,,887.87,760.0,887.87,ok,upper_point_deterministic_match
+T6,T-Bench,d-4000,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,422,423,,1739008,,559.73,530.0,559.73,ok,upper_point_deterministic_match
+T6,T-Bench,d-4000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,331,335,,8192,,96.64,20.0,96.64,ok,leadsto_verified=True; per_job_observer_release_to_done
+T6,T-Bench,d-4000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,331,335,,8192,,96.64,20.0,96.64,ok,leadsto_verified=True; per_job_observer_release_to_done
+T6,T-Bench,d-4000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,168,170,,4688,,2.0,0.0,149.62,ok,recurrent_observer_all_jobs
+T6,T-Bench,d-4000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,168,170,,4688,,2.0,0.0,149.62,ok,recurrent_observer_all_jobs
+T6,T-Bench,d-4000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,328,328,,19740,,77.19,0.0,77.19,ok,swta_ctpn_ok
+T6,T-Bench,d-4000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,328,328,,19648,,80.4,0.0,80.4,ok,swta_ctpn_ok
+T7,T-Bench,d-10000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,408,410,69912,25292,0.9173,63.0,120.0,242.65,ok,
+T7,T-Bench,d-10000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,408,410,69912,25292,0.9173,63.0,120.0,242.65,ok,
+T7,T-Bench,d-10000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,408,410,69912,25292,0.9173,63.0,120.0,242.65,ok,
+T7,T-Bench,d-10000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,408,410,69912,25292,0.9173,63.0,120.0,242.65,ok,
+T7,T-Bench,d-10000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",True,408,410,69912,25292,0.9173,63.0,120.0,242.65,ok,
+T7,T-Bench,d-10000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",True,408,410,69912,25292,0.9173,63.0,120.0,242.65,ok,
+T7,T-Bench,d-10000,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,1022,1023,,1739264,,825.55,730.0,825.55,ok,upper_point_deterministic_match
+T7,T-Bench,d-10000,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,1022,1023,,1739776,,552.65,520.0,552.65,ok,upper_point_deterministic_match
+T7,T-Bench,d-10000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,811,815,,9984,,110.73,70.0,110.73,ok,leadsto_verified=True; per_job_observer_release_to_done
+T7,T-Bench,d-10000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,811,815,,9984,,110.73,70.0,110.73,ok,leadsto_verified=True; per_job_observer_release_to_done
+T7,T-Bench,d-10000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,408,410,,5360,,6.0,0.0,320.81,ok,recurrent_observer_all_jobs
+T7,T-Bench,d-10000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,408,410,,5360,,6.0,0.0,320.81,ok,recurrent_observer_all_jobs
+T7,T-Bench,d-10000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,808,808,,19804,,87.55,0.0,87.55,ok,swta_ctpn_ok
+T7,T-Bench,d-10000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,808,808,,19768,,81.19,0.0,81.19,ok,swta_ctpn_ok
+T8,T-Bench,d-30000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,1208,1210,214840,10756,1.8511,8.83,10.0,85.02,ok,
+T8,T-Bench,d-30000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,1208,1210,214840,10756,1.8511,8.83,10.0,85.02,ok,
+T8,T-Bench,d-30000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,1208,1210,214840,10756,1.8511,8.83,10.0,85.02,ok,
+T8,T-Bench,d-30000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",False,1208,1210,214840,10756,1.8511,8.83,10.0,85.02,ok,
+T8,T-Bench,d-30000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",False,1208,1210,214840,10756,1.8511,8.83,10.0,85.02,ok,
+T8,T-Bench,d-30000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",False,1208,1210,214840,10756,1.8511,8.83,10.0,85.02,ok,
+T8,T-Bench,d-30000,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,3022,3023,,1741568,,5849.25,5780.0,5849.25,ok,upper_point_deterministic_match
+T8,T-Bench,d-30000,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,3022,3023,,1741568,,816.44,620.0,816.44,ok,upper_point_deterministic_match
+T8,T-Bench,d-30000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2411,2415,,16640,,570.85,490.0,570.85,ok,leadsto_verified=True; per_job_observer_release_to_done
+T8,T-Bench,d-30000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2411,2415,,16640,,570.85,490.0,570.85,ok,leadsto_verified=True; per_job_observer_release_to_done
+T8,T-Bench,d-30000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,1208,1210,,7076,,10.0,10.0,50.76,ok,recurrent_observer_all_jobs
+T8,T-Bench,d-30000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,1208,1210,,7076,,10.0,10.0,50.76,ok,recurrent_observer_all_jobs
+T8,T-Bench,d-30000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2408,2408,,20060,,133.38,15.0,133.38,ok,swta_ctpn_ok
+T8,T-Bench,d-30000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2408,2408,,19972,,156.74,15.0,156.74,ok,swta_ctpn_ok
+T9,T-Bench,d-50000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,2008,2010,286040,11012,2.8448,10.16,20.0,74.42,ok,
+T9,T-Bench,d-50000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,2008,2010,286040,11012,2.8448,10.16,20.0,74.42,ok,
+T9,T-Bench,d-50000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,2008,2010,286040,11012,2.8448,10.16,20.0,74.42,ok,
+T9,T-Bench,d-50000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",False,2008,2010,286040,11012,2.8448,10.16,20.0,74.42,ok,
+T9,T-Bench,d-50000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",False,2008,2010,286040,11012,2.8448,10.16,20.0,74.42,ok,
+T9,T-Bench,d-50000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",False,2008,2010,286040,11012,2.8448,10.16,20.0,74.42,ok,
+T9,T-Bench,d-50000,ptopner,upper_point,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,5022,5023,,1743360,,27061.78,26840.0,27061.78,ok,upper_point_deterministic_match
+T9,T-Bench,d-50000,ptopner,upper_point,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,5022,5023,,1743360,,1127.76,770.0,1127.76,ok,upper_point_deterministic_match
+T9,T-Bench,d-50000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,4011,4015,,23296,,1212.36,1160.0,1212.36,ok,leadsto_verified=True; per_job_observer_release_to_done
+T9,T-Bench,d-50000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,4011,4015,,23296,,1212.36,1160.0,1212.36,ok,leadsto_verified=True; per_job_observer_release_to_done
+T9,T-Bench,d-50000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2008,2010,,8732,,16.0,10.0,76.94,ok,recurrent_observer_all_jobs
+T9,T-Bench,d-50000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2008,2010,,8732,,16.0,10.0,76.94,ok,recurrent_observer_all_jobs
+T9,T-Bench,d-50000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,4008,4008,,20284,,119.67,46.0,119.67,ok,swta_ctpn_ok
+T9,T-Bench,d-50000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,4008,4008,,20112,,119.25,46.0,119.25,ok,swta_ctpn_ok
+T10,T-Bench,d-70000,ptpn,raw_dbm+path_lp,A,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,2808,2810,455544,11520,3.9848,11.68,20.0,96.97,ok,
+T10,T-Bench,d-70000,ptpn,raw_dbm+path_lp,B,0.0,0,5.0,0.0,5.0,5,5,"[5, 5]",5,5,"[5, 5]",5,5,"[5, 5]",True,2808,2810,455544,11520,3.9848,11.68,20.0,96.97,ok,
+T10,T-Bench,d-70000,ptpn,raw_dbm+path_lp,C,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",True,2808,2810,455544,11520,3.9848,11.68,20.0,96.97,ok,
+T10,T-Bench,d-70000,ptpn,raw_dbm+path_lp,D,0.0,0,8.0,0.0,8.0,8,8,"[8, 8]",8,8,"[8, 8]",8,8,"[8, 8]",False,2808,2810,455544,11520,3.9848,11.68,20.0,96.97,ok,
+T10,T-Bench,d-70000,ptpn,raw_dbm+path_lp,E,0.0,0,28.0,8.0,36.0,36,36,"[36, 36]",36,36,"[36, 36]",36,36,"[36, 36]",False,2808,2810,455544,11520,3.9848,11.68,20.0,96.97,ok,
+T10,T-Bench,d-70000,ptpn,raw_dbm+path_lp,F,5.0,5,3.0,0.0,3.0,3,3,"[3, 3]",8,8,"[8, 8]",8,8,"[8, 8]",False,2808,2810,455544,11520,3.9848,11.68,20.0,96.97,ok,
+T10,T-Bench,d-70000,ptopner,upper_point,F,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45068.33,0.0,45068.33,timeout,ptopner_timeout_45s
+T10,T-Bench,d-70000,ptopner,upper_point,C,,,,,,,,,unknown,unknown,,unknown,unknown,,,,,,0,,45068.33,0.0,45068.33,timeout,ptopner_state_explosion_timeout_on_same_net
+T10,T-Bench,d-70000,romeo,swtpn_resume,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,5611,5615,,29696,,2178.86,2120.0,2178.86,ok,leadsto_verified=True; per_job_observer_release_to_done
+T10,T-Bench,d-70000,romeo,swtpn_resume,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,5611,5615,,29696,,2178.86,2120.0,2178.86,ok,leadsto_verified=True; per_job_observer_release_to_done
+T10,T-Bench,d-70000,tina,swtpn_S,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2808,2810,,10632,,21.0,10.0,72.81,ok,recurrent_observer_all_jobs
+T10,T-Bench,d-70000,tina,swtpn_S,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,2808,2810,,10632,,21.0,10.0,72.81,ok,recurrent_observer_all_jobs
+T10,T-Bench,d-70000,uppaal,swta_ctpn,F,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,5608,5608,,20424,,149.96,78.0,149.96,ok,swta_ctpn_ok
+T10,T-Bench,d-70000,uppaal,swta_ctpn,C,,,,,,,,,8,8,"[8, 8]",8,8,"[8, 8]",,5608,5608,,20340,,188.38,62.0,188.38,ok,swta_ctpn_ok

@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE nta PUBLIC '-//Uppaal Team//DTD Flat System 1.6//EN' 'http://www.it.uu.se/research/group/darts/uppaal/flat-1_6.dtd'>
+<nta>
+	<declaration>
+// Equivalent Stopwatch Timed Automata (SWTA) for hw_jitter_cancel.json
+// Single core (CPU 0), Fixed-Priority Preemptive Scheduling:
+//   H1 (prio 99, [2,2], period 20, offset 1, jitter 2)
+//   H2 (prio 98, [3,3], period 20, offset 6)
+//   L  (prio 96, [6,6], one-shot at t=0, deadline 11)
+
+const int PRIO_NONE = 0;
+const int PRIO_L = 96;
+const int PRIO_H2 = 98;
+const int PRIO_H1 = 99;
+
+bool readyH1 = false;
+bool readyH2 = false;
+bool readyL = true;
+
+int highest_prio() {
+  if (readyH1) return PRIO_H1;
+  if (readyH2) return PRIO_H2;
+  if (readyL) return PRIO_L;
+  return PRIO_NONE;
+}
+</declaration>
+	<template>
+		<name>TaskH1</name>
+		<declaration>
+clock cH1;
+clock execH1;
+</declaration>
+		<location id="id0" x="0" y="0">
+			<name>InitOffset</name>
+			<label kind="invariant">cH1 &lt;= 3 &amp;&amp; execH1' == 0</label>
+		</location>
+		<location id="id1" x="180" y="0">
+			<name>WaitPeriod</name>
+			<label kind="invariant">cH1 &lt;= 20 &amp;&amp; execH1' == 0</label>
+		</location>
+		<location id="id2" x="180" y="-120">
+			<name>Jitter</name>
+			<label kind="invariant">cH1 &lt;= 2 &amp;&amp; execH1' == 0</label>
+		</location>
+		<location id="id3" x="360" y="0">
+			<name>Ready</name>
+			<label kind="invariant">execH1' == (highest_prio() == PRIO_H1 ? 1 : 0) &amp;&amp; execH1 &lt;= 2</label>
+		</location>
+		<init ref="id0"/>
+		<transition id="t0">
+			<source ref="id0"/>
+			<target ref="id3"/>
+			<label kind="guard">cH1 &gt;= 1</label>
+			<label kind="assignment">cH1 = 0, execH1 = 0, readyH1 = true</label>
+			<nail x="180" y="80"/>
+		</transition>
+		<transition id="t1">
+			<source ref="id3"/>
+			<target ref="id1"/>
+			<label kind="guard">highest_prio() == PRIO_H1 &amp;&amp; execH1 &gt;= 2</label>
+			<label kind="assignment">readyH1 = false</label>
+		</transition>
+		<transition id="t2">
+			<source ref="id1"/>
+			<target ref="id2"/>
+			<label kind="guard">cH1 == 20</label>
+			<label kind="assignment">cH1 = 0</label>
+		</transition>
+		<transition id="t3">
+			<source ref="id2"/>
+			<target ref="id3"/>
+			<label kind="assignment">cH1 = 0, execH1 = 0, readyH1 = true</label>
+		</transition>
+	</template>
+	<template>
+		<name>TaskH2</name>
+		<declaration>
+clock cH2;
+clock execH2;
+</declaration>
+		<location id="id4" x="0" y="0">
+			<name>InitOffset</name>
+			<label kind="invariant">cH2 &lt;= 6 &amp;&amp; execH2' == 0</label>
+		</location>
+		<location id="id5" x="180" y="0">
+			<name>WaitPeriod</name>
+			<label kind="invariant">cH2 &lt;= 20 &amp;&amp; execH2' == 0</label>
+		</location>
+		<location id="id6" x="360" y="0">
+			<name>Ready</name>
+			<label kind="invariant">execH2' == (highest_prio() == PRIO_H2 ? 1 : 0) &amp;&amp; execH2 &lt;= 3</label>
+		</location>
+		<init ref="id4"/>
+		<transition id="t4">
+			<source ref="id4"/>
+			<target ref="id6"/>
+			<label kind="guard">cH2 == 6</label>
+			<label kind="assignment">cH2 = 0, execH2 = 0, readyH2 = true</label>
+			<nail x="180" y="80"/>
+		</transition>
+		<transition id="t5">
+			<source ref="id6"/>
+			<target ref="id5"/>
+			<label kind="guard">highest_prio() == PRIO_H2 &amp;&amp; execH2 &gt;= 3</label>
+			<label kind="assignment">readyH2 = false</label>
+		</transition>
+		<transition id="t6">
+			<source ref="id5"/>
+			<target ref="id6"/>
+			<label kind="guard">cH2 == 20</label>
+			<label kind="assignment">cH2 = 0, execH2 = 0, readyH2 = true</label>
+		</transition>
+	</template>
+	<template>
+		<name>TaskL</name>
+		<declaration>
+clock execL;
+clock respL;
+</declaration>
+		<location id="id8" x="0" y="0">
+			<name>Active</name>
+			<label kind="invariant">execL' == (highest_prio() == PRIO_L ? 1 : 0) &amp;&amp; execL &lt;= 6</label>
+		</location>
+		<location id="id9" x="220" y="0">
+			<name>Done</name>
+			<label kind="invariant">execL' == 0 &amp;&amp; respL' == 0</label>
+		</location>
+		<init ref="id8"/>
+		<transition id="t8">
+			<source ref="id8"/>
+			<target ref="id9"/>
+			<label kind="guard">highest_prio() == PRIO_L &amp;&amp; execL &gt;= 6</label>
+			<label kind="assignment">readyL = false</label>
+		</transition>
+	</template>
+	<system>system TaskH1, TaskH2, TaskL;</system>
+	<queries>
+		<query><formula>A[] not deadlock</formula><comment></comment></query>
+		<query><formula>A[] (TaskL.Done imply TaskL.respL &lt;= 11)</formula><comment></comment></query>
+		<query><formula>A[] (TaskL.Done imply TaskL.respL &lt;= 13)</formula><comment></comment></query>
+		<query><formula>sup{TaskL.Done}: TaskL.respL</formula><comment></comment></query>
+		<query><formula>inf{TaskL.Done}: TaskL.respL</formula><comment></comment></query>
+	</queries>
+</nta>

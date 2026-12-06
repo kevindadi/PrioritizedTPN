@@ -41,8 +41,11 @@ paper/
 # Benchmark models for external tool comparisons (e.g. PToPNer .ppn) are tracked.
 !benchmarks/**/*.ppn
 !benchmarks/hw_comparison/**/*.json
-!benchmarks/round2_evaluation/**/*.json
-!benchmarks/supp_experiments/**/*.json
+!benchmarks/round3_evaluation/**/*.json
+
+# Generated archives and temporary evaluation caches stay untracked.
+*.tar.gz
+benchmarks/round3_evaluation/.cache/
 
 # External tool installations placed under benchmarks/tools/<tool>/ remain untracked.
 benchmarks/tools/*/*

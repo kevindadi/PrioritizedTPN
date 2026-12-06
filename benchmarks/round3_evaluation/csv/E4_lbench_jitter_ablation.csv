@@ -1,0 +1,6 @@
+bench_id,name,tasks,cores,target,formal_clock_slots,max_active_clocks,scg_classes,scg_edges,scg_table_bytes,ptpn_rss_kb,engine_scg_ms,engine_dbm_ms,engine_local_lp_ms,engine_full_lp_ms,raw_dbm_min,raw_dbm_max,local_lp_max,full_lp_min,full_lp_max,prefix_verified,ptpn_cpu_ms,ptpn_wall_ms,ptpn_status,uppaal_min,uppaal_max,uppaal_states,uppaal_rss_kb,uppaal_cpu_ms,uppaal_wall_ms,uppaal_status
+LJ1,pipeline-20t-4c-jitter,20,4,T19,54,5,94,121,98336,10492,0.54,0.0003,0.1777,0.6814,6,15,11,11,11,True,0.0,37.05,ok,6,13,112,20668,0.0,66.22,ok
+LJ2,pipeline-40t-8c-jitter,40,8,T39,105,10,550,920,635640,12060,2.87,0.0005,0.4059,2.06,6,15,11,11,11,True,10.0,43.71,ok,6,13,415,23656,16.0,86.94,ok
+LJ3,pipeline-60t-12c-jitter,60,12,T59,155,14,1307,2842,2086532,15140,11.95,0.0006,0.4934,3.6739,6,15,11,11,11,True,20.0,59.39,ok,6,13,802,28396,47.0,188.53,ok
+LJ4,pipeline-80t-16c-jitter,80,16,T79,206,19,4609,15059,12098492,28724,101.18,0.002,0.5565,7.089,6,15,11,11,11,True,140.0,199.1,ok,6,13,3071,35984,469.0,579.55,ok
+LJ5,pipeline-100t-20c-jitter,100,20,T99,256,23,14362,66381,58898096,84020,666.71,0.0064,0.8025,11.1327,6,15,11,11,11,True,910.0,975.94,ok,6,13,10962,45760,3438.0,3645.67,ok

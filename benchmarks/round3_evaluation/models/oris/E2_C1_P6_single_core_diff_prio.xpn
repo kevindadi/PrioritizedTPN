@@ -1,0 +1,50 @@
+<xpn>
+  <place name="A_ready" marking="0"/>
+  <place name="B_ready" marking="0"/>
+  <place name="C_ready" marking="0"/>
+  <place name="D_ready" marking="0"/>
+  <place name="E_ready" marking="0"/>
+  <place name="F_ready" marking="0"/>
+  <place name="A_per" marking="1"/>
+  <place name="D_per" marking="1"/>
+  <transition name="A_exec" eft="8" lft="8" priority="96"/>
+  <transition name="B_exec" eft="5" lft="5" priority="97"/>
+  <transition name="C_exec" eft="8" lft="8" priority="98"/>
+  <transition name="D_exec" eft="8" lft="8" priority="99"/>
+  <transition name="E_exec" eft="28" lft="28" priority="100"/>
+  <transition name="F_exec" eft="3" lft="3" priority="95"/>
+  <transition name="A_fire" eft="100" lft="100"/>
+  <transition name="D_fire" eft="50" lft="50"/>
+  <pre place="A_ready" transition="A_exec"/>
+  <pre place="B_ready" transition="B_exec"/>
+  <pre place="C_ready" transition="C_exec"/>
+  <pre place="D_ready" transition="D_exec"/>
+  <pre place="E_ready" transition="E_exec"/>
+  <pre place="F_ready" transition="F_exec"/>
+  <pre place="A_per" transition="A_fire"/>
+  <pre place="D_per" transition="D_fire"/>
+  <post transition="A_fire" place="A_per"/>
+  <post transition="A_fire" place="A_ready"/>
+  <post transition="D_fire" place="D_per"/>
+  <post transition="D_fire" place="D_ready"/>
+  <post transition="A_exec" place="B_ready"/>
+  <post transition="B_exec" place="C_ready"/>
+  <post transition="D_exec" place="E_ready"/>
+  <post transition="E_exec" place="C_ready"/>
+  <post transition="D_exec" place="F_ready"/>
+  <inhibitor place="B_ready" transition="A_exec"/>
+  <inhibitor place="C_ready" transition="A_exec"/>
+  <inhibitor place="D_ready" transition="A_exec"/>
+  <inhibitor place="E_ready" transition="A_exec"/>
+  <inhibitor place="C_ready" transition="B_exec"/>
+  <inhibitor place="D_ready" transition="B_exec"/>
+  <inhibitor place="E_ready" transition="B_exec"/>
+  <inhibitor place="D_ready" transition="C_exec"/>
+  <inhibitor place="E_ready" transition="C_exec"/>
+  <inhibitor place="E_ready" transition="D_exec"/>
+  <inhibitor place="A_ready" transition="F_exec"/>
+  <inhibitor place="B_ready" transition="F_exec"/>
+  <inhibitor place="C_ready" transition="F_exec"/>
+  <inhibitor place="D_ready" transition="F_exec"/>
+  <inhibitor place="E_ready" transition="F_exec"/>
+</xpn>

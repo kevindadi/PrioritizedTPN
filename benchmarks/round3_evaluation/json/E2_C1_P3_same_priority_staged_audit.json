@@ -1,0 +1,12 @@
+{
+  "variant_id": "P3",
+  "variant_name": "same_priority",
+  "granularity": "ptpn_staged",
+  "tasks": 6,
+  "periodics": 2,
+  "per_task_structure": "ready -> [0,0] acq -> running -> [wcet] exec -> exit (3P + 2T per task)",
+  "places": 20,
+  "transitions": 14,
+  "total_elements": 34,
+  "cross_task_inh_arcs": 0
+}

@@ -1,0 +1,23 @@
+net C7_separated_lb_vs_starvation_swtpn_S
+pl A_ready (1)
+pl B_ok_ready (0)
+pl B_bad_ready (0)
+pl H_ready (0)
+pl L_ready (0)
+pl H_per (0)
+pl H_off (1)
+tr A_exec [1,1] A_ready -> B_ok_ready B_bad_ready
+tr B_ok_exec [1,1] B_ok_ready A_ready!-1 H_ready!-1 -> L_ready
+tr B_bad_exec [3,3] B_bad_ready A_ready!-1 H_ready!-1 -> L_ready
+tr H_exec [2,2] H_ready ->
+tr L_exec [2,2] L_ready A_ready!-1 B_ok_ready!-1 B_bad_ready!-1 H_ready!-1 ->
+tr H_fire [2,2] H_per -> H_per H_ready
+tr H_offset_fire [5,5] H_off -> H_per H_ready
+pr B_bad_exec < A_exec
+pr B_bad_exec < H_exec
+pr B_ok_exec < A_exec
+pr B_ok_exec < H_exec
+pr L_exec < A_exec
+pr L_exec < B_bad_exec
+pr L_exec < B_ok_exec
+pr L_exec < H_exec

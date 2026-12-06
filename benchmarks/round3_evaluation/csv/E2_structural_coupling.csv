@@ -1,0 +1,49 @@
+variant_id,variant_name,tool,places_or_locs,trans_or_edges,total_elements,cross_task_inh_arcs,requeue_transitions,peer_guard_literals,model_note
+P1,initial,ptpn_compact,8,8,16,0,0,0,"Isomorphic L_min lowering (1 ready place + 1 exec trans per task, zero-delay arc fusion, native core capacity)"
+P1,initial,ptpn_staged,20,14,34,0,0,0,"Dual-stage query lifecycle (ready -> [0,0] -> running -> exec -> exit; invariant across P1,P3-P6)"
+P1,initial,oris_sirio_inh,8,8,16,6,0,0,Sirio TPN Restart model using explicit cross-task inhibitor arcs for preemption
+P1,initial,oris_ptpn,8,8,16,0,0,0,Native implicit-resource deterministic pTPN (all-T2: |A_inh|=0; C2 T1 split adds +9 P+T and priority-space shift)
+P1,initial,tina,8,8,16,6,0,0,TINA SwTPN (!-1 stopwatch inhibitor arcs)
+P1,initial,romeo,8,8,16,6,0,6,Romeo SwTPN (peer-place speed expressions)
+P1,initial,ptopner,22,26,48,0,6,0,PToPNer explicit CPU token + zero-time requeue transitions
+P1,initial,uppaal,16,18,34,0,0,6,UPPAAL SWTA C-TPN rate-guard automaton
+P2,no_period,ptpn_compact,6,6,12,0,0,0,"Isomorphic L_min lowering (1 ready place + 1 exec trans per task, zero-delay arc fusion, native core capacity)"
+P2,no_period,ptpn_staged,18,12,30,0,0,0,"Dual-stage query lifecycle (ready -> [0,0] -> running -> exec -> exit; invariant across P1,P3-P6)"
+P2,no_period,oris_sirio_inh,6,6,12,6,0,0,Sirio TPN Restart model using explicit cross-task inhibitor arcs for preemption
+P2,no_period,oris_ptpn,6,6,12,0,0,0,Native implicit-resource deterministic pTPN (all-T2: |A_inh|=0; C2 T1 split adds +9 P+T and priority-space shift)
+P2,no_period,tina,6,6,12,6,0,0,TINA SwTPN (!-1 stopwatch inhibitor arcs)
+P2,no_period,romeo,6,6,12,6,0,6,Romeo SwTPN (peer-place speed expressions)
+P2,no_period,ptopner,20,24,44,0,6,0,PToPNer explicit CPU token + zero-time requeue transitions
+P2,no_period,uppaal,16,16,32,0,0,6,UPPAAL SWTA C-TPN rate-guard automaton
+P3,same_priority,ptpn_compact,8,8,16,0,0,0,"Isomorphic L_min lowering (1 ready place + 1 exec trans per task, zero-delay arc fusion, native core capacity)"
+P3,same_priority,ptpn_staged,20,14,34,0,0,0,"Dual-stage query lifecycle (ready -> [0,0] -> running -> exec -> exit; invariant across P1,P3-P6)"
+P3,same_priority,oris_sirio_inh,8,8,16,0,0,0,Sirio TPN Restart model using explicit cross-task inhibitor arcs for preemption
+P3,same_priority,oris_ptpn,8,8,16,0,0,0,Native implicit-resource deterministic pTPN (all-T2: |A_inh|=0; C2 T1 split adds +9 P+T and priority-space shift)
+P3,same_priority,tina,8,8,16,0,0,0,TINA SwTPN (!-1 stopwatch inhibitor arcs)
+P3,same_priority,romeo,8,8,16,0,0,0,Romeo SwTPN (peer-place speed expressions)
+P3,same_priority,ptopner,22,20,42,0,0,0,PToPNer explicit CPU token + zero-time requeue transitions
+P3,same_priority,uppaal,16,18,34,0,0,0,UPPAAL SWTA C-TPN rate-guard automaton
+P4,same_core,ptpn_compact,8,8,16,0,0,0,"Isomorphic L_min lowering (1 ready place + 1 exec trans per task, zero-delay arc fusion, native core capacity)"
+P4,same_core,ptpn_staged,20,14,34,0,0,0,"Dual-stage query lifecycle (ready -> [0,0] -> running -> exec -> exit; invariant across P1,P3-P6)"
+P4,same_core,oris_sirio_inh,8,8,16,13,0,0,Sirio TPN Restart model using explicit cross-task inhibitor arcs for preemption
+P4,same_core,oris_ptpn,8,8,16,0,0,0,Native implicit-resource deterministic pTPN (all-T2: |A_inh|=0; C2 T1 split adds +9 P+T and priority-space shift)
+P4,same_core,tina,8,8,16,13,0,0,TINA SwTPN (!-1 stopwatch inhibitor arcs)
+P4,same_core,romeo,8,8,16,13,0,13,Romeo SwTPN (peer-place speed expressions)
+P4,same_core,ptopner,22,33,55,0,13,0,PToPNer explicit CPU token + zero-time requeue transitions
+P4,same_core,uppaal,16,18,34,0,0,13,UPPAAL SWTA C-TPN rate-guard automaton
+P5,single_core_same_prio,ptpn_compact,8,8,16,0,0,0,"Isomorphic L_min lowering (1 ready place + 1 exec trans per task, zero-delay arc fusion, native core capacity)"
+P5,single_core_same_prio,ptpn_staged,20,14,34,0,0,0,"Dual-stage query lifecycle (ready -> [0,0] -> running -> exec -> exit; invariant across P1,P3-P6)"
+P5,single_core_same_prio,oris_sirio_inh,8,8,16,0,0,0,Sirio TPN Restart model using explicit cross-task inhibitor arcs for preemption
+P5,single_core_same_prio,oris_ptpn,8,8,16,0,0,0,Native implicit-resource deterministic pTPN (all-T2: |A_inh|=0; C2 T1 split adds +9 P+T and priority-space shift)
+P5,single_core_same_prio,tina,8,8,16,0,0,0,TINA SwTPN (!-1 stopwatch inhibitor arcs)
+P5,single_core_same_prio,romeo,8,8,16,0,0,0,Romeo SwTPN (peer-place speed expressions)
+P5,single_core_same_prio,ptopner,21,20,41,0,0,0,PToPNer explicit CPU token + zero-time requeue transitions
+P5,single_core_same_prio,uppaal,16,18,34,0,0,0,UPPAAL SWTA C-TPN rate-guard automaton
+P6,single_core_diff_prio,ptpn_compact,8,8,16,0,0,0,"Isomorphic L_min lowering (1 ready place + 1 exec trans per task, zero-delay arc fusion, native core capacity)"
+P6,single_core_diff_prio,ptpn_staged,20,14,34,0,0,0,"Dual-stage query lifecycle (ready -> [0,0] -> running -> exec -> exit; invariant across P1,P3-P6)"
+P6,single_core_diff_prio,oris_sirio_inh,8,8,16,15,0,0,Sirio TPN Restart model using explicit cross-task inhibitor arcs for preemption
+P6,single_core_diff_prio,oris_ptpn,8,8,16,0,0,0,Native implicit-resource deterministic pTPN (all-T2: |A_inh|=0; C2 T1 split adds +9 P+T and priority-space shift)
+P6,single_core_diff_prio,tina,8,8,16,15,0,0,TINA SwTPN (!-1 stopwatch inhibitor arcs)
+P6,single_core_diff_prio,romeo,8,8,16,15,0,15,Romeo SwTPN (peer-place speed expressions)
+P6,single_core_diff_prio,ptopner,21,35,56,0,15,0,PToPNer explicit CPU token + zero-time requeue transitions
+P6,single_core_diff_prio,uppaal,16,18,34,0,0,15,UPPAAL SWTA C-TPN rate-guard automaton

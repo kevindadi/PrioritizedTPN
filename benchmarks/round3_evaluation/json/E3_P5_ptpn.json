@@ -1,0 +1,2190 @@
+{
+  "deadlock_states": [],
+  "exact": false,
+  "formal_clock_slots": 14,
+  "max_active_clocks": 8,
+  "net_places": 8,
+  "net_transitions": 8,
+  "peak_clock_dim": 9,
+  "peak_kept_suspension_dims": 0,
+  "peak_memory_kb": 14180,
+  "peak_projected_suspension_dims": 5,
+  "recovery_cost": 0,
+  "scg_classes": 10000,
+  "scg_edges": 23773,
+  "scg_table_bytes": 3271484,
+  "schedulability": "unschedulable",
+  "schedulable": false,
+  "states_with_projected_suspension": 9731,
+  "t1_transitions": 2,
+  "t2_transitions": 6,
+  "tasks": [
+    {
+      "bcet": 8,
+      "bcrt": 8,
+      "candidate_scc_count": 0,
+      "completed_wcrt_lb": 805,
+      "completed_wcrt_ub": 805,
+      "completing_branch_bound": {
+        "max": 805,
+        "min": 8
+      },
+      "core": 0,
+      "deadline": 100,
+      "local_deadlock": false,
+      "local_deadlock_scc_size": 0,
+      "max_preemptions": 0,
+      "name": "A",
+      "non_completion_certified": false,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": 805,
+        "max": 805,
+        "min": 8,
+        "prefix_status": "verified",
+        "prefix_verified": true
+      },
+      "period": 100,
+      "priority": 50,
+      "r_disp_bound": {
+        "max": 8,
+        "min": 8
+      },
+      "raw_dbm_bound": {
+        "lb": 805,
+        "max": 805,
+        "min": 8
+      },
+      "undecided_reason": "graph_truncated",
+      "verdict": "misses",
+      "wcet": 8,
+      "wcrt": 805,
+      "wcrt_decomposition": {
+        "completed": true,
+        "first_dispatch_time": 797.0,
+        "first_dispatch_to_completion": 8.0,
+        "identity_residual": 0.0,
+        "initial_queue": 797.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 8.0,
+        "spin_wait": 0.0,
+        "total_response": 805.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "bounded_interval",
+      "wcrt_exact": false,
+      "wcrt_lb": 805,
+      "window_edges": 13502,
+      "window_states": 5166,
+      "worst_blocking": 0,
+      "worst_initial_wait": 797,
+      "worst_interference": 797,
+      "worst_spin_wait": 0
+    },
+    {
+      "bcet": 5,
+      "bcrt": 5,
+      "candidate_scc_count": 0,
+      "completed_wcrt_lb": 5,
+      "completed_wcrt_ub": null,
+      "completing_branch_bound": {
+        "max": 5,
+        "min": 5
+      },
+      "core": 0,
+      "deadline": 0,
+      "local_deadlock": false,
+      "local_deadlock_scc_size": 0,
+      "max_preemptions": -1,
+      "name": "B",
+      "non_completion_certificate": {
+        "cycle": [
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 6.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 2.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 3.0,
+            "transition": "F_exec",
+            "transition_id": 5
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 1.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 2.0,
+            "transition": "F_exec",
+            "transition_id": 5
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 4.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 4.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 2.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 1.0,
+            "transition": "F_exec",
+            "transition_id": 5
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 5.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 3.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 3.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "F_exec",
+            "transition_id": 5
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          }
+        ],
+        "cycle_duration": 300.0,
+        "initial_state": 0,
+        "prefix": [
+          {
+            "delay": 50.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 3.0,
+            "transition": "F_exec",
+            "transition_id": 5
+          },
+          {
+            "delay": 3.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          }
+        ]
+      },
+      "non_completion_certified": true,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": null,
+        "max": null,
+        "min": 5,
+        "prefix_status": "non_completion",
+        "prefix_verified": true
+      },
+      "period": 0,
+      "priority": 50,
+      "r_disp_bound": {
+        "max": null,
+        "min": 5
+      },
+      "raw_dbm_bound": {
+        "lb": null,
+        "max": null,
+        "min": 5
+      },
+      "undecided_reason": "",
+      "verdict": null,
+      "wcet": 5,
+      "wcrt": null,
+      "wcrt_decomposition": {
+        "completed": false,
+        "first_dispatch_time": 0.0,
+        "first_dispatch_to_completion": 0.0,
+        "identity_residual": 0.0,
+        "initial_queue": 0.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 0.0,
+        "spin_wait": 0.0,
+        "total_response": 0.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "non_completion_certificate",
+      "wcrt_exact": false,
+      "wcrt_lb": null,
+      "window_edges": 13194,
+      "window_states": 5066,
+      "worst_blocking": null,
+      "worst_initial_wait": null,
+      "worst_interference": null,
+      "worst_spin_wait": 0
+    },
+    {
+      "bcet": 8,
+      "bcrt": 8,
+      "candidate_scc_count": 0,
+      "completed_wcrt_lb": 442,
+      "completed_wcrt_ub": 442,
+      "completing_branch_bound": {
+        "max": 442,
+        "min": 8
+      },
+      "core": 0,
+      "deadline": 0,
+      "local_deadlock": false,
+      "local_deadlock_scc_size": 0,
+      "max_preemptions": 0,
+      "name": "C",
+      "non_completion_certified": false,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": 442,
+        "max": 442,
+        "min": 8,
+        "prefix_status": "verified",
+        "prefix_verified": true
+      },
+      "period": 0,
+      "priority": 50,
+      "r_disp_bound": {
+        "max": 8,
+        "min": 8
+      },
+      "raw_dbm_bound": {
+        "lb": 442,
+        "max": 442,
+        "min": 8
+      },
+      "undecided_reason": "graph_truncated",
+      "verdict": null,
+      "wcet": 8,
+      "wcrt": 442,
+      "wcrt_decomposition": {
+        "completed": true,
+        "first_dispatch_time": 434.0,
+        "first_dispatch_to_completion": 8.0,
+        "identity_residual": 0.0,
+        "initial_queue": 434.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 8.0,
+        "spin_wait": 0.0,
+        "total_response": 442.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "bounded_interval",
+      "wcrt_exact": false,
+      "wcrt_lb": 442,
+      "window_edges": 13720,
+      "window_states": 5560,
+      "worst_blocking": 0,
+      "worst_initial_wait": 434,
+      "worst_interference": 434,
+      "worst_spin_wait": 0
+    },
+    {
+      "bcet": 8,
+      "bcrt": 8,
+      "candidate_scc_count": 0,
+      "completed_wcrt_lb": 92,
+      "completed_wcrt_ub": 92,
+      "completing_branch_bound": {
+        "max": 92,
+        "min": 8
+      },
+      "core": 0,
+      "deadline": 50,
+      "local_deadlock": false,
+      "local_deadlock_scc_size": 0,
+      "max_preemptions": 0,
+      "name": "D",
+      "non_completion_certified": false,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": 92,
+        "max": 92,
+        "min": 8,
+        "prefix_status": "verified",
+        "prefix_verified": true
+      },
+      "period": 50,
+      "priority": 50,
+      "r_disp_bound": {
+        "max": 8,
+        "min": 8
+      },
+      "raw_dbm_bound": {
+        "lb": 92,
+        "max": 92,
+        "min": 8
+      },
+      "undecided_reason": "graph_truncated",
+      "verdict": "misses",
+      "wcet": 8,
+      "wcrt": 92,
+      "wcrt_decomposition": {
+        "completed": true,
+        "first_dispatch_time": 84.0,
+        "first_dispatch_to_completion": 8.0,
+        "identity_residual": 0.0,
+        "initial_queue": 84.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 8.0,
+        "spin_wait": 0.0,
+        "total_response": 92.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "bounded_interval",
+      "wcrt_exact": false,
+      "wcrt_lb": 92,
+      "window_edges": 14346,
+      "window_states": 5517,
+      "worst_blocking": 0,
+      "worst_initial_wait": 84,
+      "worst_interference": 84,
+      "worst_spin_wait": 0
+    },
+    {
+      "bcet": 28,
+      "bcrt": 28,
+      "candidate_scc_count": 0,
+      "completed_wcrt_lb": 105,
+      "completed_wcrt_ub": 105,
+      "completing_branch_bound": {
+        "max": 105,
+        "min": 28
+      },
+      "core": 0,
+      "deadline": 0,
+      "local_deadlock": false,
+      "local_deadlock_scc_size": 0,
+      "max_preemptions": 0,
+      "name": "E",
+      "non_completion_certified": false,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": 105,
+        "max": 105,
+        "min": 28,
+        "prefix_status": "verified",
+        "prefix_verified": true
+      },
+      "period": 0,
+      "priority": 50,
+      "r_disp_bound": {
+        "max": 28,
+        "min": 28
+      },
+      "raw_dbm_bound": {
+        "lb": 105,
+        "max": 105,
+        "min": 28
+      },
+      "undecided_reason": "graph_truncated",
+      "verdict": null,
+      "wcet": 28,
+      "wcrt": 105,
+      "wcrt_decomposition": {
+        "completed": true,
+        "first_dispatch_time": 77.0,
+        "first_dispatch_to_completion": 28.0,
+        "identity_residual": 0.0,
+        "initial_queue": 77.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 28.0,
+        "spin_wait": 0.0,
+        "total_response": 105.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "bounded_interval",
+      "wcrt_exact": false,
+      "wcrt_lb": 105,
+      "window_edges": 11812,
+      "window_states": 5151,
+      "worst_blocking": 0,
+      "worst_initial_wait": 77,
+      "worst_interference": 77,
+      "worst_spin_wait": 0
+    },
+    {
+      "bcet": 3,
+      "bcrt": 3,
+      "candidate_scc_count": 0,
+      "completed_wcrt_lb": 39,
+      "completed_wcrt_ub": null,
+      "completing_branch_bound": {
+        "max": 39,
+        "min": 39
+      },
+      "core": 0,
+      "deadline": 0,
+      "local_deadlock": false,
+      "local_deadlock_scc_size": 0,
+      "max_preemptions": -1,
+      "name": "F",
+      "non_completion_certificate": {
+        "cycle": [
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 2.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 26.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 20.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 1.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 27.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 7.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 21.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 6.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 22.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 7.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 1.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 5.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 23.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 6.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 2.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 4.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 24.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 5.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 3.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 3.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 25.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 4.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 4.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 2.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 26.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 3.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 5.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 9.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 19.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          }
+        ],
+        "cycle_duration": 800.0,
+        "initial_state": 0,
+        "prefix": [
+          {
+            "delay": 50.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 28.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 3.0,
+            "transition": "F_exec",
+            "transition_id": 5
+          },
+          {
+            "delay": 3.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 0.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 21.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 7.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 27.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 1.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 20.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 8.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 26.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 2.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 19.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 9.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 25.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 3.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 18.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 10.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 24.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 4.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 17.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 11.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 23.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 5.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 16.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 12.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 22.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 6.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 15.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 13.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 21.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 7.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 14.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 14.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 20.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 8.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 13.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 15.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 19.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 9.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 12.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 16.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 18.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 10.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 11.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 17.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 17.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 11.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 10.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 18.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 16.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 12.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 9.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 19.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 15.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 13.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 20.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 14.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 14.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 7.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 21.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 13.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 15.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 6.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 22.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 12.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 16.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 5.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 23.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 11.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 17.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 4.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 24.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 10.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 18.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "A_exec",
+            "transition_id": 0
+          },
+          {
+            "delay": 5.0,
+            "transition": "B_exec",
+            "transition_id": 1
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 3.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 25.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          },
+          {
+            "delay": 8.0,
+            "transition": "C_exec",
+            "transition_id": 2
+          },
+          {
+            "delay": 8.0,
+            "transition": "D_exec",
+            "transition_id": 3
+          },
+          {
+            "delay": 9.0,
+            "transition": "A_fire",
+            "transition_id": 6
+          },
+          {
+            "delay": -0.0,
+            "transition": "D_fire",
+            "transition_id": 7
+          },
+          {
+            "delay": 19.0,
+            "transition": "E_exec",
+            "transition_id": 4
+          }
+        ]
+      },
+      "non_completion_certified": true,
+      "observed": true,
+      "path_lp_bound": {
+        "lb": null,
+        "max": null,
+        "min": 3,
+        "prefix_status": "non_completion",
+        "prefix_verified": true
+      },
+      "period": 0,
+      "priority": 50,
+      "r_disp_bound": {
+        "max": null,
+        "min": 3
+      },
+      "raw_dbm_bound": {
+        "lb": null,
+        "max": null,
+        "min": 3
+      },
+      "undecided_reason": "",
+      "verdict": null,
+      "wcet": 3,
+      "wcrt": null,
+      "wcrt_decomposition": {
+        "completed": false,
+        "first_dispatch_time": 0.0,
+        "first_dispatch_to_completion": 0.0,
+        "identity_residual": 0.0,
+        "initial_queue": 0.0,
+        "inter_segment_wait": 0.0,
+        "interruption_time": 0.0,
+        "lock_wait": 0.0,
+        "other_wait": 0.0,
+        "preemption_episodes": 0,
+        "recovery_cost_param": 0,
+        "recovery_firings": 0,
+        "recovery_time": 0.0,
+        "service_time": 0.0,
+        "spin_wait": 0.0,
+        "total_response": 0.0,
+        "true_resumptions": 0
+      },
+      "wcrt_evidence": "non_completion_certificate",
+      "wcrt_exact": false,
+      "wcrt_lb": null,
+      "window_edges": 14678,
+      "window_states": 5767,
+      "worst_blocking": null,
+      "worst_initial_wait": null,
+      "worst_interference": null,
+      "worst_spin_wait": 0
+    }
+  ],
+  "timing_ms": {
+    "dbm_query_ms": 2.0818,
+    "exploration_ms": 33.0,
+    "lowering_ms": 0.0,
+    "metrics_ms": 222.0,
+    "path_lp_ms": 198.8064,
+    "scc_starv_ms": 0.0,
+    "scg_build_ms": 33.0693
+  },
+  "truncated": true,
+  "uniform_2t_clock_slots": 16,
+  "wcrt_exact": false
+}
