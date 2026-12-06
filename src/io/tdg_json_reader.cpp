@@ -594,6 +594,16 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                             }
                             seg.preemptible = seg_json["preemptible"].get<bool>();
                         }
+                        if (seg_json.contains("priority"))
+                        {
+                            int seg_prio = 0;
+                            if (!checked_int(seg_json["priority"], seg_prio))
+                            {
+                                return fail_schema("node '" + id + "' segment priority must be an integer",
+                                                   "node:" + id, "use integer for segment priority");
+                            }
+                            seg.priority = seg_prio;
+                        }
                     }
                     else
                     {

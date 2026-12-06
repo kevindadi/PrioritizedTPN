@@ -24,6 +24,7 @@ struct TimeSegment
     int min = 0;
     int max = 0;
     std::optional<bool> preemptible;
+    std::optional<int> priority;
 
     auto operator<=>(const TimeSegment &) const = default;
 };
@@ -105,7 +106,7 @@ struct SyncNodeSpec
     std::string id;
     Kind kind = Kind::Empty;
     std::string raw_type;
-    TimeSegment time{0, 0};
+    TimeSegment time{0, 0, std::nullopt, std::nullopt};
     int core = kControlCore;
     bool has_core = false;
     int priority = 0;

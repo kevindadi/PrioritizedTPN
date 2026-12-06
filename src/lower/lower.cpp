@@ -458,8 +458,9 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         const std::string exec_name =
             task.time.size() == 1 ? (task.id + "_exec") : (task.id + "_exec_" + std::to_string(seg_idx + 1));
         const bool susp = segment_suspendable(graph, task, seg_idx);
+        const int seg_prio = seg.priority.value_or(task.priority);
         const TransitionId exec =
-            net.add_transition(exec_name, petri::TimeInterval(seg.min, seg.max), task.priority, task.core, susp);
+            net.add_transition(exec_name, petri::TimeInterval(seg.min, seg.max), seg_prio, task.core, susp);
 
         if (seg_idx == 0)
         {
