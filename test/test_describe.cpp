@@ -139,13 +139,13 @@ TEST(DescribeTest, ExplicitForkAndJoinStaySilentAboutChoice)
 
 TEST(DescribeCliTest, CommandPrintsAndEmbedsTheDescription)
 {
-    const CliResult plain = run_cli({"describe", "-f", "test/fixtures/introduction/demo.json"});
+    const CliResult plain = run_cli({"describe", "-f", "benchmarks/fixtures/introduction/demo.json"});
     ASSERT_EQ(plain.exit_code, 0) << plain.stderr_text;
     EXPECT_NE(plain.stdout_text.find("model: 3 core(s)"), std::string::npos);
     EXPECT_NE(plain.stdout_text.find("sensor: periodic, core 0, priority 100"), std::string::npos);
 
     const CliResult envelope_result =
-        run_cli({"describe", "-f", "test/fixtures/introduction/demo.json", "--diagnostics", "json"});
+        run_cli({"describe", "-f", "benchmarks/fixtures/introduction/demo.json", "--diagnostics", "json"});
     ASSERT_EQ(envelope_result.exit_code, 0) << envelope_result.stderr_text;
     const nlohmann::json envelope = parse_envelope(envelope_result.stdout_text);
     ASSERT_TRUE(envelope.at("result").contains("description"));
@@ -154,7 +154,7 @@ TEST(DescribeCliTest, CommandPrintsAndEmbedsTheDescription)
 
 TEST(DescribeCliTest, PendingMeasurementIsReportedInsteadOfASemanticGuess)
 {
-    const CliResult result = run_cli({"describe", "-f", "test/fixtures/introduction/demo-pending.json"});
+    const CliResult result = run_cli({"describe", "-f", "benchmarks/fixtures/introduction/demo-pending.json"});
     ASSERT_EQ(result.exit_code, 0) << result.stderr_text;
     EXPECT_NE(result.stdout_text.find("pending measurements"), std::string::npos);
     EXPECT_NE(result.stdout_text.find("fusion: needs 3 interval(s)"), std::string::npos);

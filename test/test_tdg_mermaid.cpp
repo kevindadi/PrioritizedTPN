@@ -24,7 +24,7 @@ std::string read_text(const std::string &path)
 
 TEST(TdgMermaidTest, HwMatchesGoldenAcrossPlatforms)
 {
-    const tdg::Graph graph = ptpn_test::load_tdg("test/fixtures/motivating-examples/hw.json");
+    const tdg::Graph graph = ptpn_test::load_tdg("benchmarks/fixtures/motivating-examples/hw.json");
     const std::string actual = io::format_tdg_mermaid(graph);
     const std::string golden = read_text("test/golden/hw.tdg.mmd");
     EXPECT_EQ(actual, golden);

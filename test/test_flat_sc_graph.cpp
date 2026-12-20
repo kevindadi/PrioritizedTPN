@@ -46,7 +46,7 @@ TEST(FlatSCGraphTest, StoresVerticesAndEdgesDeterministically)
 
 TEST(FlatSCGraphTest, BuildIsIdenticalAndDeterministicAcrossRepeatedRuns)
 {
-    const auto sys = ptpn_test::lower_tdg_file("test/fixtures/l-bench/pipeline-20t-4c.json");
+    const auto sys = ptpn_test::lower_tdg_file("benchmarks/fixtures/l-bench/pipeline-20t-4c.json");
 
     auto g1 = ptpn_test::make_explorer(sys);
     g1.build(10000);

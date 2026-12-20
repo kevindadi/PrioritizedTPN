@@ -59,7 +59,7 @@ Consider [cases/hw_jitter_cancel.json](./cases/hw_jitter_cancel.json) on a singl
 ### 2.4 UPPAAL's Additional Model-Level Disadvantages Beyond DBM Over-Approximation
 
 Even ignoring DBM stopwatch widening, UPPAAL SWTA has three structural modeling disadvantages relative to PrioritizedTPN:
-1. **No Scheduling-Aware Abstractions or Projections**: Global scheduling state (`highest_prio()`) couples all task templates in a single product automaton, preventing automated Cone Projection, Priority Projection (`--priority-wcrt`), Task Symmetry Quotient (`--reduction symmetry`), or Age-Dominance Pruning (`--response-dominance`) needed to scale to 40–100 task multi-core DAGs (e.g., [test/fixtures/l-bench/bench-summary.csv](../../test/fixtures/l-bench/bench-summary.csv): 40 tasks / 8 cores / 5 locks solved in `998` states and `44 ms`).
+1. **No Scheduling-Aware Abstractions or Projections**: Global scheduling state (`highest_prio()`) couples all task templates in a single product automaton, preventing automated Cone Projection, Priority Projection (`--priority-wcrt`), Task Symmetry Quotient (`--reduction symmetry`), or Age-Dominance Pruning (`--response-dominance`) needed to scale to 40–100 task multi-core DAGs (e.g., [benchmarks/fixtures/l-bench/pipeline-40t-8c-5l.json](../fixtures/l-bench/pipeline-40t-8c-5l.json): 40 tasks / 8 cores / 5 locks solved in `998` states and `44 ms`).
 2. **No Native Resource-Locking Protocols or Dynamic Scheduling Semantics**: Fixed-priority, EDF, LLF, FIFO, Spinlocks, PIP, PCP, and SRP are first-class lowered semantics in PrioritizedTPN (`src/passes/ext_schedulers/`), whereas in UPPAAL every protocol and cross-core DAG buffer must be hand-encoded using error-prone global integer arrays and channels.
 3. **Lack of Integrated Design-Space Exploration (`allocate`)**: UPPAAL checks one fixed deployment per XML file; PrioritizedTPN's capacity-pruned MILP + exact SCG engine searches Pareto-optimal core assignments automatically (`ptpn allocate`).
 
@@ -84,7 +84,7 @@ Even ignoring DBM stopwatch widening, UPPAAL SWTA has three structural modeling 
 All cases below run natively on Windows via [run_benchmarks.ps1](./run_benchmarks.ps1), except TINA 4.0.0 Linux (`-W` and `-S`) executing inside Docker container `ubuntu-test` (to avoid the Windows `tina.exe -W` polyhedral crash):
 
 1. `hw_zero_comm`: `A->B` delay = `0` (0 preemptions baseline).
-2. `hw`: Canonical [test/fixtures/motivating-examples/hw.json](../../test/fixtures/motivating-examples/hw.json), `A->B` delay = `1` (1 preemption of `F`).
+2. `hw`: Canonical [benchmarks/fixtures/motivating-examples/hw.json](../fixtures/motivating-examples/hw.json), `A->B` delay = `1` (1 preemption of `F`).
 3. `hw_comm2`: `A->B` delay = `2` (`F` with `BCET=2` can finish inside the communication gap, `BCRT(F)=6`).
 4. `hw_multi_preempt`: `F=[12,14]`, `A->B` delay = `1` (`F` spans across period boundary `t=20`, 3 preemptions).
 5. `hw_prio_swap`: `A.priority=96`, `F.priority=97` (`F` blocks `A`, exposing `-W` priority loss).

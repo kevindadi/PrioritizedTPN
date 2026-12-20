@@ -124,28 +124,84 @@ def _resolve_java_tool(tool_name: str) -> Optional[Path]:
     return Path(w).resolve() if w else None
 
 
+def _is_wsl() -> bool:
+    if platform.system() != "Linux":
+        return False
+    try:
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
+    except OSError:
+        return False
+
+
+_IS_WIN = os.name == "nt"
+_IS_WSL = _is_wsl()
+
+
+def _read_build_dir_candidates() -> List[Path]:
+    cands: List[Path] = []
+    env_b = os.environ.get("PTPN_BUILD_DIR", "").strip()
+    if env_b:
+        p = Path(env_b).expanduser()
+        cands.append((ROOT / p).resolve() if not p.is_absolute() else p.resolve())
+    marker = ROOT / ".ptpn-build-dir"
+    if marker.is_file():
+        raw = marker.read_text(encoding="utf-8", errors="ignore").strip()
+        if raw:
+            p = Path(raw).expanduser()
+            cands.append((ROOT / p).resolve() if not p.is_absolute() else p.resolve())
+    cands.extend([ROOT / "build", ROOT / "build-vs", ROOT / "build-r3-linux", ROOT / "build-debug"])
+    if not _IS_WIN:
+        cands.append(Path("/usr/local/bin"))
+    return cands
+
+
+def _plat_patterns(unix_pats: List[str], win_pats: List[str], allow_wsl_win: bool = False) -> List[str]:
+    if _IS_WIN:
+        return win_pats
+    if allow_wsl_win and _IS_WSL:
+        return unix_pats + win_pats
+    return unix_pats
+
+
+def _plat_which(unix_names: List[str], win_names: List[str], allow_wsl_win: bool = False) -> List[str]:
+    if _IS_WIN:
+        return win_names
+    if allow_wsl_win and _IS_WSL:
+        return unix_names + win_names
+    return unix_names
+
+
 PTPN_BIN = _resolve_tool(
     ["PTPN_BIN"],
     "ptpn",
-    ["ptpn", "ptpn.exe"],
-    [ROOT / "build", ROOT / "build-r3-linux", ROOT / "build-debug", Path("/usr/local/bin")],
-    ["ptpn", "ptpn.exe", "**/ptpn", "**/ptpn.exe"],
+    _plat_which(["ptpn"], ["ptpn.exe"]),
+    _read_build_dir_candidates(),
+    _plat_patterns(
+        ["ptpn", "Release/ptpn", "**/ptpn"],
+        ["ptpn.exe", "Release/ptpn.exe", "Debug/ptpn.exe", "**/ptpn.exe"],
+    ),
 )
 PTOPNER_BIN = _resolve_tool(
     ["PTOPNER_BIN"],
     "ptopner",
-    ["ptopner", "ptopner.exe"],
+    _plat_which(["ptopner"], ["ptopner.exe"]),
     [BENCH_TOOLS_ROOT / "ptopner", ROOT / "build-r3-linux" / "ptopner", Path("/opt/ptopner")],
-    ["ptopner", "ptopner.exe", "**/ptopner", "**/ptopner.exe"],
+    _plat_patterns(
+        ["ptopner", "bin/ptopner", "**/ptopner"],
+        ["ptopner.exe", "bin/ptopner.exe", "**/ptopner.exe"],
+    ),
 )
 TINA_BIN = _resolve_tool(
     ["TINA_BIN", "TINA_HOME"],
     "tina",
-    ["tina", "tina.exe"],
+    _plat_which(["tina"], ["tina.exe"]),
     [BENCH_TOOLS_ROOT / "tina", Path("/opt/tina")],
-    ["bin/tina", "**/bin/tina", "tina", "**/tina"],
+    _plat_patterns(
+        ["bin/tina", "**/bin/tina", "tina", "**/tina"],
+        ["bin/tina.exe", "**/bin/tina.exe", "tina.exe", "**/tina.exe"],
+    ),
 )
-if TINA_BIN and (TINA_BIN.parent.parent / "lib").is_dir():
+if TINA_BIN and not _IS_WIN and (TINA_BIN.parent.parent / "lib").is_dir():
     _tina_lib = str(TINA_BIN.parent.parent / "lib")
     _prev_ld = os.environ.get("LD_LIBRARY_PATH", "")
     TINA_ENV: Dict[str, str] = {"LD_LIBRARY_PATH": f"{_tina_lib}:{_prev_ld}".rstrip(":")}
@@ -155,16 +211,23 @@ else:
 ROMEO_BIN = _resolve_tool(
     ["ROMEO_CLI", "ROMEO_BIN", "ROMEO_HOME"],
     "romeo",
-    ["romeo-cli", "romeo-cli.exe"],
+    _plat_which(["romeo-cli"], ["romeo-cli.exe"]),
     [BENCH_TOOLS_ROOT / "romeo", ROOT / "build-r3-linux" / "romeo-src", Path("/opt/romeo")],
-    ["romeo-cli", "bin/romeo-cli", "bin/romeo-cli.exe", "**/romeo-cli", "**/romeo-cli.exe"],
+    _plat_patterns(
+        ["romeo-cli", "bin/romeo-cli", "**/romeo-cli"],
+        ["bin/romeo-cli.exe", "romeo-cli.exe", "**/romeo-cli.exe"],
+    ),
 )
 VERIFYTA_BIN = _resolve_tool(
     ["UPPAAL_VERIFYTA", "VERIFYTA_BIN", "UPPAAL_HOME"],
     "uppaal",
-    ["verifyta", "verifyta.exe"],
+    _plat_which(["verifyta"], ["verifyta.exe"], allow_wsl_win=True),
     [BENCH_TOOLS_ROOT / "uppaal", Path("/opt/uppaal")],
-    ["verifyta", "bin/verifyta", "bin/verifyta.exe", "**/verifyta", "**/verifyta.exe"],
+    _plat_patterns(
+        ["verifyta", "bin/verifyta", "**/verifyta"],
+        ["bin/verifyta.exe", "verifyta.exe", "**/verifyta.exe"],
+        allow_wsl_win=True,
+    ),
 )
 JAVA_BIN = _resolve_java_tool("java")
 JAVAC_BIN = _resolve_java_tool("javac")
@@ -214,7 +277,7 @@ def ensure_oris_classpath() -> Optional[str]:
 
 
 def _tools_win_or_native_cp(cp: str) -> str:
-    if JAVA_BIN and JAVA_BIN.suffix.lower() == ".exe":
+    if JAVA_BIN and JAVA_BIN.suffix.lower() == ".exe" and platform.system() == "Linux":
         parts = []
         for item in cp.split(os.pathsep):
             if item.endswith("/*"):

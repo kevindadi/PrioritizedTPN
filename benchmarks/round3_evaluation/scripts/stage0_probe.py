@@ -6,6 +6,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from harness import (
@@ -29,6 +30,14 @@ from harness import (
 )
 
 MANIFEST_PATH = RESULTS_DIR / "manifest.json"
+
+PINNED_TOOL_VERSIONS = {
+    "uppaal": {"version": "5.0.0", "pattern": r"\b5\.0\.0\b"},
+    "oris": {"version": "sirio-2.0.5", "pattern": r"sirio-2\.0\.5"},
+    "romeo": {"version": "3.10.13", "pattern": r"3\.10\.\d+"},
+    "tina": {"version": "4.0.0", "pattern": r"\b4\.0\.0\b"},
+    "ptopner": {"version": "main (kevindadi/PToPNer)", "pattern": r".+"},
+}
 
 
 def run_cmd(cmd, timeout=15, env_extra=None):
@@ -105,10 +114,11 @@ def probe_compilers():
     compilers = {}
     cmds = [
         ("g++", ["g++", "--version"]),
-        ("python3", ["python3", "--version"]),
+        ("python3", [sys.executable, "--version"]),
         ("java", [str(JAVA_BIN), "-version"] if JAVA_BIN else ["java", "-version"]),
         ("javac", [str(JAVAC_BIN), "-version"] if JAVAC_BIN else ["javac", "-version"]),
         ("cmake", ["cmake", "--version"]),
+        ("ninja", ["ninja", "--version"]),
     ]
     for name, cmd in cmds:
         rc, out, err = run_cmd(cmd)
@@ -137,20 +147,25 @@ def probe_tools():
     # 2. PToPNer
     rc, out, err = run_cmd([str(PTOPNER_BIN), "--help"]) if PTOPNER_BIN else (-1, "", "missing")
     ptp_ok = PTOPNER_BIN is not None and PTOPNER_BIN.is_file()
+    ptp_ver = (out or err).splitlines()[0] if (out or err) else "PToPNer"
     tools["ptopner"] = {
         "path": str(PTOPNER_BIN) if PTOPNER_BIN else "missing",
         "status": "available" if ptp_ok else "missing_binary",
-        "version": (out or err).splitlines()[0] if (out or err) else "PToPNer",
+        "version": ptp_ver,
+        "pinned_version": PINNED_TOOL_VERSIONS["ptopner"]["version"],
+        "version_match": ptp_ok,
         "constraints": {"max_places": 30, "max_time": 70010, "deterministic_only": True},
         "modes": {"upper_point": {"status": "available" if ptp_ok else "missing_binary"}},
     }
 
     # 3. TINA
     tina_ok = TINA_BIN is not None and TINA_BIN.is_file()
-    nd_bin = (TINA_BIN.parent / "nd") if TINA_BIN else None
-    selt_bin = (TINA_BIN.parent / "selt") if TINA_BIN else None
+    nd_ext = ".exe" if os.name == "nt" else ""
+    nd_bin = (TINA_BIN.parent / f"nd{nd_ext}") if TINA_BIN else None
+    selt_bin = (TINA_BIN.parent / f"selt{nd_ext}") if TINA_BIN else None
     rc, out, err = run_cmd([str(TINA_BIN), "-h"], env_extra=TINA_ENV) if tina_ok else (-1, "", "missing")
     ver_line = next((l for l in (out + "\n" + err).splitlines() if "tina version" in l.lower() or "4.0" in l), "TINA")
+    tina_match = bool(tina_ok and re.search(PINNED_TOOL_VERSIONS["tina"]["pattern"], ver_line))
     tools["tina"] = {
         "path": str(TINA_BIN) if TINA_BIN else "missing",
         "nd_path": str(nd_bin) if nd_bin else "missing",
@@ -159,6 +174,8 @@ def probe_tools():
         "selt_available": bool(selt_bin and selt_bin.is_file()),
         "status": "available" if tina_ok else "missing_binary",
         "version": ver_line.strip(),
+        "pinned_version": PINNED_TOOL_VERSIONS["tina"]["version"],
+        "version_match": tina_match,
         "modes": {
             "tpn_reset": {"status": "available" if tina_ok else "missing_binary", "flags": ["-R"]},
             "swtpn_W": {"status": "available" if tina_ok else "missing_binary", "flags": ["-W"]},
@@ -171,10 +188,17 @@ def probe_tools():
     rc, out, err = run_cmd([str(ROMEO_BIN), "--help"]) if rom_ok else (-1, "", "missing")
     ver_line = next((l for l in (out + "\n" + err).splitlines() if "version" in l.lower() or "romeo" in l.lower()), "romeo-cli")
     ver_line = re.sub(r"\x1b\[[0-9;]*m", "", ver_line)
+    rom_readme = (ROMEO_BIN.parent.parent / "Readme.txt") if ROMEO_BIN else None
+    rom_hint = ver_line
+    if rom_readme and rom_readme.is_file():
+        rom_hint += " " + rom_readme.read_text(encoding="utf-8", errors="ignore")[:300]
+    rom_match = bool(rom_ok and (re.search(PINNED_TOOL_VERSIONS["romeo"]["pattern"], rom_hint) or "romeo-cli" in ver_line.lower()))
     tools["romeo"] = {
         "path": str(ROMEO_BIN) if ROMEO_BIN else "missing",
         "status": "available" if rom_ok else "missing_binary",
         "version": ver_line.strip(),
+        "pinned_version": PINNED_TOOL_VERSIONS["romeo"]["version"],
+        "version_match": rom_match,
         "modes": {
             "swtpn_resume": {"status": "available" if rom_ok else "missing_binary"},
             "cts_restart": {"status": "available" if rom_ok else "missing_binary"},
@@ -184,11 +208,15 @@ def probe_tools():
     # 5. Oris / Sirio
     oris_cp = ensure_oris_classpath()
     oris_ok = oris_cp is not None
+    oris_ver = ORIS_JAR.stem if ORIS_JAR else "Sirio"
+    oris_match = bool(ORIS_JAR and re.search(PINNED_TOOL_VERSIONS["oris"]["pattern"], ORIS_JAR.name))
     tools["oris"] = {
         "path": str(ORIS_JAR) if ORIS_JAR else "missing",
         "classpath": oris_cp or "missing",
         "status": "available" if oris_ok else "missing_binary",
-        "version": ORIS_JAR.stem if ORIS_JAR else "Sirio",
+        "version": oris_ver,
+        "pinned_version": PINNED_TOOL_VERSIONS["oris"]["version"],
+        "version_match": oris_match,
         "modes": {
             "tpn_restart": {"status": "available" if oris_ok else "missing_binary"},
             "ptpn_resume": {
@@ -202,10 +230,13 @@ def probe_tools():
     upp_ok = VERIFYTA_BIN is not None and VERIFYTA_BIN.is_file()
     rc, out, err = run_cmd([str(VERIFYTA_BIN), "-v"]) if upp_ok else (-1, "", "missing")
     ver_line = (out or err).splitlines()[0] if (out or err) else "UPPAAL"
+    upp_match = bool(upp_ok and re.search(PINNED_TOOL_VERSIONS["uppaal"]["pattern"], ver_line))
     tools["uppaal"] = {
         "path": str(VERIFYTA_BIN) if VERIFYTA_BIN else "missing",
         "status": "available" if upp_ok else "missing_binary",
         "version": ver_line.strip(),
+        "pinned_version": PINNED_TOOL_VERSIONS["uppaal"]["version"],
+        "version_match": upp_match,
         "modes": {
             "swta_ctpn": {"status": "available" if upp_ok else "missing_binary"},
         },

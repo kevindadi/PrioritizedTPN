@@ -40,7 +40,7 @@ verify::AnalysisWorkflowResult run_json_case(const std::string &json_text, const
 
 TEST(SuppExp3DecompositionAndRecovery, Case1AbfHwCostlessDecomposition)
 {
-    auto gres = io::read_tdg_json_file("test/fixtures/motivating-examples/hw.json");
+    auto gres = io::read_tdg_json_file("benchmarks/fixtures/motivating-examples/hw.json");
     ASSERT_TRUE(gres.ok()) << gres.error();
 
     verify::AnalysisOptions opts;
@@ -222,7 +222,7 @@ TEST(SuppExp3DecompositionAndRecovery, Case3NonCompletedJobMarkedUncompleted)
 
 TEST(SuppExp3DecompositionAndRecovery, Case4RecoveryCostZeroMatchesBaseline)
 {
-    auto gres = io::read_tdg_json_file("test/fixtures/motivating-examples/hw.json");
+    auto gres = io::read_tdg_json_file("benchmarks/fixtures/motivating-examples/hw.json");
     ASSERT_TRUE(gres.ok()) << gres.error();
 
     verify::AnalysisOptions opts0;
@@ -298,7 +298,7 @@ TEST(SuppExp3DecompositionAndRecovery, Case5BoundaryReschedulingUnderRecoveryCos
 
 TEST(SuppExp3DecompositionAndRecovery, Case6AbfHwRecoveryCostSensitivity)
 {
-    auto gres = io::read_tdg_json_file("test/fixtures/motivating-examples/hw.json");
+    auto gres = io::read_tdg_json_file("benchmarks/fixtures/motivating-examples/hw.json");
     ASSERT_TRUE(gres.ok()) << gres.error();
 
     verify::AnalysisOptions opts;

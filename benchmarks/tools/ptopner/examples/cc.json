@@ -1,0 +1,38 @@
+[
+  {
+    "name": "A",
+    "core": "r2",
+    "time": "0,10",
+    "prority": 97
+  },
+  {
+    "name": "B",
+    "core": "r1",
+    "time": "0,5",
+    "prority": 98
+  },
+  {
+    "name": "C",
+    "core": "r1",
+    "time": "0,5",
+    "prority": 100
+  },
+  {
+    "name": "D",
+    "core": "r1",
+    "time": "0,5",
+    "prority": 100
+  },
+  {
+    "name": "E",
+    "core": "r2",
+    "time": "3,5",
+    "prority": 100
+  },
+  {
+    "name": "F",
+    "core": "r2",
+    "time": "2,5",
+    "prority": 100
+  }
+]

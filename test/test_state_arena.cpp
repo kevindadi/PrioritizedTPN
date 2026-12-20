@@ -17,7 +17,7 @@ TEST(StateArenaTest, CompactVertexSizeAndLayoutSharing)
 {
     static_assert(sizeof(engine::CompactVertex) <= 24, "CompactVertex must remain compact (24 bytes or less)");
 
-    const auto sys = ptpn_test::lower_tdg_file("test/fixtures/l-bench/pipeline-40t-8c-5l.json");
+    const auto sys = ptpn_test::lower_tdg_file("benchmarks/fixtures/l-bench/pipeline-40t-8c-5l.json");
     auto graph = ptpn_test::make_explorer(sys);
     graph.build(10000);
     const auto &scg = graph.graph();
@@ -52,11 +52,11 @@ TEST(StateArenaTest, ZoneArenaHandlesMultipleSlabsWithoutInvalidation)
 TEST(StateArenaTest, StopOnMissHaltsEarlyWithDeadlineMissCounterexample)
 {
     const auto full =
-        ptpn_test::run_cli({"tdg", "-f", "test/fixtures/diagnostics/deadline-miss.json", "--diagnostics", "json"});
+        ptpn_test::run_cli({"tdg", "-f", "benchmarks/fixtures/diagnostics/deadline-miss.json", "--diagnostics", "json"});
     ASSERT_EQ(full.exit_code, 6) << full.stdout_text << full.stderr_text;
 
     const auto early = ptpn_test::run_cli(
-        {"tdg", "-f", "test/fixtures/diagnostics/deadline-miss.json", "--stop-on-miss", "--diagnostics", "json"});
+        {"tdg", "-f", "benchmarks/fixtures/diagnostics/deadline-miss.json", "--stop-on-miss", "--diagnostics", "json"});
     ASSERT_EQ(early.exit_code, 6) << early.stdout_text << early.stderr_text;
 
     const auto full_env = nlohmann::json::parse(full.stdout_text);

@@ -39,12 +39,12 @@ struct BenchmarkCounts
 };
 
 constexpr BenchmarkCounts kBenchmarks[] = {
-    {"test/fixtures/s-bench/a.json", 8, 8, 33, 38, 6},
-    {"test/fixtures/s-bench/b.json", 8, 8, 23, 27, 5},
-    {"test/fixtures/motivating-examples/hw.json", 5, 5, 9, 9, 1},
-    {"test/fixtures/p-bench/initial.json", 8, 8, 22, 25, 4},
-    {"test/fixtures/p-bench/same-priority.json", 8, 8, 18, 21, 4},
-    {"test/fixtures/p-bench/no-period.json", 6, 6, 9, 9, 1},
+    {"benchmarks/fixtures/s-bench/a.json", 8, 8, 33, 38, 6},
+    {"benchmarks/fixtures/s-bench/b.json", 8, 8, 23, 27, 5},
+    {"benchmarks/fixtures/motivating-examples/hw.json", 5, 5, 9, 9, 1},
+    {"benchmarks/fixtures/p-bench/initial.json", 8, 8, 22, 25, 4},
+    {"benchmarks/fixtures/p-bench/same-priority.json", 8, 8, 18, 21, 4},
+    {"benchmarks/fixtures/p-bench/no-period.json", 6, 6, 9, 9, 1},
 };
 
 TEST(PipelineGolden, TdgPipelineMatchesBaselineCounts)
@@ -68,14 +68,14 @@ TEST(PipelineGolden, TdgPipelineMatchesBaselineCounts)
 TEST(PipelineGolden, TieModesAgreeOnBaselineCounts)
 {
     const lower::LoweredSystem fifo_sys =
-        ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Fifo);
+        ptpn_test::lower_tdg_file("benchmarks/fixtures/p-bench/same-core.json", petri::TieMode::Fifo);
     auto fifo_graph = ptpn_test::make_explorer(fifo_sys);
     fifo_graph.build(5000);
     EXPECT_EQ(fifo_graph.statistics().total_states, 2979u);
     EXPECT_FALSE(fifo_graph.statistics().truncated);
 
     const lower::LoweredSystem arbitrary_sys =
-        ptpn_test::lower_tdg_file("test/fixtures/p-bench/same-core.json", petri::TieMode::Arbitrary);
+        ptpn_test::lower_tdg_file("benchmarks/fixtures/p-bench/same-core.json", petri::TieMode::Arbitrary);
     auto arbitrary_graph = ptpn_test::make_explorer(arbitrary_sys);
     arbitrary_graph.build(5000);
     EXPECT_EQ(arbitrary_graph.statistics().total_states, 3408u);
@@ -88,8 +88,8 @@ TEST(PipelineGolden, PtpnDotMatchesGolden)
     GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
 #else
     for (const auto &test_case :
-         {std::make_pair("test/fixtures/motivating-examples/hw.json", "test/golden/hw.ptpn.dot"),
-          std::make_pair("test/fixtures/s-bench/a.json", "test/golden/a.ptpn.dot")})
+         {std::make_pair("benchmarks/fixtures/motivating-examples/hw.json", "test/golden/hw.ptpn.dot"),
+          std::make_pair("benchmarks/fixtures/s-bench/a.json", "test/golden/a.ptpn.dot")})
     {
         SCOPED_TRACE(test_case.first);
         const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.first);
@@ -105,7 +105,7 @@ TEST(PipelineGolden, ScgDotMatchesGolden)
 #if defined(_WIN32)
     GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
 #else
-    const lower::LoweredSystem sys = ptpn_test::lower_tdg_file("test/fixtures/motivating-examples/hw.json");
+    const lower::LoweredSystem sys = ptpn_test::lower_tdg_file("benchmarks/fixtures/motivating-examples/hw.json");
     auto graph = ptpn_test::make_explorer(sys);
     graph.build(10000);
     const std::string out = testing::TempDir() + "ptpn_test_scg.dot";
@@ -120,8 +120,8 @@ TEST(PipelineGolden, MetricsJsonMatchesGolden)
     GTEST_SKIP() << "Platform line endings / historical unordered_map golden on Windows";
 #else
     for (const auto &test_case :
-         {std::make_pair("test/fixtures/motivating-examples/hw.json", "test/golden/hw.metrics.json"),
-          std::make_pair("test/fixtures/s-bench/a.json", "test/golden/a.metrics.json")})
+         {std::make_pair("benchmarks/fixtures/motivating-examples/hw.json", "test/golden/hw.metrics.json"),
+          std::make_pair("benchmarks/fixtures/s-bench/a.json", "test/golden/a.metrics.json")})
     {
         SCOPED_TRACE(test_case.first);
         const lower::LoweredSystem sys = ptpn_test::lower_tdg_file(test_case.first);
