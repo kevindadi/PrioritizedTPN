@@ -1,8 +1,0 @@
-net C6_starvation_positive_swtpn_S
-pl H_ready (1)
-pl L_ready (1)
-pl H_per (1)
-tr H_exec [2,2] H_ready ->
-tr L_exec [2,2] L_ready H_ready!-1 ->
-tr H_fire [2,2] H_per -> H_per H_ready
-pr L_exec < H_exec
