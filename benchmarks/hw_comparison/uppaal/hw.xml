@@ -2,7 +2,7 @@
 <!DOCTYPE nta PUBLIC '-//Uppaal Team//DTD Flat System 1.6//EN' 'http://www.it.uu.se/research/group/darts/uppaal/flat-1_6.dtd'>
 <nta>
 	<declaration>
-// Equivalent Stopwatch Timed Automata (SWTA) model of test/fixtures/motivating-examples/hw.json
+// Equivalent Stopwatch Timed Automata (SWTA) model of benchmarks/fixtures/motivating-examples/hw.json
 // Single core (CPU 0), Fixed-Priority Preemptive Scheduling:
 //   B (prio 98, [2, 3]) > A (prio 97, [4, 6], period 20) > F (prio 96, [2, 10], one-shot at t=0)
 // Includes off-CPU communication stage A_to_B [1, 1] between A completion and B release.

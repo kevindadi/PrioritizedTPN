@@ -4,7 +4,7 @@ This directory contains apples-to-apples aligned models, five targeted perturbat
 
 - **Formal Model & 6-Case Evaluation Report**: [COMPARISON.md](./COMPARISON.md)
 - **External Tools Setup & Official Download URLs**: [../tools/README.md](../tools/README.md)
-- **Canonical Baseline Model**: [test/fixtures/motivating-examples/hw.json](../../test/fixtures/motivating-examples/hw.json)
+- **Canonical Baseline Model**: [benchmarks/fixtures/motivating-examples/hw.json](../fixtures/motivating-examples/hw.json)
 - **Perturbation Cases**: [cases/](./cases) (`hw_zero_comm.json`, `hw_comm2.json`, `hw_multi_preempt.json`, `hw_prio_swap.json`, `hw_jitter_cancel.json`)
 
 ## Quick Reproduction (Portable Paths)

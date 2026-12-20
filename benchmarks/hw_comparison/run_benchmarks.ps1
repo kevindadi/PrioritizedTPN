@@ -71,7 +71,7 @@ if (-not $ToolsRoot) {
 
 $Cases = @(
     @{ Name = "hw_zero_comm";     Tdg = "benchmarks\hw_comparison\cases\hw_zero_comm.json";     Net = "hw_zero_comm.net" },
-    @{ Name = "hw";               Tdg = "test\fixtures\motivating-examples\hw.json";            Net = "hw_bounded.net" },
+    @{ Name = "hw";               Tdg = "benchmarks\fixtures\motivating-examples\hw.json";      Net = "hw_bounded.net" },
     @{ Name = "hw_comm2";         Tdg = "benchmarks\hw_comparison\cases\hw_comm2.json";         Net = "hw_comm2_bounded.net" },
     @{ Name = "hw_multi_preempt"; Tdg = "benchmarks\hw_comparison\cases\hw_multi_preempt.json"; Net = "hw_multi_preempt_bounded.net" },
     @{ Name = "hw_prio_swap";     Tdg = "benchmarks\hw_comparison\cases\hw_prio_swap.json";     Net = "hw_prio_swap_bounded.net" },

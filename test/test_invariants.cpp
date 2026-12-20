@@ -17,9 +17,9 @@ namespace
 using namespace ptpn;
 
 const char *kExamples[] = {
-    "test/fixtures/motivating-examples/hw.json", "test/fixtures/s-bench/a.json",
-    "test/fixtures/p-bench/initial.json",        "test/fixtures/p-bench/same-core.json",
-    "test/fixtures/p-bench/no-period.json",
+    "benchmarks/fixtures/motivating-examples/hw.json", "benchmarks/fixtures/s-bench/a.json",
+    "benchmarks/fixtures/p-bench/initial.json",        "benchmarks/fixtures/p-bench/same-core.json",
+    "benchmarks/fixtures/p-bench/no-period.json",
 };
 
 bool is_sorted_subset(const engine::TransitionSet &subset, const engine::TransitionSet &superset)

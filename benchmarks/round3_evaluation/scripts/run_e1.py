@@ -39,7 +39,7 @@ from model_gen import (
 
 E1_WORKLOADS = [
     ("W1", "hw_zero_comm", ROOT / "benchmarks/hw_comparison/cases/hw_zero_comm.json", "F"),
-    ("W2", "hw", ROOT / "test/fixtures/motivating-examples/hw.json", "F"),
+    ("W2", "hw", ROOT / "benchmarks/fixtures/motivating-examples/hw.json", "F"),
     ("W3", "hw_comm2", ROOT / "benchmarks/hw_comparison/cases/hw_comm2.json", "F"),
     ("W4", "hw_multi_preempt", ROOT / "benchmarks/hw_comparison/cases/hw_multi_preempt.json", "F"),
     ("W5", "hw_prio_swap", ROOT / "benchmarks/hw_comparison/cases/hw_prio_swap.json", "F"),

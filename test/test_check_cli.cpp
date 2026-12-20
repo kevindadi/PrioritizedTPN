@@ -15,7 +15,7 @@ using namespace ptpn_test;
 TEST(CheckCliTest, PendingModelPassesCheckWithMeasurementsAndFailsStrictAnalysis)
 {
     const CliResult check =
-        run_cli({"check", "-f", "test/fixtures/introduction/demo-pending.json", "--diagnostics", "json"});
+        run_cli({"check", "-f", "benchmarks/fixtures/introduction/demo-pending.json", "--diagnostics", "json"});
     ASSERT_EQ(check.exit_code, 0) << check.stderr_text;
     EXPECT_NE(check.stderr_text.find("TDG check: 4 tasks, 6 edges, ok"), std::string::npos);
 
@@ -30,20 +30,20 @@ TEST(CheckCliTest, PendingModelPassesCheckWithMeasurementsAndFailsStrictAnalysis
 
     // Strict `tdg` and `allocate` commands must reject pending timing with E-VAL-015.
     const CliResult tdg =
-        run_cli({"tdg", "-f", "test/fixtures/introduction/demo-pending.json", "--diagnostics", "json"});
+        run_cli({"tdg", "-f", "benchmarks/fixtures/introduction/demo-pending.json", "--diagnostics", "json"});
     EXPECT_EQ(tdg.exit_code, 3);
     EXPECT_NE(find_diagnostic(parse_envelope(tdg.stdout_text), "E-VAL-015"), nullptr);
 
     const std::string report_path = test_artifact_name("check_", ".alloc.json");
     const CliResult alloc = run_cli(
-        {"allocate", "-f", "test/fixtures/introduction/demo-pending.json", "-o", report_path, "--diagnostics", "json"});
+        {"allocate", "-f", "benchmarks/fixtures/introduction/demo-pending.json", "-o", report_path, "--diagnostics", "json"});
     EXPECT_EQ(alloc.exit_code, 3);
     EXPECT_NE(find_diagnostic(parse_envelope(alloc.stdout_text), "E-VAL-015"), nullptr);
 }
 
 TEST(CheckCliTest, CompleteModelProducesEmptyPendingList)
 {
-    const CliResult check = run_cli({"check", "-f", "test/fixtures/introduction/demo.json", "--diagnostics", "json"});
+    const CliResult check = run_cli({"check", "-f", "benchmarks/fixtures/introduction/demo.json", "--diagnostics", "json"});
     ASSERT_EQ(check.exit_code, 0) << check.stderr_text;
     EXPECT_NE(check.stderr_text.find("TDG check: 4 tasks, 6 edges, ok"), std::string::npos);
 
@@ -52,7 +52,7 @@ TEST(CheckCliTest, CompleteModelProducesEmptyPendingList)
     ASSERT_TRUE(envelope.at("result").contains("pending_measurements"));
     EXPECT_TRUE(envelope.at("result").at("pending_measurements").empty());
 
-    const CliResult legacy = run_cli({"check", "-f", "test/fixtures/introduction/demo.json"});
+    const CliResult legacy = run_cli({"check", "-f", "benchmarks/fixtures/introduction/demo.json"});
     ASSERT_EQ(legacy.exit_code, 0) << legacy.stderr_text;
     EXPECT_TRUE(legacy.stdout_text.empty());
     EXPECT_NE(legacy.stderr_text.find("TDG check: 4 tasks, 6 edges, ok"), std::string::npos);

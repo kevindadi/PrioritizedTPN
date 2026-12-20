@@ -37,25 +37,25 @@ from model_gen import (
 from run_e1 import parse_romeo_graph, parse_tina_summary, parse_uppaal_output
 
 L_BENCH_CASES = [
-    ("L1", "pipeline-10t-2c", ROOT / "test/fixtures/l-bench/pipeline-10t-2c.json", "T09"),
-    ("L2", "pipeline-20t-4c", ROOT / "test/fixtures/l-bench/pipeline-20t-4c.json", "T19"),
-    ("L3", "pipeline-30t-6c", ROOT / "test/fixtures/l-bench/pipeline-30t-6c.json", "T29"),
-    ("L4", "pipeline-40t-8c", ROOT / "test/fixtures/l-bench/pipeline-40t-8c.json", "T39"),
-    ("L5", "pipeline-40t-8c-5l", ROOT / "test/fixtures/l-bench/pipeline-40t-8c-5l.json", "T39"),
-    ("L6", "pipeline-50t-10c", ROOT / "test/fixtures/l-bench/pipeline-50t-10c.json", "T49"),
-    ("L7", "pipeline-60t-12c", ROOT / "test/fixtures/l-bench/pipeline-60t-12c.json", "T59"),
-    ("L8", "pipeline-70t-14c", ROOT / "test/fixtures/l-bench/pipeline-70t-14c.json", "T69"),
-    ("L9", "pipeline-80t-16c", ROOT / "test/fixtures/l-bench/pipeline-80t-16c.json", "T79"),
-    ("L10", "pipeline-90t-18c", ROOT / "test/fixtures/l-bench/pipeline-90t-18c.json", "T89"),
-    ("L11", "pipeline-100t-20c", ROOT / "test/fixtures/l-bench/pipeline-100t-20c.json", "T99"),
+    ("L1", "pipeline-10t-2c", ROOT / "benchmarks/fixtures/l-bench/pipeline-10t-2c.json", "T09"),
+    ("L2", "pipeline-20t-4c", ROOT / "benchmarks/fixtures/l-bench/pipeline-20t-4c.json", "T19"),
+    ("L3", "pipeline-30t-6c", ROOT / "benchmarks/fixtures/l-bench/pipeline-30t-6c.json", "T29"),
+    ("L4", "pipeline-40t-8c", ROOT / "benchmarks/fixtures/l-bench/pipeline-40t-8c.json", "T39"),
+    ("L5", "pipeline-40t-8c-5l", ROOT / "benchmarks/fixtures/l-bench/pipeline-40t-8c-5l.json", "T39"),
+    ("L6", "pipeline-50t-10c", ROOT / "benchmarks/fixtures/l-bench/pipeline-50t-10c.json", "T49"),
+    ("L7", "pipeline-60t-12c", ROOT / "benchmarks/fixtures/l-bench/pipeline-60t-12c.json", "T59"),
+    ("L8", "pipeline-70t-14c", ROOT / "benchmarks/fixtures/l-bench/pipeline-70t-14c.json", "T69"),
+    ("L9", "pipeline-80t-16c", ROOT / "benchmarks/fixtures/l-bench/pipeline-80t-16c.json", "T79"),
+    ("L10", "pipeline-90t-18c", ROOT / "benchmarks/fixtures/l-bench/pipeline-90t-18c.json", "T89"),
+    ("L11", "pipeline-100t-20c", ROOT / "benchmarks/fixtures/l-bench/pipeline-100t-20c.json", "T99"),
 ]
 
 JITTER_BENCH_CASES = [
-    ("LJ1", "pipeline-20t-4c-jitter", ROOT / "test/fixtures/l-bench/pipeline-20t-4c.json", "T19"),
-    ("LJ2", "pipeline-40t-8c-jitter", ROOT / "test/fixtures/l-bench/pipeline-40t-8c.json", "T39"),
-    ("LJ3", "pipeline-60t-12c-jitter", ROOT / "test/fixtures/l-bench/pipeline-60t-12c.json", "T59"),
-    ("LJ4", "pipeline-80t-16c-jitter", ROOT / "test/fixtures/l-bench/pipeline-80t-16c.json", "T79"),
-    ("LJ5", "pipeline-100t-20c-jitter", ROOT / "test/fixtures/l-bench/pipeline-100t-20c.json", "T99"),
+    ("LJ1", "pipeline-20t-4c-jitter", ROOT / "benchmarks/fixtures/l-bench/pipeline-20t-4c.json", "T19"),
+    ("LJ2", "pipeline-40t-8c-jitter", ROOT / "benchmarks/fixtures/l-bench/pipeline-40t-8c.json", "T39"),
+    ("LJ3", "pipeline-60t-12c-jitter", ROOT / "benchmarks/fixtures/l-bench/pipeline-60t-12c.json", "T59"),
+    ("LJ4", "pipeline-80t-16c-jitter", ROOT / "benchmarks/fixtures/l-bench/pipeline-80t-16c.json", "T79"),
+    ("LJ5", "pipeline-100t-20c-jitter", ROOT / "benchmarks/fixtures/l-bench/pipeline-100t-20c.json", "T99"),
 ]
 
 

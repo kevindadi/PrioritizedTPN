@@ -399,7 +399,7 @@ TEST(SuppExp2MaxSuspension, Case7ThreeModeEquivalenceAndCliSchema)
 {
     // Verify default projected + LP, --keep-suspension-clocks, and --suspension-observer
     // agree on Case 1 and hw.json, while exporting projection dimension accounting.
-    const std::string hw_path = "test/fixtures/motivating-examples/hw.json";
+    const std::string hw_path = "benchmarks/fixtures/motivating-examples/hw.json";
     ASSERT_TRUE(std::filesystem::exists(hw_path));
 
     auto run_hw_mode = [&](bool keep_susp, const std::string &observer) {
