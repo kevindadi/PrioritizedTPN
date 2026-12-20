@@ -12,6 +12,11 @@ out/
 *.tar.gz
 benchmarks/tools/*/*
 !benchmarks/tools/*/.gitkeep
+!benchmarks/tools/ptopner/
+!benchmarks/tools/ptopner/**
+benchmarks/tools/ptopner/build*/
+benchmarks/tools/ptopner/*.exe
+benchmarks/tools/ptopner/ptopner
 benchmarks/round3_evaluation/csv
 benchmarks/round3_evaluation/json
 benchmarks/round3_evaluation/models

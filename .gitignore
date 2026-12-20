@@ -55,3 +55,10 @@ benchmarks/round3_evaluation/PAPER_TABLES_READY.md
 # External tool installations placed under benchmarks/tools/<tool>/ remain untracked.
 benchmarks/tools/*/*
 !benchmarks/tools/*/.gitkeep
+
+# Vendored PToPNer source code is tracked as plain local files (build outputs remain untracked).
+!benchmarks/tools/ptopner/
+!benchmarks/tools/ptopner/**
+benchmarks/tools/ptopner/build*/
+benchmarks/tools/ptopner/*.exe
+benchmarks/tools/ptopner/ptopner

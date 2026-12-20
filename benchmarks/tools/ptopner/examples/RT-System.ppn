@@ -1,0 +1,50 @@
+transition  preset  postset  time  prior  is_suspend  
+t1          1.      2.       10    0      0
+t2          0,2.    3.       0     1      0
+t3          3.      0,4.     30    0      1
+t4          5.      6.       20    0      0
+t5          0,6.    7.       0     2.1    0
+t6          3,6.    2,7.     0     2.0    0
+t7          7.      0,8.     25    0      1
+t8          9.      10.      30    0      0
+t9          0,10.   11.      0     3.2    0
+t10         3,10.   2,11.    0     3.1    0
+t11         7,10.   6,11.    0     3.0    0
+t12         11.     0,12.    20    0      0  @
+place    name    tokens
+0        c1      2
+1        p1      1    
+2        p2      0    
+3        p3      0    
+4        p4      0    
+5        p5      1    
+6        p6      0    
+7        p7      0    
+8        p8      0    
+9        p9      1    
+10       p10     0    
+11       p11     0    
+12       p12     0  @
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      p4        0               0
+2        <=           30     AF        0               1
+3        0            0      p2        0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  #
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      p8        0               0
+2        <=           25     AF        0               1
+3        0            0      p6        0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  #
+formula  relation_op  value  operator  former_formula  latter_formula
+1        0            0      p12       0               0
+2        <=           20     AF        0               1
+3        0            0      p10       0               0
+4        0            0      Rarrow    3               2
+5        0            0      AG        0               4  @
+
+
+
+
+
