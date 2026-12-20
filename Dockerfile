@@ -1,20 +1,48 @@
-# PrioritizedTPN — Unified Linux build & Round-3 benchmark runner image.
+# PrioritizedTPN — Unified Linux build & benchmark runner image.
 # All C++ third-party dependencies are bundled in third_party/ (offline build).
+#
+# IMPORTANT — External Tool Paths (Linux Only):
+#   Local binaries under benchmarks/tools/ on Windows hosts are Windows (.exe)
+#   builds and are intentionally excluded by .dockerignore. Inside this Linux
+#   container, users must mount their own Linux tool installations and set the
+#   corresponding tool paths via environment variables or PTPN_TOOLS_CONFIG.
+#   See benchmarks/README.md for pinned versions and official Linux download URLs.
 #
 # Build from repository root:
 #   git submodule update --init --recursive
 #   docker build -t prioritized-tpn:bench .
 #
-# Probe P-TPN + external tools (default entrypoint: benchmarks/round3_evaluation/run_all.py):
+# Probe P-TPN + configured external tools (default entrypoint: benchmarks/round3_evaluation/run_all.py):
 #   docker run --rm prioritized-tpn:bench --probe
 #
-# Run benchmarks with user-mounted external tools (/opt/tools) and persistent results (/results):
-#   docker run --rm -v /path/to/tools:/opt/tools:ro -v "$PWD/out:/results" \
-#     -e PTPN_RESULTS_DIR=/results prioritized-tpn:bench --all
+# Option 1: Mount a Linux tools root (/opt/tools/{uppaal,oris,romeo,tina,ptopner}) and results volume:
+#   docker run --rm \
+#     -v /path/to/linux-tools:/opt/tools:ro \
+#     -v "$PWD/out:/results" \
+#     -e BENCH_TOOLS_ROOT=/opt/tools \
+#     -e PTPN_RESULTS_DIR=/results \
+#     prioritized-tpn:bench --all
 #
-# Run the P-TPN CLI directly:
-#   docker run --rm --entrypoint ptpn -v "$PWD/test/fixtures:/data" prioritized-tpn:bench \
-#     analyze -f /data/l-bench/pipeline-40t-8c-5l.json
+# Option 2: Set individual Linux tool paths via environment variables:
+#   docker run --rm \
+#     -v /host/tina-4.0.0:/opt/tina:ro \
+#     -v /host/romeo:/opt/romeo:ro \
+#     -v /host/uppaal:/opt/uppaal:ro \
+#     -v /host/oris:/opt/oris:ro \
+#     -v /host/ptopner:/opt/ptopner:ro \
+#     -v "$PWD/out:/results" \
+#     -e TINA_HOME=/opt/tina \
+#     -e ROMEO_HOME=/opt/romeo \
+#     -e UPPAAL_HOME=/opt/uppaal \
+#     -e ORIS_HOME=/opt/oris \
+#     -e PTOPNER_BIN=/opt/ptopner/ptopner \
+#     prioritized-tpn:bench --probe
+#
+# Run the unified one-click script or P-TPN CLI directly:
+#   docker run --rm --entrypoint python3 -v "$PWD/out:/results" prioritized-tpn:bench \
+#     run.py suites --out-dir /results/suites
+#   docker run --rm --entrypoint ptpn prioritized-tpn:bench \
+#     analyze -f /workspace/benchmarks/fixtures/l-bench/pipeline-40t-8c-5l.json
 
 # syntax=docker/dockerfile:1
 
@@ -60,16 +88,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /build/ptpn /usr/local/bin/ptpn
 
 WORKDIR /workspace
-COPY test/fixtures ./test/fixtures
+COPY run.py ./
+COPY benchmarks/README.md ./benchmarks/README.md
+COPY benchmarks/fixtures ./benchmarks/fixtures
 COPY benchmarks/hw_comparison ./benchmarks/hw_comparison
 COPY benchmarks/tools ./benchmarks/tools
 COPY benchmarks/round3_evaluation ./benchmarks/round3_evaluation
 
 RUN mkdir -p /opt/tools /results
 
+# User-configurable tool paths (leave per-tool vars empty to discover under BENCH_TOOLS_ROOT)
 ENV PTPN_ROOT=/workspace \
     PTPN_BIN=/usr/local/bin/ptpn \
+    PTPN_RESULTS_DIR=/results \
     BENCH_TOOLS_ROOT=/opt/tools \
+    PTPN_TOOLS_CONFIG="" \
+    PTOPNER_BIN="" \
+    TINA_BIN="" \
+    TINA_HOME="" \
+    ROMEO_CLI="" \
+    ROMEO_HOME="" \
+    ORIS_HOME="" \
+    ORIS_JAR="" \
+    JDK24_HOME="" \
+    UPPAAL_VERIFYTA="" \
+    UPPAAL_HOME="" \
     PYTHONUNBUFFERED=1
 
 ENTRYPOINT ["python3", "benchmarks/round3_evaluation/run_all.py"]

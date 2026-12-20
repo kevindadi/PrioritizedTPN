@@ -1,15 +1,13 @@
 # Round-3 Comprehensive Evaluation (`benchmarks/round3_evaluation`)
 
-Portable benchmark suite, generated formal models, calibrated CSV/JSON datasets, automated verification gates (`verify_results.py`), and Markdown tables for **PrioritizedTPN**.
+Portable benchmark suite, automated model generators, verification gates (`verify_results.py`), and report/table generator for **PrioritizedTPN**.
 
 ## Directory Layout
 
 - [run_all.py](./run_all.py): Unified CLI entrypoint (`--probe`, `--batches E1,E2,E3,E4`, `--all`, `--verify-only`).
-- [verify_results.py](./verify_results.py): Automated verification Gates 1–6 and report generator.
-- [SUMMARY_REPORT.md](./SUMMARY_REPORT.md) / [PAPER_TABLES_READY.md](./PAPER_TABLES_READY.md): Calibrated evaluation report and publication tables.
-- [manifest.json](./manifest.json): Recorded host hardware, toolchains, and measurement rules.
-- `scripts/`: `harness.py`, `stage0_probe.py`, `model_gen.py`, `RunR3Sirio.java`, `run_e1.py`..`run_e4.py`, `fix_e1_oris.py`.
-- `csv/`, `json/`, `models/`: Archived CSV summaries, structured JSON telemetry, and generated `.json`/`.ppn`/`.net`/`.cts`/`.xpn`/`.xml` models.
+- [verify_results.py](./verify_results.py): Automated verification Gates 1–6 and report generator (produces `SUMMARY_REPORT.md` and `PAPER_TABLES_READY.md` after a full run).
+- `scripts/`: `harness.py`, `stage0_probe.py`, `model_gen.py`, `RunR3Sirio.java`, `run_e1.py`..`run_e4.py`.
+- Generated outputs (untracked by Git, created under `PTPN_RESULTS_DIR`, default `benchmarks/round3_evaluation/` or `out/round3/` via root `run.py`): `manifest.json`, `csv/`, `json/`, `models/`, `raw_logs/`, `SUMMARY_REPORT.md`, `PAPER_TABLES_READY.md`.
 
 ## Tool Path Configuration
 
@@ -65,17 +63,18 @@ Probe available tools or run benchmarks with host-mounted external tools and a r
 # 1. P-TPN only (probe)
 docker run --rm prioritized-tpn:bench --probe
 
-# 2. Mount external tools under /opt/tools and persist results under /results
+# 2. Mount Linux external tools under /opt/tools and persist results under /results
+#    (Note: local benchmarks/tools/ binaries on Windows are Windows executables and are not copied into the Linux image.)
 docker run --rm \
-  -v /path/to/tools:/opt/tools:ro \
+  -v /path/to/linux-tools:/opt/tools:ro \
   -v $(pwd)/my_results:/results \
   -e PTPN_RESULTS_DIR=/results \
   prioritized-tpn:bench --all
 
 # 3. Or point individual tools to custom container paths via env vars
 docker run --rm \
-  -v /host/tina:/opt/tina:ro \
-  -v /host/uppaal:/opt/uppaal:ro \
+  -v /host/tina-linux:/opt/tina:ro \
+  -v /host/uppaal-linux:/opt/uppaal:ro \
   -e TINA_HOME=/opt/tina \
   -e UPPAAL_HOME=/opt/uppaal \
   prioritized-tpn:bench --probe
