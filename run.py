@@ -296,6 +296,59 @@ def do_build(
     return ptpn_bin
 
 
+def do_build_ptopner(
+    *,
+    build_type: str = "Release",
+    jobs: int | None = None,
+    clean: bool = False,
+) -> Path | None:
+    ptopner_src = TOOLS_DIR / "ptopner"
+    if not (ptopner_src / "CMakeLists.txt").is_file():
+        return None
+    ptopner_build = ptopner_src / "build"
+    if clean and ptopner_build.exists():
+        log(f"removing {ptopner_build}")
+        shutil.rmtree(ptopner_build)
+
+    env = _load_msvc_env()
+    _require_tool("cmake", env)
+    env_path = _env_path(env)
+    has_ninja = bool(shutil.which("ninja", path=env_path))
+    has_compiler = bool(
+        shutil.which("cl", path=env_path)
+        or shutil.which("g++", path=env_path)
+        or shutil.which("clang++", path=env_path)
+    )
+
+    ptopner_build.mkdir(parents=True, exist_ok=True)
+    cfg_cmd = [
+        "cmake",
+        "-S",
+        str(ptopner_src),
+        "-B",
+        str(ptopner_build),
+        "-DPTOPNER_BUILD_TESTING=OFF",
+    ]
+    if has_ninja and has_compiler:
+        cfg_cmd.extend(["-G", "Ninja", f"-DCMAKE_BUILD_TYPE={build_type}"])
+    elif os.name != "nt":
+        _require_tool("ninja", env)
+        cfg_cmd.extend(["-G", "Ninja", f"-DCMAKE_BUILD_TYPE={build_type}"])
+    run_cmd(cfg_cmd, cwd=ROOT, env=env)
+
+    build_cmd = ["cmake", "--build", str(ptopner_build), "--config", build_type, "--target", "ptopner"]
+    if jobs is not None:
+        build_cmd.extend(["-j", str(jobs)])
+    run_cmd(build_cmd, cwd=ROOT, env=env)
+
+    exe_name = "ptopner.exe" if os.name == "nt" else "ptopner"
+    for cand in (ptopner_build / exe_name, ptopner_build / build_type / exe_name, ptopner_build / "Release" / exe_name):
+        if cand.is_file():
+            log(f"built PToPNer: {cand}")
+            return cand.resolve()
+    return None
+
+
 def do_test(build_dir: Path, build_type: str = "Release", test_filter: str | None = None) -> None:
     cmd = ["ctest", "--test-dir", str(build_dir.resolve()), "-C", build_type, "--output-on-failure"]
     if test_filter:
@@ -931,6 +984,9 @@ def do_clean(*, include_build: bool = False) -> int:
         for p in ROOT.glob("cmake-build-*"):
             if p.is_dir():
                 targets.append(p)
+        for p in (TOOLS_DIR / "ptopner").glob("build*"):
+            if p.is_dir():
+                targets.append(p)
 
     removed = 0
     for t in targets:
@@ -985,6 +1041,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--no-tests", action="store_true", help="Configure with -DBUILD_TESTING=OFF")
     p_build.add_argument("--target", default=None, help="Build only a specific CMake target (e.g. ptpn)")
     p_build.add_argument("--test", action="store_true", help="Run CTest after a successful build")
+    p_build.add_argument("--no-ptopner", action="store_true", help="Skip building vendored PToPNer under benchmarks/tools/ptopner/")
     p_build.add_argument("--no-init-submodules", action="store_true", help="Do not auto-run git submodule update")
 
     # test
@@ -1071,6 +1128,8 @@ def main(argv: list[str] | None = None) -> int:
                 target=args.target,
                 init_submodules=not args.no_init_submodules,
             )
+            if not args.configure_only and not args.no_ptopner and args.target is None:
+                do_build_ptopner(build_type=args.build_type, jobs=args.jobs, clean=args.clean)
             if args.test and not args.configure_only:
                 do_test(args.build_dir, build_type=args.build_type)
             return 0
@@ -1160,6 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
                     clean=args.clean_build,
                     build_testing=not args.skip_tests,
                 )
+                do_build_ptopner(build_type=args.build_type, jobs=args.jobs, clean=args.clean_build)
             if not args.skip_tests:
                 do_test(args.build_dir, build_type=args.build_type)
             if not args.skip_smoke:

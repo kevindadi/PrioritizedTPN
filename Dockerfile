@@ -64,13 +64,19 @@ WORKDIR /src
 COPY CMakeLists.txt ./
 COPY third_party ./third_party
 COPY src ./src
+COPY benchmarks/tools/ptopner ./benchmarks/tools/ptopner
 
 RUN cmake -S . -B /build -G Ninja \
       -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}" \
       -DBUILD_TESTING=OFF \
       -DPTPN_ENABLE_AVX2=ON \
     && cmake --build /build --target ptpn -j "$(nproc)" \
-    && strip /build/ptpn
+    && strip /build/ptpn \
+    && cmake -S benchmarks/tools/ptopner -B /build-ptopner -G Ninja \
+      -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}" \
+      -DPTOPNER_BUILD_TESTING=OFF \
+    && cmake --build /build-ptopner --target ptopner -j "$(nproc)" \
+    && strip /build-ptopner/ptopner
 
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
 
@@ -86,6 +92,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/ptpn /usr/local/bin/ptpn
+COPY --from=builder /build-ptopner/ptopner /usr/local/bin/ptopner
 
 WORKDIR /workspace
 COPY run.py ./
