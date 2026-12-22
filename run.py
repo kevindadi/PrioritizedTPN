@@ -24,7 +24,11 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
+import urllib.error
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,6 +45,37 @@ PTPN_EXE = "ptpn.exe" if os.name == "nt" else "ptpn"
 
 BENCH_SUITES = ("p-bench", "s-bench", "t-bench")
 REQUIRED_SUBMODULES = ("json", "CLI11", "fmt", "spdlog", "unordered_dense", "googletest", "HiGHS")
+# Pinned upstream sources used when running from a source archive without .git.
+PINNED_THIRD_PARTY: dict[str, tuple[str, str]] = {
+    "json": (
+        "https://github.com/ArthurSonzogni/nlohmann_json_cmake_fetchcontent",
+        "67e6070f9d9a44b4dec79ebe6b591f39d2285593",
+    ),
+    "CLI11": (
+        "https://github.com/CLIUtils/CLI11",
+        "37bb6edc5317e99af72ef48405e65d9ca5218861",
+    ),
+    "fmt": (
+        "https://github.com/fmtlib/fmt",
+        "40626af88bd7df9a5fb80be7b25ac85b122d6c21",
+    ),
+    "spdlog": (
+        "https://github.com/gabime/spdlog",
+        "6fa36017cfd5731d617e1a934f0e5ea9c4445b13",
+    ),
+    "unordered_dense": (
+        "https://github.com/martinus/unordered_dense",
+        "73f3cbb237e84d483afafc743f1f14ec53e12314",
+    ),
+    "googletest": (
+        "https://github.com/google/googletest",
+        "b514bdc898e2951020cbdca1304b75f5950d1f59",
+    ),
+    "HiGHS": (
+        "https://github.com/ERGO-Code/HiGHS",
+        "66f735e60ce4d4835edaa05a35f2bd4048969c54",
+    ),
+}
 
 HW_CASES: list[tuple[str, Path]] = [
     ("hw_zero_comm", HW_DIR / "cases" / "hw_zero_comm.json"),
@@ -152,28 +187,128 @@ def _require_tool(name: str, env: dict[str, str] | None = None) -> str:
     return found
 
 
-def ensure_submodules(auto_init: bool = True) -> None:
-    missing = [
+def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(path=dest, filter="data")
+        return
+    base = dest.resolve()
+    for member in tf.getmembers():
+        target = (base / member.name).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError as exc:
+            raise RuntimeError(f"unsafe path in downloaded archive: {member.name}") from exc
+    tf.extractall(path=dest)
+
+
+def _fetch_third_party_archive(name: str, repo_url: str, commit: str, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".tmp-{name}-", dir=str(dest.parent)))
+    try:
+        src_root: Path | None = None
+        archive_url = f"{repo_url.rstrip('/')}/archive/{commit}.tar.gz"
+        tar_path = tmp_dir / f"{name}.tar.gz"
+        download_err: Exception | None = None
+        try:
+            log(f"downloading third_party/{name} from {archive_url}")
+            req = urllib.request.Request(archive_url, headers={"User-Agent": "PrioritizedTPN-run.py"})
+            with urllib.request.urlopen(req, timeout=120) as resp, tar_path.open("wb") as out:
+                shutil.copyfileobj(resp, out)
+            extract_dir = tmp_dir / "extract"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(tar_path, "r:gz") as tf:
+                _safe_extract_tar(tf, extract_dir)
+            if (extract_dir / "CMakeLists.txt").is_file():
+                src_root = extract_dir
+            else:
+                subdirs = [p for p in extract_dir.iterdir() if p.is_dir()]
+                if len(subdirs) == 1 and (subdirs[0] / "CMakeLists.txt").is_file():
+                    src_root = subdirs[0]
+                else:
+                    raise RuntimeError(f"unexpected archive layout for third_party/{name}")
+        except (urllib.error.URLError, TimeoutError, OSError, tarfile.TarError, RuntimeError) as exc:
+            download_err = exc
+            log(f"archive download failed for third_party/{name}: {exc}")
+
+        if src_root is None and shutil.which("git"):
+            git_dir = tmp_dir / "git_checkout"
+            git_dir.mkdir(parents=True, exist_ok=True)
+            git_url = repo_url if repo_url.endswith(".git") else f"{repo_url}.git"
+            log(f"falling back to shallow git fetch for third_party/{name} ({commit[:12]})")
+            run_cmd(["git", "init", "-q"], cwd=git_dir)
+            run_cmd(["git", "fetch", "--depth", "1", git_url, commit], cwd=git_dir)
+            run_cmd(["git", "checkout", "-q", "FETCH_HEAD"], cwd=git_dir)
+            dot_git = git_dir / ".git"
+            if dot_git.is_dir():
+                shutil.rmtree(dot_git)
+            elif dot_git.exists():
+                dot_git.unlink()
+            if (git_dir / "CMakeLists.txt").is_file():
+                src_root = git_dir
+
+        if src_root is None:
+            raise RuntimeError(
+                f"failed to download third_party/{name} ({archive_url}): {download_err}"
+            )
+
+        if dest.is_dir():
+            shutil.rmtree(dest)
+        elif dest.exists():
+            dest.unlink()
+        shutil.move(str(src_root), str(dest))
+    finally:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _missing_third_party() -> list[str]:
+    return [
         name
         for name in REQUIRED_SUBMODULES
         if not (ROOT / "third_party" / name / "CMakeLists.txt").is_file()
     ]
+
+
+def ensure_submodules(auto_init: bool = True) -> None:
+    missing = _missing_third_party()
     if not missing:
         return
-    if auto_init and (ROOT / ".git").exists() and shutil.which("git"):
-        log(f"missing third_party submodules ({', '.join(missing)}); initializing via git submodule update...")
-        run_cmd(["git", "submodule", "update", "--init", "--recursive"], cwd=ROOT)
-        still_missing = [
-            name
-            for name in REQUIRED_SUBMODULES
-            if not (ROOT / "third_party" / name / "CMakeLists.txt").is_file()
-        ]
-        if not still_missing:
-            return
-        missing = still_missing
+    if auto_init:
+        if (ROOT / ".git").exists() and shutil.which("git"):
+            log(f"missing third_party submodules ({', '.join(missing)}); initializing via git submodule update...")
+            proc = run_cmd(["git", "submodule", "update", "--init", "--recursive"], cwd=ROOT, check=False)
+            missing = _missing_third_party()
+            if not missing:
+                return
+            if proc.returncode != 0:
+                log("git submodule update did not populate all dependencies; falling back to source archive download...")
+
+        if missing:
+            log(
+                f"missing third_party dependencies ({', '.join(missing)}); "
+                "fetching pinned source archives (non-git archive mode)..."
+            )
+            fetch_errors: list[str] = []
+            for name in missing:
+                spec = PINNED_THIRD_PARTY.get(name)
+                if spec is None:
+                    fetch_errors.append(f"{name}: no pinned archive URL")
+                    continue
+                repo_url, commit = spec
+                try:
+                    _fetch_third_party_archive(name, repo_url, commit, ROOT / "third_party" / name)
+                except Exception as exc:
+                    fetch_errors.append(f"{name}: {exc}")
+            missing = _missing_third_party()
+            if not missing:
+                return
+            if fetch_errors:
+                log("third_party fetch errors:\n  " + "\n  ".join(fetch_errors))
+
     raise RuntimeError(
-        f"missing third_party submodules ({', '.join(missing)}). "
-        "Run: git submodule update --init --recursive"
+        f"missing third_party dependencies ({', '.join(missing)}). "
+        "Bundle third_party/ in the source archive for offline builds, ensure network access so run.py can "
+        "download pinned archives automatically, or run `git submodule update --init --recursive` in a Git clone."
     )
 
 
@@ -1042,7 +1177,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--target", default=None, help="Build only a specific CMake target (e.g. ptpn)")
     p_build.add_argument("--test", action="store_true", help="Run CTest after a successful build")
     p_build.add_argument("--no-ptopner", action="store_true", help="Skip building vendored PToPNer under benchmarks/tools/ptopner/")
-    p_build.add_argument("--no-init-submodules", action="store_true", help="Do not auto-run git submodule update")
+    p_build.add_argument("--no-init-submodules", action="store_true", help="Do not auto-initialize or download missing third_party dependencies")
 
     # test
     p_test = sub.add_parser("test", help="Build (unless --no-build) and run unit tests via CTest")

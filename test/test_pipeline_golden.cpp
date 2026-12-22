@@ -128,7 +128,12 @@ TEST(PipelineGolden, MetricsJsonMatchesGolden)
         auto graph = ptpn_test::make_explorer(sys);
         graph.build(10000);
         auto analyzer = ptpn_test::make_metrics_analyzer(graph, sys, /*exact=*/true);
-        const verify::MetricsReport report = analyzer.analyze();
+        verify::MetricsReport report = analyzer.analyze();
+        // Zero out non-deterministic OS memory and wall-clock telemetry before golden comparison.
+        report.peak_memory_kb = 0;
+        report.lowering_ms = 0.0;
+        report.exploration_ms = 0.0;
+        report.metrics_ms = 0.0;
         const std::string out = testing::TempDir() + "ptpn_test_metrics.json";
         ASSERT_TRUE(io::write_metrics_json(report, out));
         EXPECT_EQ(read_text(out), read_text(test_case.second));

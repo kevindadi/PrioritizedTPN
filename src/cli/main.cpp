@@ -1,5 +1,6 @@
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 #include <vector>
@@ -30,17 +31,18 @@ void configure_logging(bool debug_mode, bool stderr_sink)
     spdlog::set_level(debug_mode ? spdlog::level::debug : spdlog::level::info);
 }
 
-int emit_diagnostics_envelope(const ptpn::Diagnostics &diagnostics, bool to_stdout, const std::string &file_path,
+int emit_diagnostics_envelope(ptpn::Diagnostics &diagnostics, bool to_stdout, const std::string &file_path,
                               int fallback_exit_code)
 {
-    const std::string rendered = ptpn::io::format_diagnostics_json(diagnostics, true);
     if (!file_path.empty() && !ptpn::io::write_diagnostics_json(diagnostics, file_path))
     {
-        std::cerr << "ERROR: E-INT-002: failed to write diagnostics JSON: " << file_path << '\n';
-        return 1;
+        std::cerr << "ERROR: Failed to write diagnostics file: " << file_path << '\n';
+        diagnostics.add("E-INT-002", "failed to write diagnostics file: " + file_path, "output:" + file_path,
+                        std::nullopt, "check that the output path is writable");
     }
     if (to_stdout)
     {
+        const std::string rendered = ptpn::io::format_diagnostics_json(diagnostics, true);
         std::cout << rendered;
         std::cout.flush();
         if (!std::cout.good())
