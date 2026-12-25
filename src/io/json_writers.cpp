@@ -1,6 +1,7 @@
 #include "io/json_writers.h"
 
 #include <algorithm>
+#include <cmath>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
@@ -172,22 +173,27 @@ std::string join_strings(const std::vector<std::string> &values, std::string_vie
     return out;
 }
 
-std::string describe_segments(const tdg::TaskSpec &task)
+std::string describe_segments(const tdg::Graph &graph, const tdg::TaskSpec &task)
 {
     std::ostringstream out;
     if (task.uses_explicit_segments())
     {
-        for (std::size_t i = 0; i < task.segments.size(); ++i)
+        const auto segs = graph.effective_segments_for_core(task, task.core);
+        for (std::size_t i = 0; i < segs.size(); ++i)
         {
             if (i > 0)
             {
                 out << " | ";
             }
-            const tdg::TaskSegment &step = task.segments[i];
+            const tdg::TaskSegment &step = segs[i];
             switch (step.kind)
             {
             case tdg::SegmentKind::Compute:
                 out << "compute [" << step.min << ", " << step.max << "]";
+                if (step.disable_irq)
+                {
+                    out << " (disable_irq)";
+                }
                 break;
             case tdg::SegmentKind::Suspend:
                 out << "suspend [" << step.min << ", " << step.max << "]";
@@ -206,8 +212,9 @@ std::string describe_segments(const tdg::TaskSpec &task)
         }
         return out.str();
     }
+    const auto eff_time = graph.effective_time_for_core(task, task.core);
     const std::size_t locks = task.locks.size();
-    for (std::size_t i = 0; i < task.time.size(); ++i)
+    for (std::size_t i = 0; i < eff_time.size(); ++i)
     {
         if (i > 0)
         {
@@ -229,7 +236,11 @@ std::string describe_segments(const tdg::TaskSpec &task)
         {
             out << "pre-critical ";
         }
-        out << "[" << task.time[i].min << ", " << task.time[i].max << "]";
+        out << "[" << eff_time[i].min << ", " << eff_time[i].max << "]";
+        if (eff_time[i].disable_irq)
+        {
+            out << " (disable_irq)";
+        }
     }
     return out.str();
 }
@@ -448,6 +459,13 @@ std::string format_metrics_json(const verify::MetricsReport &report)
         const verify::TaskMetrics &t = report.tasks[i];
         out << "    {\n";
         out << "      \"name\": \"" << json_escape(t.name) << "\",\n";
+        if (t.is_isr)
+        {
+            out << "      \"is_isr\": true,\n";
+            out << "      \"irq_priority\": " << t.irq_priority << ",\n";
+            out << "      \"maskable\": " << (t.maskable ? "true" : "false") << ",\n";
+            out << "      \"nested\": " << (t.nested ? "true" : "false") << ",\n";
+        }
         out << "      \"core\": " << t.core << ",\n";
         out << "      \"priority\": " << t.priority << ",\n";
         out << "      \"wcet\": " << t.wcet << ",\n";
@@ -629,6 +647,7 @@ std::string format_metrics_json(const verify::MetricsReport &report)
             const verify::ChainMetrics &c = report.chains[i];
             out << "    {\n";
             out << "      \"id\": \"" << json_escape(c.id) << "\",\n";
+            out << "      \"semantics\": \"" << tdg::to_string(c.semantics) << "\",\n";
             out << "      \"tasks\": [";
             for (std::size_t t = 0; t < c.tasks.size(); ++t)
             {
@@ -713,6 +732,29 @@ std::string format_metrics_json(const verify::MetricsReport &report)
         out << "  ],\n";
     }
 
+    if (!report.channels.empty())
+    {
+        out << "  \"channels\": [\n";
+        for (std::size_t i = 0; i < report.channels.size(); ++i)
+        {
+            const verify::ChannelMetrics &ch = report.channels[i];
+            out << "    {\n";
+            out << "      \"source\": \"" << json_escape(ch.source) << "\",\n";
+            out << "      \"target\": \"" << json_escape(ch.target) << "\",\n";
+            out << "      \"buffer_size\": " << ch.buffer_size << ",\n";
+            out << "      \"initial_tokens\": " << ch.initial_tokens << ",\n";
+            out << "      \"max_occupancy\": " << ch.max_occupancy << ",\n";
+            out << "      \"overflow\": " << (ch.overflow ? "true" : "false") << ",\n";
+            out << "      \"drop_on_full\": " << (ch.drop_on_full ? "true" : "false");
+            if (ch.payload_bytes.has_value())
+            {
+                out << ",\n      \"payload_bytes\": " << *ch.payload_bytes;
+            }
+            out << "\n    }" << (i + 1 < report.channels.size() ? "," : "") << "\n";
+        }
+        out << "  ],\n";
+    }
+
     out << "  \"locks\": [\n";
     for (std::size_t i = 0; i < report.locks.size(); ++i)
     {
@@ -732,6 +774,22 @@ std::string format_metrics_json(const verify::MetricsReport &report)
         const verify::CoreMetrics &c = report.cores[i];
         out << "    {\n";
         out << "      \"core\": " << c.core << ",\n";
+        if (!c.core_type.empty())
+        {
+            out << "      \"core_type\": \"" << json_escape(c.core_type) << "\",\n";
+        }
+        if (!c.core_type.empty() || std::abs(c.speed - 1.0) > 1e-12)
+        {
+            out << "      \"speed\": " << c.speed << ",\n";
+        }
+        if (c.capacity > 1 || !c.core_type.empty())
+        {
+            out << "      \"capacity\": " << c.capacity << ",\n";
+        }
+        if (!c.policy.empty() && (!c.core_type.empty() || std::abs(c.speed - 1.0) > 1e-12 || c.capacity > 1))
+        {
+            out << "      \"policy\": \"" << json_escape(c.policy) << "\",\n";
+        }
         out << "      \"util_min\": " << c.util_min << ",\n";
         out << "      \"util_max\": " << c.util_max << ",\n";
         out << "      \"graph_busy_fraction\": " << c.graph_busy_fraction << "\n";
@@ -822,6 +880,13 @@ std::string format_telemetry_json(const verify::MetricsReport &report)
     {
         nlohmann::json tj;
         tj["name"] = t.name;
+        if (t.is_isr)
+        {
+            tj["is_isr"] = true;
+            tj["irq_priority"] = t.irq_priority;
+            tj["maskable"] = t.maskable;
+            tj["nested"] = t.nested;
+        }
         tj["core"] = t.core;
         tj["priority"] = t.priority;
         tj["bcet"] = t.bcet;
@@ -935,6 +1000,28 @@ std::string format_telemetry_json(const verify::MetricsReport &report)
         tasks.push_back(std::move(tj));
     }
     j["tasks"] = std::move(tasks);
+    if (!report.channels.empty())
+    {
+        nlohmann::json chs = nlohmann::json::array();
+        for (const auto &ch : report.channels)
+        {
+            nlohmann::json cj = {
+                {"source", ch.source},
+                {"target", ch.target},
+                {"buffer_size", ch.buffer_size},
+                {"initial_tokens", ch.initial_tokens},
+                {"max_occupancy", ch.max_occupancy},
+                {"overflow", ch.overflow},
+                {"drop_on_full", ch.drop_on_full},
+            };
+            if (ch.payload_bytes.has_value())
+            {
+                cj["payload_bytes"] = *ch.payload_bytes;
+            }
+            chs.push_back(std::move(cj));
+        }
+        j["channels"] = std::move(chs);
+    }
     return j.dump(2) + "\n";
 }
 
@@ -956,8 +1043,7 @@ std::string format_wcet_json(const tdg::Graph &graph)
     std::size_t task_id = 0;
     for (const tdg::TaskSpec *task : graph.tasks())
     {
-        const long long wcet_lo = task->compute_bcet();
-        const long long wcet_hi = task->compute_wcet();
+        const auto [wcet_lo, wcet_hi] = graph.effective_bcet_wcet_for_core(*task, task->core);
         const std::string kind = task->wcet.kind.empty() ? std::string("model") : task->wcet.kind;
         all_certified = all_certified && kind == "certified";
         wcet["tasks"].push_back({
@@ -965,7 +1051,7 @@ std::string format_wcet_json(const tdg::Graph &graph)
             {"name", task->id},
             {"wcet", wcet_hi},
             {"interval", nlohmann::json::array({wcet_lo, wcet_hi})},
-            {"segments", task->compute_segment_count()},
+            {"segments", graph.effective_compute_segment_count(*task, task->core)},
             {"wcet_kind", kind},
             {"wcet_method", task->wcet.method},
             {"wcet_artifact", task->wcet.artifact},
@@ -1018,6 +1104,24 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         }
     }
     out << "\n";
+    if (!graph.platform.cores.empty())
+    {
+        out << "  cores:";
+        for (const tdg::CoreSpec &cs : graph.platform.cores)
+        {
+            out << " core " << cs.id << "(" << (cs.type.empty() ? "default" : cs.type) << ", speed=" << cs.speed;
+            if (cs.capacity.has_value())
+            {
+                out << ", cap=" << *cs.capacity;
+            }
+            if (cs.policy.has_value())
+            {
+                out << ", policy=" << tdg::to_string(*cs.policy);
+            }
+            out << ")";
+        }
+        out << "\n";
+    }
     if (!graph.core_policies.empty())
     {
         std::vector<std::pair<int, tdg::SchedulePolicy>> sorted_cp(graph.core_policies.begin(),
@@ -1040,6 +1144,13 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
     {
         (void)c;
         if (p == tdg::SchedulePolicy::Rm || p == tdg::SchedulePolicy::Dm)
+        {
+            any_rm_dm = true;
+        }
+    }
+    for (const tdg::CoreSpec &cs : graph.platform.cores)
+    {
+        if (cs.policy.has_value() && (*cs.policy == tdg::SchedulePolicy::Rm || *cs.policy == tdg::SchedulePolicy::Dm))
         {
             any_rm_dm = true;
         }
@@ -1071,28 +1182,46 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
     for (const tdg::TaskSpec *task : tasks)
     {
         const tdg::PeriodicBinding *per = periodic_of(task->id);
-        const std::string kind = per != nullptr ? (per->sporadic ? "sporadic" : "periodic") : "normal (one-shot)";
+        const std::string kind = task->is_isr
+                                     ? (std::string("isr (") + (task->maskable ? "maskable" : "nmi") + ", " +
+                                        (task->nested ? "nested" : "non-nested") + ")")
+                                     : (per != nullptr ? (per->sporadic ? "sporadic" : "periodic")
+                                                       : "normal (one-shot)");
         out << "  " << task->id << ": " << kind << ", core " << task->core;
-        if (task->allowed_cores.size() > 1)
+        const std::string ctype = graph.core_type_of(task->core);
+        if (!ctype.empty())
+        {
+            out << " [" << ctype << "]";
+        }
+        const std::vector<int> eff_allowed = graph.effective_allowed_cores(*task);
+        if (eff_allowed.size() > 1)
         {
             std::vector<std::string> allowed;
-            allowed.reserve(task->allowed_cores.size());
-            for (int core_id : task->allowed_cores)
+            allowed.reserve(eff_allowed.size());
+            for (int core_id : eff_allowed)
             {
                 allowed.push_back(std::to_string(core_id));
             }
             out << " (allowed {" << join_strings(allowed, ", ") << "})";
         }
-        const auto computed_it = computed.find(task->id);
-        const tdg::SchedulePolicy eff_pol = graph.policy_for_core(task->core);
-        if (computed_it != computed.end() && (eff_pol == tdg::SchedulePolicy::Rm || eff_pol == tdg::SchedulePolicy::Dm))
+        if (task->is_isr)
         {
-            out << ", priority " << task->priority << " (the " << tdg::to_string(eff_pol) << " policy computes "
-                << computed_it->second << " during lowering)";
+            out << ", irq_priority " << graph.effective_irq_priority(*task);
         }
         else
         {
-            out << ", priority " << task->priority;
+            const auto computed_it = computed.find(task->id);
+            const tdg::SchedulePolicy eff_pol = graph.policy_for_core(task->core);
+            if (computed_it != computed.end() &&
+                (eff_pol == tdg::SchedulePolicy::Rm || eff_pol == tdg::SchedulePolicy::Dm))
+            {
+                out << ", priority " << task->priority << " (the " << tdg::to_string(eff_pol) << " policy computes "
+                    << computed_it->second << " during lowering)";
+            }
+            else
+            {
+                out << ", priority " << task->priority;
+            }
         }
         if (task->preemptible.has_value())
         {
@@ -1116,8 +1245,10 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         {
             out << "    max_suspension " << *task->max_suspension << "\n";
         }
-        const std::size_t seg_count = task->uses_explicit_segments() ? task->segments.size() : task->time.size();
-        out << "    execution: " << describe_segments(*task) << " (" << seg_count
+        const std::size_t seg_count = task->uses_explicit_segments()
+                                          ? graph.effective_segments_for_core(*task, task->core).size()
+                                          : graph.effective_time_for_core(*task, task->core).size();
+        out << "    execution: " << describe_segments(graph, *task) << " (" << seg_count
             << (seg_count == 1 ? " segment" : " segments") << ")\n";
     }
 
@@ -1151,7 +1282,7 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         }
         for (const tdg::EdgeSpec &edge : graph.edges)
         {
-            if (edge.target != task->id || edge.source == task->id)
+            if (edge.target != task->id || edge.source == task->id || edge.is_non_blocking_dataflow())
             {
                 continue;
             }
@@ -1218,11 +1349,33 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         {
             line += " [branch]";
         }
+        else if (edge.kind == tdg::EdgeKind::Dataflow)
+        {
+            line += " [dataflow/register]";
+        }
+        else if (edge.kind == tdg::EdgeKind::Channel)
+        {
+            line += " [channel cap=" + std::to_string(edge.buffer_size.value_or(1));
+            if (edge.initial_tokens > 0)
+            {
+                line += ", init=" + std::to_string(edge.initial_tokens);
+            }
+            line += "]";
+        }
         if (!edge.label.empty())
         {
             line += " (label " + edge.label + ")";
         }
+        if (edge.delay_min.has_value() || edge.delay_max.has_value())
+        {
+            line += " (delay [" + std::to_string(edge.delay_min.value_or(0)) + ", " +
+                    std::to_string(edge.delay_max.value_or(edge.delay_min.value_or(0))) + "])";
+        }
         plain.push_back(std::move(line));
+        if (edge.is_non_blocking_dataflow())
+        {
+            continue;
+        }
         if (edge.kind == tdg::EdgeKind::Branch)
         {
             if (!branch_targets_by_source.contains(edge.source))
@@ -1273,7 +1426,10 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         if (sources.size() >= 2)
         {
             const tdg::TaskSpec *dst_task = graph.find_task(target);
-            if (dst_task != nullptr && dst_task->join_policy == tdg::JoinPolicy::And)
+            const bool has_channel_input = std::any_of(graph.edges.begin(), graph.edges.end(), [&](const tdg::EdgeSpec &e) {
+                return e.target == target && e.kind == tdg::EdgeKind::Channel;
+            });
+            if (dst_task != nullptr && (dst_task->join_policy == tdg::JoinPolicy::And || has_channel_input))
             {
                 out << "  join: {" << join_strings(sources, ", ") << "} -> " << target
                     << ": AND join: the target waits for every source\n";
@@ -1291,7 +1447,8 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         out << "\nchains\n";
         for (const tdg::EndToEndChain &chain : graph.chains)
         {
-            out << "  " << chain.id << ": " << join_strings(chain.tasks, " -> ");
+            out << "  " << chain.id << " [" << tdg::to_string(chain.semantics) << "]: "
+                << join_strings(chain.tasks, " -> ");
             if (chain.has_deadline)
             {
                 out << " (deadline " << chain.deadline << ")";
@@ -1309,7 +1466,7 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
             std::vector<std::string> users;
             for (const tdg::TaskSpec *task : tasks)
             {
-                const auto used = task->used_locks();
+                const auto used = graph.effective_used_locks(*task, task->core);
                 if (std::find(used.begin(), used.end(), lock) != used.end())
                 {
                     users.push_back(task->id);
@@ -1446,6 +1603,11 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
 
         nlohmann::json entry;
         entry["task"] = task.name;
+        if (task.is_isr)
+        {
+            entry["is_isr"] = true;
+            entry["irq_priority"] = task.irq_priority;
+        }
         entry["wcrt"] = task.wcrt.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.wcrt.value);
         if (report.wcrt_lb_valid && !task.wcrt_lb.infinite)
         {
@@ -1562,6 +1724,7 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     {
         nlohmann::json centry;
         centry["id"] = chain.id;
+        centry["semantics"] = tdg::to_string(chain.semantics);
         centry["tasks"] = chain.tasks;
         centry["observed"] = chain.observed;
         if (chain.observed)
@@ -1622,6 +1785,30 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
         }
     }
 
+    nlohmann::json channel_results = nlohmann::json::array();
+    nlohmann::json channel_overflows = nlohmann::json::array();
+    for (const auto &ch : report.channels)
+    {
+        nlohmann::json cj = {
+            {"source", ch.source},
+            {"target", ch.target},
+            {"buffer_size", ch.buffer_size},
+            {"initial_tokens", ch.initial_tokens},
+            {"max_occupancy", ch.max_occupancy},
+            {"overflow", ch.overflow},
+            {"drop_on_full", ch.drop_on_full},
+        };
+        if (ch.payload_bytes.has_value())
+        {
+            cj["payload_bytes"] = *ch.payload_bytes;
+        }
+        channel_results.push_back(std::move(cj));
+        if (ch.overflow)
+        {
+            channel_overflows.push_back({{"source", ch.source}, {"target", ch.target}, {"buffer_size", ch.buffer_size}});
+        }
+    }
+
     std::string counterexample_kind;
     if (deadlock)
     {
@@ -1642,6 +1829,10 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     else if (!suspension_violations.empty())
     {
         counterexample_kind = "suspension";
+    }
+    else if (!channel_overflows.empty())
+    {
+        counterexample_kind = "channel-overflow";
     }
 
     const bool truncated = result.max_states_truncated || result.horizon_truncated || !result.budget_reason.empty();
@@ -1701,6 +1892,14 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     if (!chain_results.empty())
     {
         analysis["chains"] = std::move(chain_results);
+    }
+    if (!channel_results.empty())
+    {
+        analysis["channels"] = std::move(channel_results);
+    }
+    if (!channel_overflows.empty())
+    {
+        analysis["channel_overflows"] = std::move(channel_overflows);
     }
     analysis["counterexample"] =
         counterexample_kind.empty() ? nlohmann::json(nullptr) : nlohmann::json(counterexample_kind);

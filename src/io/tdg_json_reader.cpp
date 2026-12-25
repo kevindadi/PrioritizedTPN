@@ -72,6 +72,95 @@ bool checked_int(const nlohmann::json &j, int &out)
     return true;
 }
 
+bool checked_double(const nlohmann::json &j, double &out)
+{
+    if (j.is_boolean() || !j.is_number())
+    {
+        return false;
+    }
+    out = j.get<double>();
+    return true;
+}
+
+bool parse_core_id_key(std::string_view key, int &out)
+{
+    if (key.empty())
+    {
+        return false;
+    }
+    bool neg = false;
+    std::size_t pos = 0;
+    if (key[0] == '-')
+    {
+        neg = true;
+        pos = 1;
+        if (pos >= key.size() || key[pos] == '0')
+        {
+            return false; // Reject "-" and "-0" and "-01"
+        }
+    }
+    else if (key.size() > 1 && key[0] == '0')
+    {
+        return false; // Reject non-canonical leading zeros like "00" or "01"
+    }
+    long long acc = 0;
+    const long long limit = neg ? static_cast<long long>(std::numeric_limits<int>::max()) + 1LL
+                                : static_cast<long long>(std::numeric_limits<int>::max());
+    for (std::size_t i = pos; i < key.size(); ++i)
+    {
+        const char ch = key[i];
+        if (ch < '0' || ch > '9')
+        {
+            return false;
+        }
+        acc = acc * 10 + (ch - '0');
+        if (acc > limit)
+        {
+            return false;
+        }
+    }
+    out = neg ? static_cast<int>(-acc) : static_cast<int>(acc);
+    return true;
+}
+
+bool try_parse_numeric_interval_label(std::string_view label, int &lo, int &hi)
+{
+    const auto trim = [](std::string_view s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
+        {
+            s.remove_prefix(1);
+        }
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t'))
+        {
+            s.remove_suffix(1);
+        }
+        return s;
+    };
+    std::string_view s = trim(label);
+    if (s.size() >= 2 && (s.front() == '[' || s.front() == '(') && (s.back() == ']' || s.back() == ')'))
+    {
+        s = trim(s.substr(1, s.size() - 2));
+        const std::size_t comma = s.find(',');
+        if (comma == std::string_view::npos)
+        {
+            return false;
+        }
+        const std::string_view a = trim(s.substr(0, comma));
+        const std::string_view b = trim(s.substr(comma + 1));
+        if (parse_core_id_key(a, lo) && parse_core_id_key(b, hi))
+        {
+            return true;
+        }
+        return false;
+    }
+    if (parse_core_id_key(s, lo))
+    {
+        hi = lo;
+        return true;
+    }
+    return false;
+}
+
 void emit_syntax_error(Diagnostics *diagnostics, const std::string &code, const std::string &msg,
                        const std::string &subject, const std::optional<SourceLocation> &loc, const std::string &fix)
 {
@@ -145,6 +234,7 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
         }
     }
 
+    bool has_explicit_num_cpus = false;
     if (root.contains("configuration"))
     {
         if (!root["configuration"].is_object())
@@ -160,6 +250,7 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 return fail_schema("'configuration.num_cpus' must be an integer", "config:num_cpus",
                                    "set num_cpus to a positive integer");
             }
+            has_explicit_num_cpus = true;
         }
         if (cfg.contains("cores_per_cpu"))
         {
@@ -167,6 +258,136 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             {
                 return fail_schema("'configuration.cores_per_cpu' must be an integer", "config:cores_per_cpu",
                                    "set cores_per_cpu to a positive integer");
+            }
+        }
+        if (cfg.contains("cores"))
+        {
+            if (!cfg["cores"].is_array())
+            {
+                return fail_schema("'configuration.cores' must be an array", "config:cores",
+                                   "provide heterogeneous core descriptors as [{id, type, speed, ...}]");
+            }
+            int inferred_max_core = -1;
+            int next_default_id = 0;
+            for (const auto &cjson : cfg["cores"])
+            {
+                if (!cjson.is_object())
+                {
+                    return fail_schema("each entry in 'configuration.cores' must be an object", "config:cores",
+                                       "provide {id, type, speed} objects");
+                }
+                tdg::CoreSpec cs;
+                if (cjson.contains("id"))
+                {
+                    if (!checked_int(cjson["id"], cs.id))
+                    {
+                        return fail_schema("'configuration.cores[].id' must be an integer", "config:cores",
+                                           "set core id to a non-negative integer");
+                    }
+                    if (cs.id == std::numeric_limits<int>::max())
+                    {
+                        return fail_schema("'configuration.cores[].id' exceeds maximum supported core ID",
+                                           "config:cores", "use a smaller non-negative core id");
+                    }
+                }
+                else
+                {
+                    if (next_default_id == std::numeric_limits<int>::max())
+                    {
+                        return fail_schema("too many entries in 'configuration.cores'", "config:cores",
+                                           "use fewer cores");
+                    }
+                    cs.id = next_default_id;
+                }
+                next_default_id = std::max(next_default_id, cs.id + 1);
+                inferred_max_core = std::max(inferred_max_core, cs.id);
+                if (cjson.contains("type"))
+                {
+                    if (!cjson["type"].is_string())
+                    {
+                        return fail_schema("'configuration.cores[].type' must be a string", "config:cores",
+                                           "set core type to a string like \"big\" or \"little\"");
+                    }
+                    cs.type = cjson["type"].get<std::string>();
+                }
+                if (cjson.contains("speed") || cjson.contains("speed_factor"))
+                {
+                    double s1 = 1.0;
+                    double s2 = 1.0;
+                    if (cjson.contains("speed") && !checked_double(cjson["speed"], s1))
+                    {
+                        return fail_schema("'configuration.cores[].speed' must be a number", "config:cores",
+                                           "set speed to a positive finite number");
+                    }
+                    if (cjson.contains("speed_factor") && !checked_double(cjson["speed_factor"], s2))
+                    {
+                        return fail_schema("'configuration.cores[].speed_factor' must be a number", "config:cores",
+                                           "set speed_factor to a positive finite number");
+                    }
+                    if (cjson.contains("speed") && cjson.contains("speed_factor") && std::fabs(s1 - s2) > 1e-12)
+                    {
+                        return fail_schema("'configuration.cores[].speed' and 'speed_factor' disagree",
+                                           "config:cores", "specify only speed (or matching values)");
+                    }
+                    cs.speed = cjson.contains("speed") ? s1 : s2;
+                }
+                if (cjson.contains("capacity") || cjson.contains("cores_per_cpu"))
+                {
+                    int c1 = 1;
+                    int c2 = 1;
+                    if (cjson.contains("capacity") && !checked_int(cjson["capacity"], c1))
+                    {
+                        return fail_schema("'configuration.cores[].capacity' must be an integer", "config:cores",
+                                           "set capacity to a positive integer");
+                    }
+                    if (cjson.contains("cores_per_cpu") && !checked_int(cjson["cores_per_cpu"], c2))
+                    {
+                        return fail_schema("'configuration.cores[].cores_per_cpu' must be an integer", "config:cores",
+                                           "set cores_per_cpu to a positive integer");
+                    }
+                    if (cjson.contains("capacity") && cjson.contains("cores_per_cpu") && c1 != c2)
+                    {
+                        return fail_schema("'configuration.cores[].capacity' and 'cores_per_cpu' disagree",
+                                           "config:cores", "specify only capacity (or matching values)");
+                    }
+                    cs.capacity = cjson.contains("capacity") ? c1 : c2;
+                }
+                if (cjson.contains("preemption_cost") || cjson.contains("recovery_cost"))
+                {
+                    int p1 = 0;
+                    int p2 = 0;
+                    if (cjson.contains("preemption_cost") && !checked_int(cjson["preemption_cost"], p1))
+                    {
+                        return fail_schema("'configuration.cores[].preemption_cost' must be an integer",
+                                           "config:cores", "set preemption_cost to a non-negative integer");
+                    }
+                    if (cjson.contains("recovery_cost") && !checked_int(cjson["recovery_cost"], p2))
+                    {
+                        return fail_schema("'configuration.cores[].recovery_cost' must be an integer",
+                                           "config:cores", "set recovery_cost to a non-negative integer");
+                    }
+                    if (cjson.contains("preemption_cost") && cjson.contains("recovery_cost") && p1 != p2)
+                    {
+                        return fail_schema("'configuration.cores[].preemption_cost' and 'recovery_cost' disagree",
+                                           "config:cores", "specify only preemption_cost (or matching values)");
+                    }
+                    cs.preemption_cost = cjson.contains("preemption_cost") ? p1 : p2;
+                }
+                if (cjson.contains("policy"))
+                {
+                    if (!cjson["policy"].is_string())
+                    {
+                        return fail_schema("'configuration.cores[].policy' must be a string", "config:cores",
+                                           "set policy to a valid scheduling policy name");
+                    }
+                    cs.raw_policy = cjson["policy"].get<std::string>();
+                    cs.policy = tdg::parse_schedule_policy(cs.raw_policy);
+                }
+                graph.platform.cores.push_back(std::move(cs));
+            }
+            if (!has_explicit_num_cpus && inferred_max_core >= 0)
+            {
+                graph.platform.num_cpus = inferred_max_core + 1;
             }
         }
         if (cfg.contains("task_place_capacity"))
@@ -297,6 +518,15 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                         }
                         res.initial_tokens = init_tok;
                     }
+                    if (lock.contains("disable_irq"))
+                    {
+                        if (!lock["disable_irq"].is_boolean())
+                        {
+                            return fail_schema("'configuration.shared_locks[].disable_irq' must be a boolean",
+                                               "lock:" + res.id, "set disable_irq to true or false");
+                        }
+                        res.disable_irq = lock["disable_irq"].get<bool>();
+                    }
                     if (lock.contains("kind"))
                     {
                         if (!lock["kind"].is_string())
@@ -375,6 +605,15 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                     }
                     res.initial_tokens = init_tok;
                 }
+                if (entry.contains("disable_irq"))
+                {
+                    if (!entry["disable_irq"].is_boolean())
+                    {
+                        return fail_schema("'configuration.resources[].disable_irq' must be a boolean", "lock:" + res.id,
+                                           "set disable_irq to true or false");
+                    }
+                    res.disable_irq = entry["disable_irq"].get<bool>();
+                }
                 if (entry.contains("kind"))
                 {
                     if (!entry["kind"].is_string())
@@ -421,19 +660,9 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 for (const auto &[key, val] : cp.items())
                 {
                     int core_id = -1;
-                    try
+                    if (!parse_core_id_key(key, core_id))
                     {
-                        std::size_t consumed = 0;
-                        core_id = std::stoi(key, &consumed);
-                        if (consumed != key.size())
-                        {
-                            return fail_schema("'configuration.core_policies' keys must be integer core IDs",
-                                               "config:core_policies", "use core index keys like \"0\": \"rm\"");
-                        }
-                    }
-                    catch (const std::exception &)
-                    {
-                        return fail_schema("'configuration.core_policies' keys must be integer core IDs",
+                        return fail_schema("'configuration.core_policies' keys must be canonical integer core IDs",
                                            "config:core_policies", "use core index keys like \"0\": \"rm\"");
                     }
                     if (!val.is_string())
@@ -442,8 +671,12 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                                            "config:core_policies", "use policy names like \"rm\" or \"edf\"");
                     }
                     const std::string raw = val.get<std::string>();
+                    if (!graph.core_policies.emplace(core_id, tdg::parse_schedule_policy(raw)).second)
+                    {
+                        return fail_schema("duplicate core ID in 'configuration.core_policies'",
+                                           "config:core_policies", "specify each core ID at most once");
+                    }
                     graph.raw_core_policies[core_id] = raw;
-                    graph.core_policies[core_id] = tdg::parse_schedule_policy(raw);
                 }
             }
             else if (cp.is_array())
@@ -463,8 +696,12 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                                            "config:core_policies", "set core to a valid integer");
                     }
                     const std::string raw = item["policy"].get<std::string>();
+                    if (!graph.core_policies.emplace(core_id, tdg::parse_schedule_policy(raw)).second)
+                    {
+                        return fail_schema("duplicate core ID in 'configuration.core_policies'",
+                                           "config:core_policies", "specify each core ID at most once");
+                    }
                     graph.raw_core_policies[core_id] = raw;
-                    graph.core_policies[core_id] = tdg::parse_schedule_policy(raw);
                 }
             }
             else
@@ -640,6 +877,684 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
         }
     }
 
+    // Reusable helpers for parsing TimeSegment[] and TaskSegment[] arrays (for base fields
+    // and heterogeneous time_by_core* / segments_by_core* overrides).
+    const auto parse_time_segments_array = [&](const nlohmann::json &arr, const std::string &owner_id,
+                                               std::vector<tdg::TimeSegment> &out) -> Result<void> {
+        if (!arr.is_array())
+        {
+            return Result<void>::failure("node '" + owner_id + "' time array must be an array");
+        }
+        for (const auto &seg_json : arr)
+        {
+            tdg::TimeSegment seg;
+            if (seg_json.is_array())
+            {
+                if (seg_json.size() < 2 || seg_json.size() > 3)
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' time interval must be [min, max] or [min, max, preemptible]");
+                }
+                if (!checked_int(seg_json[0], seg.min) || !checked_int(seg_json[1], seg.max))
+                {
+                    return Result<void>::failure("node '" + owner_id + "' time interval endpoints must be integers");
+                }
+                if (seg_json.size() == 3)
+                {
+                    if (!seg_json[2].is_boolean())
+                    {
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' segment preemptible flag must be a boolean");
+                    }
+                    seg.preemptible = seg_json[2].get<bool>();
+                }
+            }
+            else if (seg_json.is_object())
+            {
+                if (!seg_json.contains("min") || !seg_json.contains("max") ||
+                    !checked_int(seg_json["min"], seg.min) || !checked_int(seg_json["max"], seg.max))
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' time object must have integer 'min' and 'max'");
+                }
+                if (seg_json.contains("preemptible"))
+                {
+                    if (!seg_json["preemptible"].is_boolean())
+                    {
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' segment preemptible flag must be a boolean");
+                    }
+                    seg.preemptible = seg_json["preemptible"].get<bool>();
+                }
+                if (seg_json.contains("priority"))
+                {
+                    int seg_prio = 0;
+                    if (!checked_int(seg_json["priority"], seg_prio))
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' segment priority must be an integer");
+                    }
+                    seg.priority = seg_prio;
+                }
+                if (seg_json.contains("disable_irq"))
+                {
+                    if (!seg_json["disable_irq"].is_boolean())
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' segment disable_irq must be a boolean");
+                    }
+                    seg.disable_irq = seg_json["disable_irq"].get<bool>();
+                }
+            }
+            else
+            {
+                return Result<void>::failure("node '" + owner_id + "' time interval must be [min, max] or {min, max}");
+            }
+            out.push_back(seg);
+        }
+        return Result<void>::success();
+    };
+
+    const auto parse_explicit_segments_array = [&](const nlohmann::json &arr, const std::string &owner_id,
+                                                   std::vector<tdg::TaskSegment> &out) -> Result<void> {
+        if (!arr.is_array())
+        {
+            return Result<void>::failure("node '" + owner_id + "' field 'segments' must be an array");
+        }
+        for (const auto &step_json : arr)
+        {
+            if (!step_json.is_object())
+            {
+                return Result<void>::failure("node '" + owner_id + "' entries in 'segments' must be objects");
+            }
+            tdg::TaskSegment step;
+            const char *kind_key =
+                step_json.contains("kind") ? "kind" : (step_json.contains("type") ? "type" : nullptr);
+            if (kind_key != nullptr)
+            {
+                if (!step_json[kind_key].is_string())
+                {
+                    return Result<void>::failure("node '" + owner_id + "' segment 'kind' must be a string");
+                }
+                step.raw_kind = step_json[kind_key].get<std::string>();
+                if (step.raw_kind == "compute" || step.raw_kind == "exec")
+                {
+                    step.kind = tdg::SegmentKind::Compute;
+                }
+                else if (step.raw_kind == "suspend" || step.raw_kind == "io" || step.raw_kind == "wait" ||
+                         step.raw_kind == "sleep")
+                {
+                    step.kind = tdg::SegmentKind::Suspend;
+                }
+                else if (step.raw_kind == "acquire" || step.raw_kind == "lock")
+                {
+                    step.kind = tdg::SegmentKind::Acquire;
+                }
+                else if (step.raw_kind == "release" || step.raw_kind == "unlock")
+                {
+                    step.kind = tdg::SegmentKind::Release;
+                }
+                else
+                {
+                    step.kind = tdg::SegmentKind::Unknown;
+                }
+            }
+            else if (step_json.contains("min") || step_json.contains("max") || step_json.contains("time"))
+            {
+                step.kind = tdg::SegmentKind::Compute;
+                step.raw_kind = "compute";
+            }
+            else
+            {
+                return Result<void>::failure("node '" + owner_id + "' segment requires 'kind'");
+            }
+
+            if (step.kind == tdg::SegmentKind::Compute || step.kind == tdg::SegmentKind::Suspend)
+            {
+                if (step_json.contains("time"))
+                {
+                    const auto &tarr = step_json["time"];
+                    if (!tarr.is_array() || tarr.size() != 2 || !checked_int(tarr[0], step.min) ||
+                        !checked_int(tarr[1], step.max))
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' segment 'time' must be [min, max] integers");
+                    }
+                }
+                else if (step_json.contains("min") && step_json.contains("max"))
+                {
+                    if (!checked_int(step_json["min"], step.min) || !checked_int(step_json["max"], step.max))
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' segment 'min' and 'max' must be integers");
+                    }
+                }
+                else
+                {
+                    return Result<void>::failure("node '" + owner_id + "' timed segment requires 'min'/'max' or 'time'");
+                }
+                if (step_json.contains("disable_irq"))
+                {
+                    if (!step_json["disable_irq"].is_boolean())
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' segment 'disable_irq' must be boolean");
+                    }
+                    step.disable_irq = step_json["disable_irq"].get<bool>();
+                }
+                if (step.kind == tdg::SegmentKind::Compute)
+                {
+                    if (step_json.contains("preemptible"))
+                    {
+                        if (!step_json["preemptible"].is_boolean())
+                        {
+                            return Result<void>::failure("node '" + owner_id + "' segment 'preemptible' must be boolean");
+                        }
+                        step.preemptible = step_json["preemptible"].get<bool>();
+                    }
+                    if (step_json.contains("priority"))
+                    {
+                        int sp = 0;
+                        if (!checked_int(step_json["priority"], sp))
+                        {
+                            return Result<void>::failure("node '" + owner_id + "' segment 'priority' must be integer");
+                        }
+                        step.priority = sp;
+                    }
+                }
+            }
+            else if (step.kind == tdg::SegmentKind::Acquire || step.kind == tdg::SegmentKind::Release)
+            {
+                const char *lk_key = step_json.contains("lock")
+                                         ? "lock"
+                                         : (step_json.contains("resource") ? "resource" : nullptr);
+                if (lk_key == nullptr || !step_json[lk_key].is_string())
+                {
+                    return Result<void>::failure("node '" + owner_id + "' acquire/release segment requires string 'lock'");
+                }
+                step.lock = step_json[lk_key].get<std::string>();
+                if (step.kind == tdg::SegmentKind::Acquire && step_json.contains("priority"))
+                {
+                    int sp = 0;
+                    if (!checked_int(step_json["priority"], sp))
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' acquire segment 'priority' must be integer");
+                    }
+                    step.priority = sp;
+                }
+            }
+            out.push_back(std::move(step));
+        }
+        return Result<void>::success();
+    };
+
+    const auto parse_task_or_isr = [&](const nlohmann::json &node_json, const std::string &id, bool is_isr,
+                                       std::vector<tdg::TimeSegment> parsed_time,
+                                       std::vector<std::string> parsed_locks) -> Result<void> {
+        tdg::TaskSpec task;
+        task.id = id;
+        task.is_isr = is_isr;
+        task.time = std::move(parsed_time);
+        task.locks = std::move(parsed_locks);
+
+        if (node_json.contains("core"))
+        {
+            if (!checked_int(node_json["core"], task.core))
+            {
+                return Result<void>::failure("node '" + id + "' field 'core' must be an integer");
+            }
+            task.has_core = true;
+        }
+        if (node_json.contains("priority"))
+        {
+            if (!checked_int(node_json["priority"], task.priority))
+            {
+                return Result<void>::failure("node '" + id + "' field 'priority' must be an integer");
+            }
+            task.has_priority = true;
+        }
+        if (node_json.contains("irq_priority") || node_json.contains("irq_level"))
+        {
+            int ip1 = 0;
+            int ip2 = 0;
+            if (node_json.contains("irq_priority") && !checked_int(node_json["irq_priority"], ip1))
+            {
+                return Result<void>::failure("node '" + id + "' field 'irq_priority' must be an integer");
+            }
+            if (node_json.contains("irq_level") && !checked_int(node_json["irq_level"], ip2))
+            {
+                return Result<void>::failure("node '" + id + "' field 'irq_level' must be an integer");
+            }
+            if (node_json.contains("irq_priority") && node_json.contains("irq_level") && ip1 != ip2)
+            {
+                return Result<void>::failure("node '" + id + "' specifies conflicting 'irq_priority' and 'irq_level'");
+            }
+            task.irq_priority = node_json.contains("irq_priority") ? ip1 : ip2;
+            task.has_irq_priority = true;
+            if (is_isr && !task.has_priority)
+            {
+                task.priority = task.irq_priority;
+            }
+        }
+        else if (is_isr && task.has_priority)
+        {
+            task.irq_priority = task.priority;
+            task.has_irq_priority = true;
+        }
+        if (node_json.contains("maskable"))
+        {
+            if (!node_json["maskable"].is_boolean())
+            {
+                return Result<void>::failure("node '" + id + "' field 'maskable' must be a boolean");
+            }
+            task.maskable = node_json["maskable"].get<bool>();
+        }
+        if (node_json.contains("nested"))
+        {
+            if (!node_json["nested"].is_boolean())
+            {
+                return Result<void>::failure("node '" + id + "' field 'nested' must be a boolean");
+            }
+            task.nested = node_json["nested"].get<bool>();
+        }
+        if (node_json.contains("deadline") || node_json.contains("relative_deadline"))
+        {
+            int dl = 0;
+            int rdl = 0;
+            if (node_json.contains("deadline") && !checked_int(node_json["deadline"], dl))
+            {
+                return Result<void>::failure("node '" + id + "' field 'deadline' must be an integer");
+            }
+            if (node_json.contains("relative_deadline") && !checked_int(node_json["relative_deadline"], rdl))
+            {
+                return Result<void>::failure("node '" + id + "' field 'relative_deadline' must be an integer");
+            }
+            if (node_json.contains("deadline") && node_json.contains("relative_deadline") && dl != rdl)
+            {
+                return Result<void>::failure("node '" + id + "' specifies conflicting 'deadline' and 'relative_deadline'");
+            }
+            task.deadline = node_json.contains("relative_deadline") ? rdl : dl;
+            task.has_deadline = true;
+        }
+        if (node_json.contains("preemption_cost") || node_json.contains("recovery_cost"))
+        {
+            int pc = 0;
+            int rc = 0;
+            if (node_json.contains("preemption_cost") && !checked_int(node_json["preemption_cost"], pc))
+            {
+                return Result<void>::failure("node '" + id + "' field 'preemption_cost' must be an integer");
+            }
+            if (node_json.contains("recovery_cost") && !checked_int(node_json["recovery_cost"], rc))
+            {
+                return Result<void>::failure("node '" + id + "' field 'recovery_cost' must be an integer");
+            }
+            if (node_json.contains("preemption_cost") && node_json.contains("recovery_cost") && pc != rc)
+            {
+                return Result<void>::failure("node '" + id + "' specifies conflicting 'preemption_cost' and 'recovery_cost'");
+            }
+            task.preemption_cost = node_json.contains("preemption_cost") ? pc : rc;
+        }
+        if (node_json.contains("max_response_jitter") || node_json.contains("max_jitter"))
+        {
+            int mj1 = 0;
+            int mj2 = 0;
+            if (node_json.contains("max_response_jitter") && !checked_int(node_json["max_response_jitter"], mj1))
+            {
+                return Result<void>::failure("node '" + id + "' field 'max_response_jitter' must be an integer");
+            }
+            if (node_json.contains("max_jitter") && !checked_int(node_json["max_jitter"], mj2))
+            {
+                return Result<void>::failure("node '" + id + "' field 'max_jitter' must be an integer");
+            }
+            if (node_json.contains("max_response_jitter") && node_json.contains("max_jitter") && mj1 != mj2)
+            {
+                return Result<void>::failure("node '" + id + "' specifies conflicting 'max_response_jitter' and 'max_jitter'");
+            }
+            task.max_response_jitter = node_json.contains("max_response_jitter") ? mj1 : mj2;
+        }
+        if (node_json.contains("max_suspension") || node_json.contains("max_suspension_threshold"))
+        {
+            double ms1 = 0.0;
+            double ms2 = 0.0;
+            if (node_json.contains("max_suspension") && !checked_double(node_json["max_suspension"], ms1))
+            {
+                return Result<void>::failure("node '" + id + "' field 'max_suspension' must be a number");
+            }
+            if (node_json.contains("max_suspension_threshold") &&
+                !checked_double(node_json["max_suspension_threshold"], ms2))
+            {
+                return Result<void>::failure("node '" + id + "' field 'max_suspension_threshold' must be a number");
+            }
+            if (node_json.contains("max_suspension") && node_json.contains("max_suspension_threshold") &&
+                std::fabs(ms1 - ms2) > 1e-12)
+            {
+                return Result<void>::failure(
+                    "node '" + id + "' specifies conflicting 'max_suspension' and 'max_suspension_threshold'");
+            }
+            task.max_suspension = node_json.contains("max_suspension") ? ms1 : ms2;
+        }
+        if (node_json.contains("overrun_policy"))
+        {
+            if (!node_json["overrun_policy"].is_string())
+            {
+                return Result<void>::failure("node '" + id + "' field 'overrun_policy' must be a string");
+            }
+            task.raw_overrun_policy = node_json["overrun_policy"].get<std::string>();
+            task.overrun_policy = tdg::parse_overrun_policy(task.raw_overrun_policy);
+        }
+        if (node_json.contains("queue_depth"))
+        {
+            int qd = 0;
+            if (!checked_int(node_json["queue_depth"], qd))
+            {
+                return Result<void>::failure("node '" + id + "' field 'queue_depth' must be an integer");
+            }
+            task.queue_depth = qd;
+        }
+        if (node_json.contains("segments"))
+        {
+            auto r = parse_explicit_segments_array(node_json["segments"], id, task.segments);
+            if (!r)
+            {
+                return r;
+            }
+        }
+        if (node_json.contains("time_by_core_type"))
+        {
+            if (!node_json["time_by_core_type"].is_object())
+            {
+                return Result<void>::failure("node '" + id + "' field 'time_by_core_type' must be an object");
+            }
+            for (const auto &[ctype, arr] : node_json["time_by_core_type"].items())
+            {
+                std::vector<tdg::TimeSegment> segs;
+                auto r = parse_time_segments_array(arr, id, segs);
+                if (!r)
+                {
+                    return r;
+                }
+                task.time_by_core_type.emplace(ctype, std::move(segs));
+            }
+        }
+        if (node_json.contains("time_by_core"))
+        {
+            if (!node_json["time_by_core"].is_object())
+            {
+                return Result<void>::failure("node '" + id + "' field 'time_by_core' must be an object");
+            }
+            for (const auto &[key, arr] : node_json["time_by_core"].items())
+            {
+                int cid = -1;
+                if (!parse_core_id_key(key, cid))
+                {
+                    return Result<void>::failure("node '" + id +
+                                                 "' time_by_core keys must be canonical integer core IDs");
+                }
+                std::vector<tdg::TimeSegment> segs;
+                auto r = parse_time_segments_array(arr, id, segs);
+                if (!r)
+                {
+                    return r;
+                }
+                if (!task.time_by_core.emplace(cid, std::move(segs)).second)
+                {
+                    return Result<void>::failure("node '" + id + "' time_by_core has duplicate core ID");
+                }
+            }
+        }
+        if (node_json.contains("segments_by_core_type"))
+        {
+            if (!node_json["segments_by_core_type"].is_object())
+            {
+                return Result<void>::failure("node '" + id + "' field 'segments_by_core_type' must be an object");
+            }
+            for (const auto &[ctype, arr] : node_json["segments_by_core_type"].items())
+            {
+                std::vector<tdg::TaskSegment> segs;
+                auto r = parse_explicit_segments_array(arr, id, segs);
+                if (!r)
+                {
+                    return r;
+                }
+                task.segments_by_core_type.emplace(ctype, std::move(segs));
+            }
+        }
+        if (node_json.contains("segments_by_core"))
+        {
+            if (!node_json["segments_by_core"].is_object())
+            {
+                return Result<void>::failure("node '" + id + "' field 'segments_by_core' must be an object");
+            }
+            for (const auto &[key, arr] : node_json["segments_by_core"].items())
+            {
+                int cid = -1;
+                if (!parse_core_id_key(key, cid))
+                {
+                    return Result<void>::failure("node '" + id +
+                                                 "' segments_by_core keys must be canonical integer core IDs");
+                }
+                std::vector<tdg::TaskSegment> segs;
+                auto r = parse_explicit_segments_array(arr, id, segs);
+                if (!r)
+                {
+                    return r;
+                }
+                if (!task.segments_by_core.emplace(cid, std::move(segs)).second)
+                {
+                    return Result<void>::failure("node '" + id + "' segments_by_core has duplicate core ID");
+                }
+            }
+        }
+        if (node_json.contains("allowed_cores"))
+        {
+            if (!node_json["allowed_cores"].is_array())
+            {
+                return Result<void>::failure("node '" + id + "' field 'allowed_cores' must be an array");
+            }
+            task.has_allowed_cores = true;
+            for (const auto &ac : node_json["allowed_cores"])
+            {
+                int c = 0;
+                if (!checked_int(ac, c))
+                {
+                    return Result<void>::failure("node '" + id + "' allowed_cores entries must be integers");
+                }
+                task.allowed_cores.push_back(c);
+            }
+        }
+        if (node_json.contains("allowed_core_types"))
+        {
+            if (!node_json["allowed_core_types"].is_array())
+            {
+                return Result<void>::failure("node '" + id + "' field 'allowed_core_types' must be an array");
+            }
+            task.has_allowed_core_types = true;
+            for (const auto &act : node_json["allowed_core_types"])
+            {
+                if (!act.is_string())
+                {
+                    return Result<void>::failure("node '" + id + "' allowed_core_types entries must be strings");
+                }
+                task.allowed_core_types.push_back(act.get<std::string>());
+            }
+        }
+        if (!task.has_core && (task.has_allowed_cores || task.has_allowed_core_types))
+        {
+            const std::vector<int> eff = graph.effective_allowed_cores(task);
+            if (!eff.empty() && eff.front() >= 0 && eff.front() < graph.platform.num_cpus)
+            {
+                task.core = eff.front();
+            }
+        }
+        if (node_json.contains("wcet_kind"))
+        {
+            if (!node_json["wcet_kind"].is_string())
+            {
+                return Result<void>::failure("node '" + id + "' field 'wcet_kind' must be a string");
+            }
+            task.wcet.kind = node_json["wcet_kind"].get<std::string>();
+        }
+        if (node_json.contains("wcet_method"))
+        {
+            if (!node_json["wcet_method"].is_string())
+            {
+                return Result<void>::failure("node '" + id + "' field 'wcet_method' must be a string");
+            }
+            task.wcet.method = node_json["wcet_method"].get<std::string>();
+        }
+        if (node_json.contains("wcet_artifact"))
+        {
+            if (!node_json["wcet_artifact"].is_string())
+            {
+                return Result<void>::failure("node '" + id + "' field 'wcet_artifact' must be a string");
+            }
+            task.wcet.artifact = node_json["wcet_artifact"].get<std::string>();
+        }
+        if (node_json.contains("preemptible"))
+        {
+            if (!node_json["preemptible"].is_boolean())
+            {
+                return Result<void>::failure("node '" + id + "' field 'preemptible' must be a boolean");
+            }
+            task.preemptible = node_json["preemptible"].get<bool>();
+        }
+        const char *join_key =
+            node_json.contains("join_policy") ? "join_policy" : (node_json.contains("join") ? "join" : nullptr);
+        if (join_key != nullptr)
+        {
+            if (!node_json[join_key].is_string())
+            {
+                return Result<void>::failure("node '" + id + "' field '" + join_key + "' must be a string");
+            }
+            const std::string jp = node_json[join_key].get<std::string>();
+            if (jp == "and" || jp == "all")
+            {
+                task.join_policy = tdg::JoinPolicy::And;
+            }
+            else if (jp == "or" || jp == "any")
+            {
+                task.join_policy = tdg::JoinPolicy::Or;
+            }
+            else
+            {
+                return Result<void>::failure("node '" + id + "' unknown join_policy: '" + jp + "'");
+            }
+        }
+
+        // Optional inline triggers (e.g. ISR triggering deferred bottom-half tasks).
+        if (node_json.contains("triggers"))
+        {
+            if (!node_json["triggers"].is_array())
+            {
+                return Result<void>::failure("node '" + id + "' field 'triggers' must be an array of task IDs");
+            }
+            for (const auto &tgt : node_json["triggers"])
+            {
+                if (!tgt.is_string())
+                {
+                    return Result<void>::failure("node '" + id + "' triggers entries must be strings");
+                }
+                tdg::EdgeSpec e;
+                e.source = id;
+                e.target = tgt.get<std::string>();
+                e.kind = tdg::EdgeKind::Precedence;
+                graph.edges.push_back(std::move(e));
+            }
+        }
+
+        // Optional inline periodic/sporadic/start bindings (especially convenient on `interrupts` entries).
+        const bool has_period = node_json.contains("period");
+        const bool has_min1 = node_json.contains("min_interarrival");
+        const bool has_min2 = node_json.contains("min_inter_arrival");
+        if (has_period || has_min1 || has_min2)
+        {
+            tdg::PeriodicBinding pb;
+            pb.task = id;
+            int p_val = 0;
+            int m1_val = 0;
+            int m2_val = 0;
+            if (has_period && !checked_int(node_json["period"], p_val))
+            {
+                return Result<void>::failure("node '" + id + "' field 'period' must be an integer");
+            }
+            if (has_min1 && !checked_int(node_json["min_interarrival"], m1_val))
+            {
+                return Result<void>::failure("node '" + id + "' field 'min_interarrival' must be an integer");
+            }
+            if (has_min2 && !checked_int(node_json["min_inter_arrival"], m2_val))
+            {
+                return Result<void>::failure("node '" + id + "' field 'min_inter_arrival' must be an integer");
+            }
+            if (has_min1 && has_min2 && m1_val != m2_val)
+            {
+                return Result<void>::failure("node '" + id +
+                                             "' specifies conflicting 'min_interarrival' and 'min_inter_arrival'");
+            }
+            const bool has_min = has_min1 || has_min2;
+            const int min_val = has_min1 ? m1_val : m2_val;
+            if (has_period && has_min && p_val != min_val)
+            {
+                return Result<void>::failure("node '" + id +
+                                             "' specifies conflicting 'period' and 'min_interarrival'");
+            }
+            pb.period = has_min ? min_val : p_val;
+            if (node_json.contains("sporadic"))
+            {
+                if (!node_json["sporadic"].is_boolean())
+                {
+                    return Result<void>::failure("node '" + id + "' field 'sporadic' must be a boolean");
+                }
+                const bool sp = node_json["sporadic"].get<bool>();
+                if (has_min && !sp)
+                {
+                    return Result<void>::failure("node '" + id +
+                                                 "' sets 'min_interarrival' with 'sporadic: false'");
+                }
+                pb.sporadic = sp;
+            }
+            else if (has_min)
+            {
+                pb.sporadic = true;
+            }
+            if (node_json.contains("offset") && !checked_int(node_json["offset"], pb.offset))
+            {
+                return Result<void>::failure("node '" + id + "' field 'offset' must be an integer");
+            }
+            if (node_json.contains("jitter") && !checked_int(node_json["jitter"], pb.jitter))
+            {
+                return Result<void>::failure("node '" + id + "' field 'jitter' must be an integer");
+            }
+            graph.periodic_bindings.push_back(std::move(pb));
+        }
+        else if (node_json.contains("offset") || node_json.contains("jitter") ||
+                 (node_json.contains("sporadic") && node_json["sporadic"].is_boolean()))
+        {
+            return Result<void>::failure("node '" + id +
+                                         "' specifies inline 'offset'/'jitter'/'sporadic' without 'period' or "
+                                         "'min_interarrival'");
+        }
+        if (node_json.contains("start"))
+        {
+            if (node_json["start"].is_boolean())
+            {
+                if (node_json["start"].get<bool>())
+                {
+                    graph.start_bindings.push_back(tdg::StartBinding{id, 1});
+                }
+            }
+            else
+            {
+                int toks = 0;
+                if (!checked_int(node_json["start"], toks))
+                {
+                    return Result<void>::failure("node '" + id + "' field 'start' must be a boolean or integer");
+                }
+                if (toks != 0)
+                {
+                    graph.start_bindings.push_back(tdg::StartBinding{id, toks});
+                }
+            }
+        }
+
+        graph.add_task(std::move(task));
+        return Result<void>::success();
+    };
+
     if (root.contains("nodes"))
     {
         if (!root["nodes"].is_array())
@@ -662,78 +1577,17 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             if (!node_json.contains("type") || !node_json["type"].is_string())
             {
                 return fail_schema("node '" + id + "' must have a string 'type'", "node:" + id,
-                                   "add \"type\": \"task\" | \"fork\" | \"join\" | \"empty\"");
+                                   "add \"type\": \"task\" | \"isr\" | \"fork\" | \"join\" | \"empty\"");
             }
             const std::string type = node_json["type"].get<std::string>();
 
             std::vector<tdg::TimeSegment> parsed_time;
             if (node_json.contains("time"))
             {
-                if (!node_json["time"].is_array())
+                auto r = parse_time_segments_array(node_json["time"], id, parsed_time);
+                if (!r)
                 {
-                    return fail_schema("node '" + id + "' field 'time' must be an array", "node:" + id,
-                                       "represent 'time' as an array of [min, max] pairs");
-                }
-                for (const auto &seg_json : node_json["time"])
-                {
-                    tdg::TimeSegment seg;
-                    if (seg_json.is_array())
-                    {
-                        if (seg_json.size() < 2 || seg_json.size() > 3)
-                        {
-                            return fail_schema("node '" + id +
-                                                   "' time interval must be [min, max] or [min, max, preemptible]",
-                                               "node:" + id, "use [min, max] integer arrays");
-                        }
-                        if (!checked_int(seg_json[0], seg.min) || !checked_int(seg_json[1], seg.max))
-                        {
-                            return fail_schema("node '" + id + "' time interval endpoints must be integers",
-                                               "node:" + id, "use integer [min, max] bounds");
-                        }
-                        if (seg_json.size() == 3)
-                        {
-                            if (!seg_json[2].is_boolean())
-                            {
-                                return fail_schema("node '" + id + "' segment preemptible flag must be a boolean",
-                                                   "node:" + id, "use true or false for segment preemptible");
-                            }
-                            seg.preemptible = seg_json[2].get<bool>();
-                        }
-                    }
-                    else if (seg_json.is_object())
-                    {
-                        if (!seg_json.contains("min") || !seg_json.contains("max") ||
-                            !checked_int(seg_json["min"], seg.min) || !checked_int(seg_json["max"], seg.max))
-                        {
-                            return fail_schema("node '" + id + "' time object must have integer 'min' and 'max'",
-                                               "node:" + id, "use {\"min\": a, \"max\": b}");
-                        }
-                        if (seg_json.contains("preemptible"))
-                        {
-                            if (!seg_json["preemptible"].is_boolean())
-                            {
-                                return fail_schema("node '" + id + "' segment preemptible flag must be a boolean",
-                                                   "node:" + id, "use true or false for segment preemptible");
-                            }
-                            seg.preemptible = seg_json["preemptible"].get<bool>();
-                        }
-                        if (seg_json.contains("priority"))
-                        {
-                            int seg_prio = 0;
-                            if (!checked_int(seg_json["priority"], seg_prio))
-                            {
-                                return fail_schema("node '" + id + "' segment priority must be an integer",
-                                                   "node:" + id, "use integer for segment priority");
-                            }
-                            seg.priority = seg_prio;
-                        }
-                    }
-                    else
-                    {
-                        return fail_schema("node '" + id + "' time interval must be [min, max] or {min, max}",
-                                           "node:" + id, "use [min, max] integer arrays");
-                    }
-                    parsed_time.push_back(seg);
+                    return fail_schema(r.error(), "node:" + id, "use [min, max] or {min, max} time intervals");
                 }
             }
 
@@ -756,375 +1610,14 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 }
             }
 
-            if (type == "task")
+            if (type == "task" || type == "isr" || type == "interrupt")
             {
-                tdg::TaskSpec task;
-                task.id = id;
-                task.time = std::move(parsed_time);
-                task.locks = std::move(parsed_locks);
-
-                if (node_json.contains("core"))
+                auto r = parse_task_or_isr(node_json, id, type != "task", std::move(parsed_time),
+                                           std::move(parsed_locks));
+                if (!r)
                 {
-                    if (!checked_int(node_json["core"], task.core))
-                    {
-                        return fail_schema("node '" + id + "' field 'core' must be an integer", "task:" + id,
-                                           "set core to a valid integer");
-                    }
-                    task.has_core = true;
+                    return fail_schema(r.error(), "task:" + id, "check task/isr field types and values");
                 }
-                if (node_json.contains("priority"))
-                {
-                    if (!checked_int(node_json["priority"], task.priority))
-                    {
-                        return fail_schema("node '" + id + "' field 'priority' must be an integer", "task:" + id,
-                                           "set priority to an integer");
-                    }
-                    task.has_priority = true;
-                }
-                if (node_json.contains("deadline") || node_json.contains("relative_deadline"))
-                {
-                    int dl = 0;
-                    int rdl = 0;
-                    if (node_json.contains("deadline"))
-                    {
-                        if (!checked_int(node_json["deadline"], dl))
-                        {
-                            return fail_schema("node '" + id + "' field 'deadline' must be an integer", "task:" + id,
-                                               "set deadline to a non-negative integer");
-                        }
-                    }
-                    if (node_json.contains("relative_deadline"))
-                    {
-                        if (!checked_int(node_json["relative_deadline"], rdl))
-                        {
-                            return fail_schema("node '" + id + "' field 'relative_deadline' must be an integer",
-                                               "task:" + id, "set relative_deadline to a non-negative integer");
-                        }
-                    }
-                    if (node_json.contains("deadline") && node_json.contains("relative_deadline") && dl != rdl)
-                    {
-                        return fail_schema("node '" + id + "' specifies conflicting 'deadline' and 'relative_deadline'",
-                                           "task:" + id, "specify only relative_deadline (or matching values)");
-                    }
-                    task.deadline = node_json.contains("relative_deadline") ? rdl : dl;
-                    task.has_deadline = true;
-                }
-                if (node_json.contains("preemption_cost") || node_json.contains("recovery_cost"))
-                {
-                    int pc = 0;
-                    int rc = 0;
-                    if (node_json.contains("preemption_cost") && !checked_int(node_json["preemption_cost"], pc))
-                    {
-                        return fail_schema("node '" + id + "' field 'preemption_cost' must be an integer", "task:" + id,
-                                           "set preemption_cost to a non-negative integer");
-                    }
-                    if (node_json.contains("recovery_cost") && !checked_int(node_json["recovery_cost"], rc))
-                    {
-                        return fail_schema("node '" + id + "' field 'recovery_cost' must be an integer", "task:" + id,
-                                           "set recovery_cost to a non-negative integer");
-                    }
-                    if (node_json.contains("preemption_cost") && node_json.contains("recovery_cost") && pc != rc)
-                    {
-                        return fail_schema(
-                            "node '" + id + "' specifies conflicting 'preemption_cost' and 'recovery_cost'",
-                            "task:" + id, "specify only preemption_cost (or matching values)");
-                    }
-                    task.preemption_cost = node_json.contains("preemption_cost") ? pc : rc;
-                }
-                if (node_json.contains("max_response_jitter") || node_json.contains("max_jitter"))
-                {
-                    int mj1 = 0;
-                    int mj2 = 0;
-                    if (node_json.contains("max_response_jitter") &&
-                        !checked_int(node_json["max_response_jitter"], mj1))
-                    {
-                        return fail_schema("node '" + id + "' field 'max_response_jitter' must be an integer",
-                                           "task:" + id, "set max_response_jitter to a non-negative integer");
-                    }
-                    if (node_json.contains("max_jitter") && !checked_int(node_json["max_jitter"], mj2))
-                    {
-                        return fail_schema("node '" + id + "' field 'max_jitter' must be an integer", "task:" + id,
-                                           "set max_jitter to a non-negative integer");
-                    }
-                    if (node_json.contains("max_response_jitter") && node_json.contains("max_jitter") && mj1 != mj2)
-                    {
-                        return fail_schema(
-                            "node '" + id + "' specifies conflicting 'max_response_jitter' and 'max_jitter'",
-                            "task:" + id, "specify only max_response_jitter");
-                    }
-                    task.max_response_jitter = node_json.contains("max_response_jitter") ? mj1 : mj2;
-                }
-                if (node_json.contains("max_suspension") || node_json.contains("max_suspension_threshold"))
-                {
-                    double ms1 = 0.0;
-                    double ms2 = 0.0;
-                    if (node_json.contains("max_suspension"))
-                    {
-                        const auto &j = node_json["max_suspension"];
-                        if (j.is_boolean() || !j.is_number())
-                        {
-                            return fail_schema("node '" + id + "' field 'max_suspension' must be a number",
-                                               "task:" + id, "set max_suspension to a non-negative number");
-                        }
-                        ms1 = j.get<double>();
-                    }
-                    if (node_json.contains("max_suspension_threshold"))
-                    {
-                        const auto &j = node_json["max_suspension_threshold"];
-                        if (j.is_boolean() || !j.is_number())
-                        {
-                            return fail_schema("node '" + id + "' field 'max_suspension_threshold' must be a number",
-                                               "task:" + id, "set max_suspension_threshold to a non-negative number");
-                        }
-                        ms2 = j.get<double>();
-                    }
-                    if (node_json.contains("max_suspension") && node_json.contains("max_suspension_threshold") &&
-                        std::fabs(ms1 - ms2) > 1e-12)
-                    {
-                        return fail_schema(
-                            "node '" + id + "' specifies conflicting 'max_suspension' and 'max_suspension_threshold'",
-                            "task:" + id, "specify only max_suspension (or matching values)");
-                    }
-                    task.max_suspension = node_json.contains("max_suspension") ? ms1 : ms2;
-                }
-                if (node_json.contains("overrun_policy"))
-                {
-                    if (!node_json["overrun_policy"].is_string())
-                    {
-                        return fail_schema("node '" + id + "' field 'overrun_policy' must be a string", "task:" + id,
-                                           "set overrun_policy to \"drop\", \"queue\", or \"abort\"");
-                    }
-                    task.raw_overrun_policy = node_json["overrun_policy"].get<std::string>();
-                    task.overrun_policy = tdg::parse_overrun_policy(task.raw_overrun_policy);
-                }
-                if (node_json.contains("queue_depth"))
-                {
-                    int qd = 0;
-                    if (!checked_int(node_json["queue_depth"], qd))
-                    {
-                        return fail_schema("node '" + id + "' field 'queue_depth' must be an integer", "task:" + id,
-                                           "set queue_depth to a positive integer");
-                    }
-                    task.queue_depth = qd;
-                }
-                if (node_json.contains("segments"))
-                {
-                    if (!node_json["segments"].is_array())
-                    {
-                        return fail_schema("node '" + id + "' field 'segments' must be an array", "task:" + id,
-                                           "provide explicit task steps as an array of segment objects");
-                    }
-                    for (const auto &step_json : node_json["segments"])
-                    {
-                        if (!step_json.is_object())
-                        {
-                            return fail_schema("node '" + id + "' entries in 'segments' must be objects", "task:" + id,
-                                               "use {\"kind\": \"compute|suspend|acquire|release\", ...}");
-                        }
-                        tdg::TaskSegment step;
-                        const char *kind_key = step_json.contains("kind")
-                                                   ? "kind"
-                                                   : (step_json.contains("type") ? "type" : nullptr);
-                        if (kind_key != nullptr)
-                        {
-                            if (!step_json[kind_key].is_string())
-                            {
-                                return fail_schema("node '" + id + "' segment 'kind' must be a string", "task:" + id,
-                                                   "use \"compute\", \"suspend\", \"acquire\", or \"release\"");
-                            }
-                            step.raw_kind = step_json[kind_key].get<std::string>();
-                            if (step.raw_kind == "compute" || step.raw_kind == "exec")
-                            {
-                                step.kind = tdg::SegmentKind::Compute;
-                            }
-                            else if (step.raw_kind == "suspend" || step.raw_kind == "io" || step.raw_kind == "wait" ||
-                                     step.raw_kind == "sleep")
-                            {
-                                step.kind = tdg::SegmentKind::Suspend;
-                            }
-                            else if (step.raw_kind == "acquire" || step.raw_kind == "lock")
-                            {
-                                step.kind = tdg::SegmentKind::Acquire;
-                            }
-                            else if (step.raw_kind == "release" || step.raw_kind == "unlock")
-                            {
-                                step.kind = tdg::SegmentKind::Release;
-                            }
-                            else
-                            {
-                                step.kind = tdg::SegmentKind::Unknown;
-                            }
-                        }
-                        else if (step_json.contains("min") || step_json.contains("max") || step_json.contains("time"))
-                        {
-                            step.kind = tdg::SegmentKind::Compute;
-                            step.raw_kind = "compute";
-                        }
-                        else
-                        {
-                            return fail_schema("node '" + id + "' segment requires 'kind'", "task:" + id,
-                                               "use \"compute\", \"suspend\", \"acquire\", or \"release\"");
-                        }
-
-                        if (step.kind == tdg::SegmentKind::Compute || step.kind == tdg::SegmentKind::Suspend)
-                        {
-                            if (step_json.contains("time"))
-                            {
-                                const auto &tarr = step_json["time"];
-                                if (!tarr.is_array() || tarr.size() != 2 || !checked_int(tarr[0], step.min) ||
-                                    !checked_int(tarr[1], step.max))
-                                {
-                                    return fail_schema("node '" + id + "' segment 'time' must be [min, max] integers",
-                                                       "task:" + id, "use [min, max] integer bounds");
-                                }
-                            }
-                            else if (step_json.contains("min") && step_json.contains("max"))
-                            {
-                                if (!checked_int(step_json["min"], step.min) ||
-                                    !checked_int(step_json["max"], step.max))
-                                {
-                                    return fail_schema("node '" + id + "' segment 'min' and 'max' must be integers",
-                                                       "task:" + id, "use integer min/max bounds");
-                                }
-                            }
-                            else
-                            {
-                                return fail_schema("node '" + id + "' timed segment requires 'min'/'max' or 'time'",
-                                                   "task:" + id, "provide {\"min\": a, \"max\": b} or {\"time\": [a, b]}");
-                            }
-                            if (step.kind == tdg::SegmentKind::Compute)
-                            {
-                                if (step_json.contains("preemptible"))
-                                {
-                                    if (!step_json["preemptible"].is_boolean())
-                                    {
-                                        return fail_schema("node '" + id + "' segment 'preemptible' must be boolean",
-                                                           "task:" + id, "set preemptible to true or false");
-                                    }
-                                    step.preemptible = step_json["preemptible"].get<bool>();
-                                }
-                                if (step_json.contains("priority"))
-                                {
-                                    int sp = 0;
-                                    if (!checked_int(step_json["priority"], sp))
-                                    {
-                                        return fail_schema("node '" + id + "' segment 'priority' must be integer",
-                                                           "task:" + id, "set priority to an integer");
-                                    }
-                                    step.priority = sp;
-                                }
-                            }
-                        }
-                        else if (step.kind == tdg::SegmentKind::Acquire || step.kind == tdg::SegmentKind::Release)
-                        {
-                            const char *lk_key = step_json.contains("lock")
-                                                     ? "lock"
-                                                     : (step_json.contains("resource") ? "resource" : nullptr);
-                            if (lk_key == nullptr || !step_json[lk_key].is_string())
-                            {
-                                return fail_schema("node '" + id + "' acquire/release segment requires string 'lock'",
-                                                   "task:" + id, "provide {\"kind\": \"acquire\", \"lock\": \"...\"}");
-                            }
-                            step.lock = step_json[lk_key].get<std::string>();
-                            if (step.kind == tdg::SegmentKind::Acquire && step_json.contains("priority"))
-                            {
-                                int sp = 0;
-                                if (!checked_int(step_json["priority"], sp))
-                                {
-                                    return fail_schema("node '" + id + "' acquire segment 'priority' must be integer",
-                                                       "task:" + id, "set priority to an integer");
-                                }
-                                step.priority = sp;
-                            }
-                        }
-                        task.segments.push_back(std::move(step));
-                    }
-                }
-                if (node_json.contains("allowed_cores"))
-                {
-                    if (!node_json["allowed_cores"].is_array())
-                    {
-                        return fail_schema("node '" + id + "' field 'allowed_cores' must be an array", "task:" + id,
-                                           "provide allowed_cores as an integer array");
-                    }
-                    task.has_allowed_cores = true;
-                    for (const auto &ac : node_json["allowed_cores"])
-                    {
-                        int c = 0;
-                        if (!checked_int(ac, c))
-                        {
-                            return fail_schema("node '" + id + "' allowed_cores entries must be integers", "task:" + id,
-                                               "use integer core indices");
-                        }
-                        task.allowed_cores.push_back(c);
-                    }
-                    if (!task.has_core && !task.allowed_cores.empty())
-                    {
-                        task.core = task.allowed_cores.front();
-                    }
-                }
-                if (node_json.contains("wcet_kind"))
-                {
-                    if (!node_json["wcet_kind"].is_string())
-                    {
-                        return fail_schema("node '" + id + "' field 'wcet_kind' must be a string", "task:" + id,
-                                           "set wcet_kind to a string");
-                    }
-                    task.wcet.kind = node_json["wcet_kind"].get<std::string>();
-                }
-                if (node_json.contains("wcet_method"))
-                {
-                    if (!node_json["wcet_method"].is_string())
-                    {
-                        return fail_schema("node '" + id + "' field 'wcet_method' must be a string", "task:" + id,
-                                           "set wcet_method to a string");
-                    }
-                    task.wcet.method = node_json["wcet_method"].get<std::string>();
-                }
-                if (node_json.contains("wcet_artifact"))
-                {
-                    if (!node_json["wcet_artifact"].is_string())
-                    {
-                        return fail_schema("node '" + id + "' field 'wcet_artifact' must be a string", "task:" + id,
-                                           "set wcet_artifact to a string");
-                    }
-                    task.wcet.artifact = node_json["wcet_artifact"].get<std::string>();
-                }
-                if (node_json.contains("preemptible"))
-                {
-                    if (!node_json["preemptible"].is_boolean())
-                    {
-                        return fail_schema("node '" + id + "' field 'preemptible' must be a boolean", "task:" + id,
-                                           "set preemptible to true or false");
-                    }
-                    task.preemptible = node_json["preemptible"].get<bool>();
-                }
-                const char *join_key =
-                    node_json.contains("join_policy") ? "join_policy" : (node_json.contains("join") ? "join" : nullptr);
-                if (join_key != nullptr)
-                {
-                    if (!node_json[join_key].is_string())
-                    {
-                        return fail_schema("node '" + id + "' field '" + join_key + "' must be a string", "task:" + id,
-                                           "set join_policy to \"or\" or \"and\"");
-                    }
-                    const std::string jp = node_json[join_key].get<std::string>();
-                    if (jp == "and" || jp == "all")
-                    {
-                        task.join_policy = tdg::JoinPolicy::And;
-                    }
-                    else if (jp == "or" || jp == "any")
-                    {
-                        task.join_policy = tdg::JoinPolicy::Or;
-                    }
-                    else
-                    {
-                        return fail_schema("node '" + id + "' unknown join_policy: '" + jp + "'", "task:" + id,
-                                           "use \"or\" (any) or \"and\" (all)");
-                    }
-                }
-
-                graph.add_task(std::move(task));
             }
             else
             {
@@ -1176,6 +1669,69 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
         }
     }
 
+    const auto parse_interrupts_array = [&](const nlohmann::json &irqs_json) -> Result<void> {
+        if (!irqs_json.is_array())
+        {
+            return Result<void>::failure("'interrupts' must be an array");
+        }
+        for (const auto &irq_json : irqs_json)
+        {
+            if (!irq_json.is_object() || !irq_json.contains("id") || !irq_json["id"].is_string())
+            {
+                return Result<void>::failure("each entry in 'interrupts' must be an object with string 'id'");
+            }
+            const std::string id = irq_json["id"].get<std::string>();
+            std::vector<tdg::TimeSegment> parsed_time;
+            if (irq_json.contains("time"))
+            {
+                auto r = parse_time_segments_array(irq_json["time"], id, parsed_time);
+                if (!r)
+                {
+                    return r;
+                }
+            }
+            std::vector<std::string> parsed_locks;
+            if (irq_json.contains("locks"))
+            {
+                if (!irq_json["locks"].is_array())
+                {
+                    return Result<void>::failure("interrupt '" + id + "' field 'locks' must be an array");
+                }
+                for (const auto &lk : irq_json["locks"])
+                {
+                    if (!lk.is_string())
+                    {
+                        return Result<void>::failure("interrupt '" + id + "' lock names must be strings");
+                    }
+                    parsed_locks.push_back(lk.get<std::string>());
+                }
+            }
+            auto r = parse_task_or_isr(irq_json, id, /*is_isr=*/true, std::move(parsed_time), std::move(parsed_locks));
+            if (!r)
+            {
+                return r;
+            }
+        }
+        return Result<void>::success();
+    };
+    if (root.contains("configuration") && root["configuration"].is_object() &&
+        root["configuration"].contains("interrupts"))
+    {
+        auto r = parse_interrupts_array(root["configuration"]["interrupts"]);
+        if (!r)
+        {
+            return fail_schema(r.error(), "config:interrupts", "provide interrupts as [{id, core, irq_priority, ...}]");
+        }
+    }
+    if (root.contains("interrupts"))
+    {
+        auto r = parse_interrupts_array(root["interrupts"]);
+        if (!r)
+        {
+            return fail_schema(r.error(), "config:interrupts", "provide interrupts as [{id, core, irq_priority, ...}]");
+        }
+    }
+
     if (root.contains("edges"))
     {
         if (!root["edges"].is_array())
@@ -1206,22 +1762,117 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 if (!edge_json["kind"].is_string())
                 {
                     return fail_schema("edge '" + edge.source + " -> " + edge.target + "' kind must be a string",
-                                       "edge:" + edge.source + "->" + edge.target, "use \"precedence\" or \"branch\"");
+                                       "edge:" + edge.source + "->" + edge.target,
+                                       "use \"precedence\", \"branch\", \"dataflow\", or \"channel\"");
                 }
                 edge.raw_kind = edge_json["kind"].get<std::string>();
-                if (edge.raw_kind == "branch" || edge.raw_kind == "xor" || edge.raw_kind == "choice")
+                if (edge.raw_kind.empty())
+                {
+                    edge.kind = tdg::EdgeKind::Unknown;
+                }
+                else if (edge.raw_kind == "branch" || edge.raw_kind == "xor" || edge.raw_kind == "choice")
                 {
                     edge.kind = tdg::EdgeKind::Branch;
                 }
-                else if (edge.raw_kind == "precedence" || edge.raw_kind == "and" || edge.raw_kind == "default")
+                else if (edge.raw_kind == "precedence" || edge.raw_kind == "and" || edge.raw_kind == "default" ||
+                         edge.raw_kind == "control" || edge.raw_kind == "event")
                 {
                     edge.kind = tdg::EdgeKind::Precedence;
                 }
                 else
                 {
-                    return fail_schema("unknown edge kind '" + edge.raw_kind + "'",
-                                       "edge:" + edge.source + "->" + edge.target, "use \"precedence\" or \"branch\"");
+                    edge.kind = tdg::parse_edge_kind(edge.raw_kind);
                 }
+            }
+            if (edge_json.contains("delay"))
+            {
+                const auto &dj = edge_json["delay"];
+                if (dj.is_array() && dj.size() == 2)
+                {
+                    int dmin = 0;
+                    int dmax = 0;
+                    if (!checked_int(dj[0], dmin) || !checked_int(dj[1], dmax))
+                    {
+                        return fail_schema("edge delay must be [min, max] integers",
+                                           "edge:" + edge.source + "->" + edge.target, "use integer [min, max]");
+                    }
+                    edge.delay_min = dmin;
+                    edge.delay_max = dmax;
+                }
+                else
+                {
+                    int d = 0;
+                    if (!checked_int(dj, d))
+                    {
+                        return fail_schema("edge delay must be an integer or [min, max] array",
+                                           "edge:" + edge.source + "->" + edge.target, "use integer or [min, max]");
+                    }
+                    edge.delay_min = d;
+                    edge.delay_max = d;
+                }
+                int lmin = 0;
+                int lmax = 0;
+                if (!edge.label.empty() && try_parse_numeric_interval_label(edge.label, lmin, lmax) &&
+                    (lmin != *edge.delay_min || lmax != *edge.delay_max))
+                {
+                    return fail_schema("edge '" + edge.source + " -> " + edge.target +
+                                           "' specifies conflicting 'delay' and numeric 'label'",
+                                       "edge:" + edge.source + "->" + edge.target,
+                                       "use only 'delay' or ensure 'label' matches 'delay'");
+                }
+            }
+            if (edge_json.contains("buffer_size") || edge_json.contains("capacity"))
+            {
+                int b1 = 1;
+                int b2 = 1;
+                if (edge_json.contains("buffer_size") && !checked_int(edge_json["buffer_size"], b1))
+                {
+                    return fail_schema("edge 'buffer_size' must be an integer",
+                                       "edge:" + edge.source + "->" + edge.target,
+                                       "set buffer_size to a positive integer");
+                }
+                if (edge_json.contains("capacity") && !checked_int(edge_json["capacity"], b2))
+                {
+                    return fail_schema("edge 'capacity' must be an integer",
+                                       "edge:" + edge.source + "->" + edge.target,
+                                       "set capacity to a positive integer");
+                }
+                if (edge_json.contains("buffer_size") && edge_json.contains("capacity") && b1 != b2)
+                {
+                    return fail_schema("edge '" + edge.source + " -> " + edge.target +
+                                           "' specifies conflicting 'buffer_size' and 'capacity'",
+                                       "edge:" + edge.source + "->" + edge.target,
+                                       "specify only 'buffer_size' (or matching values)");
+                }
+                edge.buffer_size = edge_json.contains("buffer_size") ? b1 : b2;
+            }
+            if (edge_json.contains("initial_tokens"))
+            {
+                if (!checked_int(edge_json["initial_tokens"], edge.initial_tokens))
+                {
+                    return fail_schema("edge 'initial_tokens' must be an integer",
+                                       "edge:" + edge.source + "->" + edge.target, "set initial_tokens >= 0");
+                }
+            }
+            if (edge_json.contains("overrun_policy"))
+            {
+                if (!edge_json["overrun_policy"].is_string())
+                {
+                    return fail_schema("edge 'overrun_policy' must be a string",
+                                       "edge:" + edge.source + "->" + edge.target, "use \"drop\", \"queue\", or \"abort\"");
+                }
+                edge.raw_overrun_policy = edge_json["overrun_policy"].get<std::string>();
+                edge.overrun_policy = tdg::parse_overrun_policy(edge.raw_overrun_policy);
+            }
+            if (edge_json.contains("payload_bytes"))
+            {
+                int pb = 0;
+                if (!checked_int(edge_json["payload_bytes"], pb))
+                {
+                    return fail_schema("edge 'payload_bytes' must be an integer",
+                                       "edge:" + edge.source + "->" + edge.target, "set payload_bytes >= 0");
+                }
+                edge.payload_bytes = pb;
             }
             graph.edges.push_back(std::move(edge));
         }
@@ -1257,6 +1908,36 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 }
                 chain.has_deadline = true;
             }
+            if (item.contains("semantics") || item.contains("metric"))
+            {
+                std::string s1;
+                std::string s2;
+                if (item.contains("semantics"))
+                {
+                    if (!item["semantics"].is_string())
+                    {
+                        return Result<void>::failure("chain '" + chain.id + "' semantics must be a string");
+                    }
+                    s1 = item["semantics"].get<std::string>();
+                }
+                if (item.contains("metric"))
+                {
+                    if (!item["metric"].is_string())
+                    {
+                        return Result<void>::failure("chain '" + chain.id + "' metric must be a string");
+                    }
+                    s2 = item["metric"].get<std::string>();
+                }
+                if (item.contains("semantics") && item.contains("metric") &&
+                    (tdg::parse_chain_semantics(s1) != tdg::parse_chain_semantics(s2) ||
+                     (tdg::parse_chain_semantics(s1) == tdg::ChainSemantics::Unknown && s1 != s2)))
+                {
+                    return Result<void>::failure("chain '" + chain.id +
+                                                 "' specifies conflicting 'semantics' and 'metric'");
+                }
+                chain.raw_semantics = item.contains("semantics") ? s1 : s2;
+                chain.semantics = tdg::parse_chain_semantics(chain.raw_semantics);
+            }
             graph.chains.push_back(std::move(chain));
         }
         return Result<void>::success();
@@ -1285,6 +1966,11 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
         graph.raw_policy = tdg::to_string(*options.policy_override);
         graph.core_policies.clear();
         graph.raw_core_policies.clear();
+        for (tdg::CoreSpec &cs : graph.platform.cores)
+        {
+            cs.policy.reset();
+            cs.raw_policy.clear();
+        }
     }
 
     if (options.validate)

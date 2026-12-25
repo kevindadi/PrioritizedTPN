@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <map>
 #include <set>
 #include <sstream>
@@ -160,6 +161,10 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
 {
     std::ostringstream line1;
     line1 << task.id;
+    if (task.is_isr)
+    {
+        line1 << (task.maskable ? " [ISR]" : " [NMI]");
+    }
     if (start_names.contains(task.id))
     {
         line1 << " [start]";
@@ -170,7 +175,18 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
     }
 
     std::ostringstream line2;
-    line2 << "prio=" << task.priority;
+    if (task.is_isr)
+    {
+        line2 << "irq=" << graph.effective_irq_priority(task);
+        if (task.nested)
+        {
+            line2 << " nested";
+        }
+    }
+    else
+    {
+        line2 << "prio=" << task.priority;
+    }
     if (const auto pit = periodic_map.find(task.id); pit != periodic_map.end())
     {
         line2 << " period=" << pit->second;
@@ -179,16 +195,17 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
     {
         line2 << " dl=" << task.deadline;
     }
-    if (task.allowed_cores.size() > 1)
+    const std::vector<int> eff_allowed = graph.effective_allowed_cores(task);
+    if (eff_allowed.size() > 1)
     {
         line2 << " cores={";
-        for (std::size_t i = 0; i < task.allowed_cores.size(); ++i)
+        for (std::size_t i = 0; i < eff_allowed.size(); ++i)
         {
             if (i > 0)
             {
                 line2 << ',';
             }
-            line2 << task.allowed_cores[i];
+            line2 << eff_allowed[i];
         }
         line2 << '}';
     }
@@ -196,13 +213,14 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
     std::ostringstream line3;
     if (task.uses_explicit_segments())
     {
-        for (std::size_t i = 0; i < task.segments.size(); ++i)
+        const auto eff_segs = graph.effective_segments_for_core(task, task.core);
+        for (std::size_t i = 0; i < eff_segs.size(); ++i)
         {
             if (i > 0)
             {
                 line3 << ", ";
             }
-            const tdg::TaskSegment &s = task.segments[i];
+            const tdg::TaskSegment &s = eff_segs[i];
             if (s.kind == tdg::SegmentKind::Compute)
             {
                 line3 << "exec=[" << s.min << ", " << s.max << "]";
@@ -221,25 +239,30 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
             }
         }
     }
-    else if (task.time.empty())
-    {
-        line3 << "time=pending";
-    }
     else
     {
-        for (std::size_t i = 0; i < task.time.size(); ++i)
+        const auto eff_time = graph.effective_time_for_core(task, task.core);
+        if (eff_time.empty())
         {
-            if (i > 0)
+            line3 << "time=pending";
+        }
+        else
+        {
+            for (std::size_t i = 0; i < eff_time.size(); ++i)
             {
-                line3 << ", ";
+                if (i > 0)
+                {
+                    line3 << ", ";
+                }
+                line3 << format_segment_label(static_cast<int>(i), task.locks) << '='
+                      << format_time_range(eff_time[i]);
             }
-            line3 << format_segment_label(static_cast<int>(i), task.locks) << '=' << format_time_range(task.time[i]);
         }
     }
 
     std::string label = escape_mermaid_label(line1.str()) + "\\n" + escape_mermaid_label(line2.str()) + "\\n" +
                         escape_mermaid_label(line3.str());
-    const auto used_locks = task.used_locks();
+    const auto used_locks = graph.effective_used_locks(task, task.core);
     if (!used_locks.empty())
     {
         label += "\\n" + escape_mermaid_label("locks=" + format_locks(graph, used_locks));
@@ -340,7 +363,28 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
 
     for (const auto &[core, nodes] : core_groups)
     {
-        oss << "  subgraph core_" << core << "[\"Core " << core << "\"]\n";
+        oss << "  subgraph core_" << core << "[\"Core " << core;
+        if (const tdg::CoreSpec *cs = graph.core_spec(core))
+        {
+            if (!cs->type.empty() || std::abs(cs->speed - 1.0) > 1e-12)
+            {
+                oss << " (";
+                if (!cs->type.empty())
+                {
+                    oss << escape_mermaid_label(cs->type);
+                }
+                if (std::abs(cs->speed - 1.0) > 1e-12)
+                {
+                    if (!cs->type.empty())
+                    {
+                        oss << ", ";
+                    }
+                    oss << cs->speed << "x";
+                }
+                oss << ")";
+            }
+        }
+        oss << "\"]\n";
         for (const auto &[name, node] : nodes)
         {
             (void)name;
@@ -381,27 +425,60 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
     {
         const std::string src = mermaid_node_id(edge->source);
         const std::string dst = mermaid_node_id(edge->target);
-        oss << "  " << src << ' ';
-        if (edge->is_dashed())
+        std::string elabel = edge->label;
+        if (edge->delay_min.has_value() || edge->delay_max.has_value())
         {
-            if (edge->label.empty())
+            const std::string delay_str =
+                "[" + std::to_string(edge->delay_min.value_or(0)) + ", " +
+                std::to_string(edge->delay_max.value_or(edge->delay_min.value_or(0))) + "]";
+            if (elabel.empty())
+            {
+                elabel = delay_str;
+            }
+            else if (elabel != delay_str)
+            {
+                elabel += " " + delay_str;
+            }
+        }
+        oss << "  " << src << ' ';
+        if (edge->kind == tdg::EdgeKind::Dataflow)
+        {
+            const std::string dlabel = elabel.empty() ? "data" : ("data " + elabel);
+            oss << "-. \"" << escape_mermaid_label(dlabel) << "\" .->";
+        }
+        else if (edge->kind == tdg::EdgeKind::Channel)
+        {
+            std::string clabel = "fifo(" + std::to_string(edge->buffer_size.value_or(1)) + ")";
+            if (edge->initial_tokens > 0)
+            {
+                clabel += " init=" + std::to_string(edge->initial_tokens);
+            }
+            if (!elabel.empty())
+            {
+                clabel += " " + elabel;
+            }
+            oss << "== \"" << escape_mermaid_label(clabel) << "\" ==>";
+        }
+        else if (edge->is_dashed())
+        {
+            if (elabel.empty())
             {
                 oss << "-.->";
             }
             else
             {
-                oss << "-. \"" << escape_mermaid_label(edge->label) << "\" .->";
+                oss << "-. \"" << escape_mermaid_label(elabel) << "\" .->";
             }
         }
         else
         {
-            if (edge->label.empty())
+            if (elabel.empty())
             {
                 oss << "-->";
             }
             else
             {
-                oss << "-- \"" << escape_mermaid_label(edge->label) << "\" -->";
+                oss << "-- \"" << escape_mermaid_label(elabel) << "\" -->";
             }
         }
         oss << ' ' << dst << '\n';
