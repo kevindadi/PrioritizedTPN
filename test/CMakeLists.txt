@@ -7,6 +7,7 @@ add_executable(ptpn_test
   test_allocation.cpp
   test_analysis_semantics.cpp
   test_architecture_decoupling.cpp
+  test_audit_regressions.cpp
   test_check_cli.cpp
   test_cone_projection.cpp
   test_dbm_simd.cpp
@@ -34,6 +35,7 @@ add_executable(ptpn_test
   test_supp_exp3_decomposition_and_recovery.cpp
   test_symmetry.cpp
   test_tdg2pn_lowering.cpp
+  test_tdg_extensions.cpp
   test_tdg_mermaid.cpp
   test_time_horizon.cpp
   test_unsupported_class.cpp
