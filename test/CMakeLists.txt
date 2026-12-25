@@ -10,6 +10,7 @@ add_executable(ptpn_test
   test_audit_regressions.cpp
   test_check_cli.cpp
   test_cone_projection.cpp
+  test_dataflow_hetero_interrupts.cpp
   test_dbm_simd.cpp
   test_describe.cpp
   test_diagnostics.cpp
