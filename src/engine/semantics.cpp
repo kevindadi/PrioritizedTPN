@@ -181,7 +181,8 @@ TransitionSet structural_enabled(const petri::Net &net, std::span<const int> mar
 }
 
 std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled, const petri::Net &net,
-                                             const ISchedulerRule &rule, const PolicyContext &context)
+                                             const ISchedulerRule &rule, const PolicyContext &context,
+                                             int capacity_override)
 {
     struct ScoredTransition
     {
@@ -217,8 +218,6 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
     std::sort(per_core.begin(), per_core.end(),
               [](const CoreGroup &a, const CoreGroup &b) { return a.core < b.core; });
 
-    const bool non_preemptive_rule = rule.preemption_mode() == PreemptionMode::NonPreemptive;
-
     std::vector<TransitionSet> branches(1);
     for (CoreGroup &cg : per_core)
     {
@@ -233,7 +232,9 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
         });
 
         std::vector<TransitionSet> choices;
-        const int capacity = net.parallelism_of_core(core);
+        const int base_capacity = net.parallelism_of_core(core);
+        const int capacity =
+            (capacity_override > 0 && base_capacity > 0) ? std::min(base_capacity, capacity_override) : base_capacity;
         if (capacity <= 0)
         {
             const int max_priority = sorted.front().prio;
@@ -264,8 +265,7 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
             {
                 for (const ScoredTransition &st : sorted)
                 {
-                    if (contains(*context.running, st.t) &&
-                        (non_preemptive_rule || !net.transition(TransitionId{st.t}).suspendable))
+                    if (contains(*context.running, st.t) && rule.is_non_preemptive_transition(net, st.t))
                     {
                         locked_keep.push_back(st.t);
                     }

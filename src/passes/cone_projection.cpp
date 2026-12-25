@@ -255,7 +255,16 @@ class ConeBuilder
                 queue.pop_front();
                 for (const std::size_t tr : consumers_[place])
                 {
-                    if (is_task_transition_[tr] || release_owner_[tr] >= 0 || seen_transition[tr])
+                    if (is_task_transition_[tr])
+                    {
+                        const int owner = transition_owner_[tr];
+                        if (owner >= 0 && static_cast<std::size_t>(owner) != task_index)
+                        {
+                            info.successors.push_back(static_cast<std::size_t>(owner));
+                        }
+                        continue;
+                    }
+                    if (release_owner_[tr] >= 0 || seen_transition[tr])
                     {
                         continue;
                     }
@@ -286,6 +295,36 @@ class ConeBuilder
             for (const PlaceId ep : task.entry_places)
             {
                 seed_entry(ep);
+            }
+            for (const TransitionId tr : task.all_transitions)
+            {
+                if (!tr.is_valid() || tr.index() >= num_transitions_)
+                {
+                    continue;
+                }
+                for (const petri::PlaceArc &arc : net_.pre_arcs(tr))
+                {
+                    const std::size_t p = arc.place.index();
+                    if (p >= num_places_ || is_lock_place_[p] || seen_place[p])
+                    {
+                        continue;
+                    }
+                    const int owner = place_owner_[p];
+                    if (owner == static_cast<int>(task_index))
+                    {
+                        continue;
+                    }
+                    seen_place[p] = 1;
+                    if (owner >= 0)
+                    {
+                        info.predecessors.push_back(static_cast<std::size_t>(owner));
+                    }
+                    else
+                    {
+                        info.control_places.push_back(p);
+                        queue.push_back(p);
+                    }
+                }
             }
 
             while (!queue.empty())
@@ -724,6 +763,8 @@ class ConeBuilder
             dst.exec_transitions = remap_transitions(src.exec_transitions);
             dst.suspend_transitions = remap_transitions(src.suspend_transitions);
             dst.completion_transitions = remap_transitions(src.completion_transitions);
+            dst.irq_masked_transitions = remap_transitions(src.irq_masked_transitions);
+            dst.irq_mask_hold_places = remap_places(src.irq_mask_hold_places);
             for (lower::LockSpanTrace &span : dst.lock_spans)
             {
                 span.lock_place = span.lock_place.is_valid() ? place_map[span.lock_place.index()] : kInvalidPlace;
@@ -789,6 +830,58 @@ class ConeBuilder
             if (const auto cp_it = trace_.core_policies.find(core); cp_it != trace_.core_policies.end())
             {
                 out.trace.core_policies.emplace(core, cp_it->second);
+            }
+            if (const lower::CoreTraceInfo *ci = trace_.core_info(core))
+            {
+                out.trace.cores.push_back(*ci);
+            }
+        }
+        for (const lower::DataEdgeTrace &de : trace_.data_edges)
+        {
+            if (out.trace.find_task(de.source) != nullptr && out.trace.find_task(de.target) != nullptr)
+            {
+                lower::DataEdgeTrace mapped = de;
+                if (de.tx_place.is_valid() && de.tx_place.index() < num_places_ &&
+                    place_map[de.tx_place.index()].is_valid())
+                {
+                    mapped.tx_place = place_map[de.tx_place.index()];
+                }
+                else
+                {
+                    mapped.tx_place = kInvalidPlace;
+                }
+                if (de.commit_transition.has_value())
+                {
+                    const std::size_t idx = de.commit_transition->index();
+                    if (idx < num_transitions_ && trans_map[idx].is_valid())
+                    {
+                        mapped.commit_transition = trans_map[idx];
+                    }
+                    else
+                    {
+                        mapped.commit_transition.reset();
+                    }
+                }
+                out.trace.data_edges.push_back(std::move(mapped));
+            }
+        }
+        for (const lower::ChannelTrace &ch : trace_.channels)
+        {
+            if (ch.buffer_place.is_valid() && ch.buffer_place.index() < num_places_ &&
+                place_map[ch.buffer_place.index()].is_valid())
+            {
+                lower::ChannelTrace mapped = ch;
+                mapped.buffer_place = place_map[ch.buffer_place.index()];
+                if (ch.tx_place.is_valid() && ch.tx_place.index() < num_places_ &&
+                    place_map[ch.tx_place.index()].is_valid())
+                {
+                    mapped.tx_place = place_map[ch.tx_place.index()];
+                }
+                else
+                {
+                    mapped.tx_place = kInvalidPlace;
+                }
+                out.trace.channels.push_back(std::move(mapped));
             }
         }
 

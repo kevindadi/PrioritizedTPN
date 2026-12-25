@@ -121,7 +121,33 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
 {
     const std::string name = options.label;
     ReleaseTaskIndex index;
-    index.tasks = trace.tasks;
+    std::vector<char> is_isr_transition(net.num_transitions(), 0);
+    for (const lower::TaskTrace &task : trace.tasks)
+    {
+        if (task.is_isr)
+        {
+            for (const TransitionId tid : task.all_transitions)
+            {
+                if (tid.is_valid() && tid.index() < is_isr_transition.size())
+                {
+                    is_isr_transition[tid.index()] = 1;
+                }
+            }
+            for (const TransitionId tid : task.exec_transitions)
+            {
+                if (tid.is_valid() && tid.index() < is_isr_transition.size())
+                {
+                    if (const auto rec = net.recovery_transition_of(tid.index());
+                        rec.has_value() && *rec < is_isr_transition.size())
+                    {
+                        is_isr_transition[*rec] = 1;
+                    }
+                }
+            }
+            continue;
+        }
+        index.tasks.push_back(task);
+    }
     if (index.tasks.empty())
     {
         throw std::invalid_argument(name + " supported class requires lowering metadata; this net has no "
@@ -133,8 +159,13 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
 
     if (!trace.lock_places.empty())
     {
-        throw std::invalid_argument(name + " supported class does not include locks, but the net declares shared lock "
-                                           "resources");
+        const bool task_uses_lock = std::any_of(index.tasks.begin(), index.tasks.end(),
+                                                [](const lower::TaskTrace &t) { return !t.locks.empty(); });
+        if (task_uses_lock || !trace.has_interrupts())
+        {
+            throw std::invalid_argument(
+                name + " supported class does not include locks, but the net declares shared lock resources");
+        }
     }
 
     std::size_t num_cores = 0;
@@ -429,6 +460,10 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
         }
         if (index.task_of_transition[t] < 0)
         {
+            if (is_isr_transition[t])
+            {
+                continue;
+            }
             if (net.transition(TransitionId{t}).recovery_for.has_value())
             {
                 throw UnsupportedClassError(

@@ -22,6 +22,7 @@ struct DiscreteLayout
     TransitionSet priority_enabled;
     TransitionSet suspended;
     TransitionSet recovery_pending;
+    TransitionSet interrupted_running;
     std::uint8_t observer_phase = 0;
     std::vector<ClockVar> clock_vars;
     std::vector<int> exec_clock_of_transition;

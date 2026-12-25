@@ -41,8 +41,13 @@ std::string core_behavior_text(const petri::Net &net, const lower::LoweringTrace
     {
         return "ctl";
     }
-    return "real:" + std::to_string(net.parallelism_of_core(core)) + ":p" +
-           std::to_string(static_cast<int>(trace.policy_for_core(core)));
+    std::ostringstream oss;
+    oss << "real:" << net.parallelism_of_core(core) << ":p" << static_cast<int>(trace.policy_for_core(core));
+    if (const lower::CoreTraceInfo *ci = trace.core_info(core))
+    {
+        oss << ":t=" << ci->type << ":sp=" << ci->speed << ":pc=" << ci->preemption_cost;
+    }
+    return oss.str();
 }
 
 std::string place_text(const petri::Net &net, std::size_t place_index)
@@ -138,7 +143,20 @@ std::string chain_signature_of(const petri::Net &net, const lower::LoweringTrace
 {
     std::ostringstream oss;
     oss << "cb=" << core_behavior_text(net, trace, task.core) << ";pr=" << task.priority << ";pe=" << task.period
-        << ";dl=" << task.deadline << ";pc=" << task.preemption_cost;
+        << ";dl=" << task.deadline << ";pc=" << task.preemption_cost << ";isr=" << yes_no(task.is_isr)
+        << ";ip=" << task.irq_priority << ";mk=" << yes_no(task.maskable) << ";ns=" << yes_no(task.nested)
+        << ";im=" << task.irq_masked_transitions.size() << ":" << task.irq_mask_hold_places.size();
+    for (const lower::DataEdgeTrace &de : trace.data_edges)
+    {
+        if (de.source == task.name)
+        {
+            oss << ";dfout=" << de.target << "(" << de.delay_min << "," << de.delay_max << ")";
+        }
+        if (de.target == task.name)
+        {
+            oss << ";dfin=" << de.source << "(" << de.delay_min << "," << de.delay_max << ")";
+        }
+    }
     if (task.max_response_jitter.has_value())
     {
         oss << ";mj=" << *task.max_response_jitter;
@@ -150,7 +168,13 @@ std::string chain_signature_of(const petri::Net &net, const lower::LoweringTrace
     oss << ";places=";
     for (const PlaceId p : task.all_places)
     {
-        oss << "P(" << place_text(net, p.index()) << ");";
+        oss << "P(" << place_text(net, p.index());
+        if (std::find(task.irq_mask_hold_places.begin(), task.irq_mask_hold_places.end(), p) !=
+            task.irq_mask_hold_places.end())
+        {
+            oss << ",irqhold";
+        }
+        oss << ");";
     }
     oss << ";trans=";
     for (const TransitionId t : task.all_transitions)
@@ -159,6 +183,11 @@ std::string chain_signature_of(const petri::Net &net, const lower::LoweringTrace
         if (task.periodic_transition.has_value() && *task.periodic_transition == t)
         {
             oss << ",periodic";
+        }
+        if (std::find(task.irq_masked_transitions.begin(), task.irq_masked_transitions.end(), t) !=
+            task.irq_masked_transitions.end())
+        {
+            oss << ",irqmask";
         }
         oss << ");";
     }
@@ -906,6 +935,62 @@ class SwapBuilder
             }
         }
 
+        struct TransIrqAttrs
+        {
+            bool is_isr = false;
+            int irq_priority = 0;
+            bool maskable = true;
+            bool nested = false;
+            bool irq_masked = false;
+            bool operator==(const TransIrqAttrs &other) const noexcept = default;
+        };
+        std::vector<TransIrqAttrs> trans_irq(nt);
+        std::vector<char> place_irq_hold(np, 0);
+        for (const lower::TaskTrace &task : trace.tasks)
+        {
+            if (task.is_isr)
+            {
+                for (const TransitionId tid : task.all_transitions)
+                {
+                    if (tid.is_valid() && tid.index() < nt && net.transition(tid).core >= 0)
+                    {
+                        trans_irq[tid.index()].is_isr = true;
+                        trans_irq[tid.index()].irq_priority = task.irq_priority;
+                        trans_irq[tid.index()].maskable = task.maskable;
+                        trans_irq[tid.index()].nested = task.nested;
+                    }
+                }
+            }
+            for (const TransitionId tid : task.irq_masked_transitions)
+            {
+                if (tid.is_valid() && tid.index() < nt)
+                {
+                    trans_irq[tid.index()].irq_masked = true;
+                }
+            }
+            for (const PlaceId pid : task.irq_mask_hold_places)
+            {
+                if (pid.is_valid() && pid.index() < np)
+                {
+                    place_irq_hold[pid.index()] = 1;
+                }
+            }
+        }
+        for (std::size_t p = 0; p < np; ++p)
+        {
+            if (place_irq_hold[p] != place_irq_hold[perm.places[p]])
+            {
+                return false;
+            }
+        }
+        for (std::size_t t = 0; t < nt; ++t)
+        {
+            if (trans_irq[t] != trans_irq[perm.transitions[t]])
+            {
+                return false;
+            }
+        }
+
         std::set<int> images;
         for (const auto &[core, image_core] : sigma)
         {
@@ -913,10 +998,25 @@ class SwapBuilder
             {
                 return false;
             }
-            if (core >= 0 && (net.parallelism_of_core(core) != net.parallelism_of_core(image_core) ||
-                              trace.policy_for_core(core) != trace.policy_for_core(image_core)))
+            if (core >= 0)
             {
-                return false;
+                if (net.parallelism_of_core(core) != net.parallelism_of_core(image_core) ||
+                    trace.policy_for_core(core) != trace.policy_for_core(image_core))
+                {
+                    return false;
+                }
+                const lower::CoreTraceInfo *ci = trace.core_info(core);
+                const lower::CoreTraceInfo *ici = trace.core_info(image_core);
+                const std::string t1 = ci ? ci->type : "";
+                const std::string t2 = ici ? ici->type : "";
+                const double s1 = ci ? ci->speed : 1.0;
+                const double s2 = ici ? ici->speed : 1.0;
+                const int pc1 = ci ? ci->preemption_cost : -1;
+                const int pc2 = ici ? ici->preemption_cost : -1;
+                if (t1 != t2 || s1 != s2 || pc1 != pc2)
+                {
+                    return false;
+                }
             }
             if (!images.insert(image_core).second)
             {
@@ -1035,6 +1135,11 @@ std::vector<long long> orbit_key(const engine::StateClass &state)
     {
         key.push_back(static_cast<long long>(transition));
     }
+    key.push_back(static_cast<long long>(state.interrupted_running.size()));
+    for (const std::size_t transition : state.interrupted_running)
+    {
+        key.push_back(static_cast<long long>(transition));
+    }
     key.push_back(static_cast<long long>(state.observer_phase));
     key.push_back(static_cast<long long>(state.zone.frozen_clocks().size()));
     for (const std::size_t frozen : state.zone.frozen_clocks())
@@ -1103,6 +1208,19 @@ TaskSymmetry::TaskSymmetry(const petri::Net &net, const lower::LoweringTrace &tr
         for (const std::string &task_name : chain.tasks)
         {
             chain_tasks.insert(task_name);
+        }
+    }
+    for (const lower::ChannelTrace &ch : trace.channels)
+    {
+        chain_tasks.insert(ch.source);
+        chain_tasks.insert(ch.target);
+    }
+    for (const lower::DataEdgeTrace &de : trace.data_edges)
+    {
+        if (de.commit_transition.has_value())
+        {
+            chain_tasks.insert(de.source);
+            chain_tasks.insert(de.target);
         }
     }
 
@@ -1277,6 +1395,7 @@ engine::StateClass TaskSymmetry::apply(const engine::StateClass &state, const Sy
     map_set(state.priority_enabled, out.priority_enabled);
     map_set(state.suspended, out.suspended);
     map_set(state.recovery_pending, out.recovery_pending);
+    map_set(state.interrupted_running, out.interrupted_running);
     out.observer_phase = state.observer_phase;
 
     const bool include_release_clocks =

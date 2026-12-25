@@ -131,6 +131,7 @@ struct StateClass
     TransitionSet priority_enabled;
     TransitionSet suspended;
     TransitionSet recovery_pending;
+    TransitionSet interrupted_running;
     std::uint8_t observer_phase = 0;
 
     double elapsed_time = 0.0;

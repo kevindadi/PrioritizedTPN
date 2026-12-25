@@ -502,7 +502,7 @@ void StateClassExplorer::recompute_sets(StateClass &state, const TransitionSet &
         {
             continue;
         }
-        if (net_.transition(TransitionId{t}).suspendable)
+        if (firing_rule_->preserves_clock_when_suspended(net_, t))
         {
             state.suspended.push_back(t);
         }
@@ -905,8 +905,8 @@ void StateClassExplorer::force_completed_transitions(StateClass &state) const
     bool moved_any = false;
     for (const std::size_t candidate : state.struct_enabled)
     {
-        if (!net_.transition(TransitionId{candidate}).suspendable || contains(state.priority_enabled, candidate) ||
-            contains(state.recovery_pending, candidate))
+        if (!firing_rule_->preserves_clock_when_suspended(net_, candidate) ||
+            contains(state.priority_enabled, candidate) || contains(state.recovery_pending, candidate))
         {
             continue;
         }
@@ -1050,7 +1050,7 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     }
 
     TransitionSet continuing_running;
-    continuing_running.reserve(elapsed.priority_enabled.size());
+    continuing_running.reserve(elapsed.priority_enabled.size() + elapsed.interrupted_running.size());
     for (const std::size_t u : elapsed.priority_enabled)
     {
         if (u != t && contains(struct_enabled, u))
@@ -1062,6 +1062,18 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         {
             // Keep FIFO running stickiness for a recovery transition still in progress
             // and for the target transition immediately resuming once recovery completes.
+            continuing_running.push_back(*rec_target);
+        }
+    }
+    for (const std::size_t u : elapsed.interrupted_running)
+    {
+        if (u != t && contains(struct_enabled, u))
+        {
+            continuing_running.push_back(u);
+        }
+        else if (const std::optional<std::size_t> rec_target = net_.transition(TransitionId{u}).recovery_for;
+                 rec_target.has_value() && contains(struct_enabled, *rec_target))
+        {
             continuing_running.push_back(*rec_target);
         }
     }
@@ -1092,6 +1104,14 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         StateClass successor;
         successor.marking = marking;
         recompute_sets(successor, struct_enabled, branch.active);
+        for (const std::size_t u : continuing_running)
+        {
+            if (!contains(branch.active, u) && firing_rule_->is_non_preemptive_transition(net_, u) &&
+                firing_rule_->preserves_clock_when_suspended(net_, u))
+            {
+                successor.interrupted_running.push_back(u);
+            }
+        }
 
         if (!base_recovery_pending.empty() || !just_preempted_recoverable.empty())
         {

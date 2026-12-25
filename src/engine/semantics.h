@@ -80,6 +80,25 @@ class ISchedulerRule
         return preemption_mode() == PreemptionMode::Restart;
     }
 
+    /// Returns true if `transition` preserves (freezes) its execution clock while
+    /// suspended. Defaults to `net.transition(t).suspendable`; interrupt overlays
+    /// override this so non-preemptive tasks/ISRs interrupted by hardware IRQs or
+    /// NMIs freeze their execution clocks and resume cleanly after the ISR finishes.
+    [[nodiscard]] virtual bool preserves_clock_when_suspended(const petri::Net &net, std::size_t transition) const
+    {
+        return net.transition(TransitionId{transition}).suspendable;
+    }
+
+    /// Returns true if `transition` is non-preemptive once running (either a
+    /// non-suspendable transition, a non-nested ISR, or running under a
+    /// NonPreemptive policy such as FIFO). Used to preserve running context
+    /// across hardware interrupt / NMI preemption.
+    [[nodiscard]] virtual bool is_non_preemptive_transition(const petri::Net &net, std::size_t transition) const
+    {
+        return !net.transition(TransitionId{transition}).suspendable ||
+               preemption_mode() == PreemptionMode::NonPreemptive;
+    }
+
     [[nodiscard]] petri::TieMode tie_mode() const noexcept
     {
         return tie_;
@@ -157,7 +176,8 @@ class DefaultPtpnRule final : public ISchedulerRule
 [[nodiscard]] TransitionSet structural_enabled(const petri::Net &net, std::span<const int> marking);
 
 [[nodiscard]] std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled, const petri::Net &net,
-                                                           const ISchedulerRule &rule, const PolicyContext &context);
+                                                           const ISchedulerRule &rule, const PolicyContext &context,
+                                                           int capacity_override = -1);
 
 } // namespace ptpn::engine
 
