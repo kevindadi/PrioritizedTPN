@@ -31,9 +31,6 @@ paper/
 # Golden fixtures are committed despite the generated-artifact patterns above.
 !test/golden/**
 
-# Documentation Mermaid diagrams are committed despite the `**.mmd` rule above.
-!doc/diagrams/*.mmd
-
 # Unified benchmark fixtures & comparison models are tracked.
 !benchmarks/fixtures/**
 benchmarks/fixtures/**/bench-summary.csv

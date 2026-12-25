@@ -2,7 +2,7 @@
 
 **PrioritizedTPN** is a C++20 design-stage real-time scheduling and timing verifier. It takes **Task Dependency Graph (TDG) JSON** specifications, lowers them into **Priority Time Petri Nets (P-TPN)**, and combines symbolic **DBM state-class reachability** with exact **continuous Path-LP certification (HiGHS)** to verify worst-case/best-case response times (WCRT/BCRT), deadline satisfaction, lock blocking/contention, starvation, deadlocks, and multi-core task allocation.
 
-For formal lowering semantics, see [`doc/tdg-to-ptpn-lowering.md`](doc/tdg-to-ptpn-lowering.md). For benchmark suites, external tool setup, and pinned versions, see [`benchmarks/README.md`](benchmarks/README.md).
+For lowering semantics, see the header comments in [`src/lower/lower.cpp`](src/lower/lower.cpp). For benchmark suites, external tool setup, and pinned versions, see [`benchmarks/README.md`](benchmarks/README.md).
 
 ---
 
