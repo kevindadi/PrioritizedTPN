@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "common/result.h"
+#include "engine/dbm/dbm_simd.h"
 #include "passes/ext_schedulers/policy_common.h"
 
 namespace ptpn::passes::ext
@@ -64,6 +65,18 @@ void check_release_or_entry_overlap(const char *label, const std::vector<lower::
             }
         }
     }
+}
+
+bool has_enabled_suspend_step(const lower::TaskTrace &task, const petri::Net &net, std::span<const int> marking)
+{
+    for (const TransitionId st : task.suspend_transitions)
+    {
+        if (st.is_valid() && net.is_enabled(marking, st))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void partition_enabled_transitions(const engine::TransitionSet &struct_enabled, const petri::Net &net,
@@ -185,6 +198,10 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet 
         const bool has_enabled = !enabled_per_task[ordinal].empty();
         if (in_flight && !has_enabled)
         {
+            if (has_enabled_suspend_step(tasks_[ordinal], net, state.marking))
+            {
+                continue;
+            }
             throw std::invalid_argument("EDF job layout is ambiguous: in-flight task '" + tasks_[ordinal].name +
                                         "' has no structurally enabled chain transition");
         }
@@ -239,8 +256,11 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet 
                                             task_name_or_ordinal(tasks_, candidate) + "'");
             }
 
-            engine::DBM trial = state.zone;
+            // Exact O(k) feasibility check on canonical DBM: all new edges share target
+            // `candidate_clock` (x_other - x_cand <= bound), so a simple negative cycle
+            // can traverse at most one new edge.
             std::vector<engine::BranchConstraint> constraints;
+            constraints.reserve(candidates.size() > 0 ? candidates.size() - 1 : 0);
             bool feasible = true;
             for (const std::size_t other : candidates)
             {
@@ -261,8 +281,10 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet 
                 {
                     throw std::invalid_argument("EDF deadline difference does not fit in an int");
                 }
-                if (!trial.tighten(static_cast<std::size_t>(other_clock), static_cast<std::size_t>(candidate_clock),
-                                   static_cast<int>(bound)))
+                const int rev = state.zone.get_constraint(static_cast<std::size_t>(candidate_clock),
+                                                          static_cast<std::size_t>(other_clock));
+                if (rev != engine::INF_TIME &&
+                    engine::detail::add_bound_exact(rev, static_cast<int>(bound)) < 0)
                 {
                     feasible = false;
                     break;
@@ -456,8 +478,9 @@ std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet
                                             task_name_or_ordinal(tasks_, candidate) + "'");
             }
 
-            engine::DBM trial = state.zone;
+            // Exact O(k) feasibility check on canonical DBM (x_other - x_cand <= 0).
             std::vector<engine::BranchConstraint> constraints;
+            constraints.reserve(pending.size() > 0 ? pending.size() - 1 : 0);
             bool feasible = true;
             for (const std::size_t other : pending)
             {
@@ -472,7 +495,9 @@ std::vector<engine::PolicyBranch> FifoRule::branches(const engine::TransitionSet
                     throw std::invalid_argument("FIFO state is missing the release clock of pending task '" +
                                                 task_name_or_ordinal(tasks_, other) + "'");
                 }
-                if (!trial.tighten(static_cast<std::size_t>(other_clock), static_cast<std::size_t>(candidate_clock), 0))
+                const int rev = state.zone.get_constraint(static_cast<std::size_t>(candidate_clock),
+                                                          static_cast<std::size_t>(other_clock));
+                if (rev != engine::INF_TIME && rev < 0)
                 {
                     feasible = false;
                     break;
@@ -507,6 +532,7 @@ LlfRule::LlfRule(const petri::Net &net, const lower::LoweringTrace &trace)
     ReleaseClassOptions options;
     options.label = "LLF";
     options.require_deadline = true;
+    options.allow_dependencies = true;
     options.use_cpu_places = false;
     options.require_deterministic_segments = true;
     ReleaseTaskIndex index = build_release_task_index(net, trace, options);
@@ -584,6 +610,10 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet 
         const bool has_enabled = !enabled_per_task[ordinal].empty();
         if (in_flight && !has_enabled)
         {
+            if (has_enabled_suspend_step(tasks_[ordinal], net, state.marking))
+            {
+                continue;
+            }
             throw std::invalid_argument("LLF job layout is ambiguous: in-flight task '" + tasks_[ordinal].name +
                                         "' has no structurally enabled chain transition");
         }
@@ -632,8 +662,9 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet 
                                             task_name_or_ordinal(tasks_, candidate) + "'");
             }
 
-            engine::DBM trial = state.zone;
+            // Exact O(k) feasibility check on canonical DBM (l_other - l_cand <= 0).
             std::vector<engine::BranchConstraint> constraints;
+            constraints.reserve(candidates.size() > 0 ? candidates.size() - 1 : 0);
             bool feasible = true;
             for (const std::size_t other : candidates)
             {
@@ -648,7 +679,9 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet 
                     throw std::invalid_argument("LLF state is missing the laxity clock of in-flight task '" +
                                                 task_name_or_ordinal(tasks_, other) + "'");
                 }
-                if (!trial.tighten(static_cast<std::size_t>(other_clock), static_cast<std::size_t>(candidate_clock), 0))
+                const int rev = state.zone.get_constraint(static_cast<std::size_t>(candidate_clock),
+                                                          static_cast<std::size_t>(other_clock));
+                if (rev != engine::INF_TIME && rev < 0)
                 {
                     feasible = false;
                     break;

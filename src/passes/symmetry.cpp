@@ -35,13 +35,14 @@ std::string interval_text(const petri::TimeInterval &interval)
     return oss.str();
 }
 
-std::string core_behavior_text(const petri::Net &net, int core)
+std::string core_behavior_text(const petri::Net &net, const lower::LoweringTrace &trace, int core)
 {
     if (core < 0)
     {
         return "ctl";
     }
-    return "real:" + std::to_string(net.parallelism_of_core(core));
+    return "real:" + std::to_string(net.parallelism_of_core(core)) + ":p" +
+           std::to_string(static_cast<int>(trace.policy_for_core(core)));
 }
 
 std::string place_text(const petri::Net &net, std::size_t place_index)
@@ -52,12 +53,18 @@ std::string place_text(const petri::Net &net, std::size_t place_index)
     return oss.str();
 }
 
-std::string transition_text(const petri::Net &net, std::size_t transition_index)
+std::string transition_text(const petri::Net &net, const lower::LoweringTrace &trace, std::size_t transition_index)
 {
     const petri::Transition &transition = net.transition(TransitionId{transition_index});
     std::ostringstream oss;
     oss << interval_text(transition.time_interval) << ",pr=" << transition.priority
-        << ",cb=" << core_behavior_text(net, transition.core) << ",su=" << yes_no(transition.suspendable);
+        << ",cb=" << core_behavior_text(net, trace, transition.core) << ",su=" << yes_no(transition.suspendable)
+        << ",rc=" << yes_no(transition.recovery_for.has_value());
+    if (const auto rec = net.recovery_transition_of(transition_index); rec.has_value())
+    {
+        const petri::Transition &rtr = net.transition(TransitionId{*rec});
+        oss << ",rec=(" << interval_text(rtr.time_interval) << "," << rtr.priority << ")";
+    }
     return oss.str();
 }
 
@@ -72,23 +79,24 @@ struct TaskDescriptor
 struct NetContext
 {
     const petri::Net &net;
+    const lower::LoweringTrace &trace;
     std::vector<int> place_owner;
     std::vector<int> transition_owner;
     std::unordered_map<std::size_t, std::string> lock_name_of_place;
     std::vector<char> is_core_place;
 
-    NetContext(const petri::Net &ptpn, const lower::LoweringTrace &trace)
-        : net(ptpn), place_owner(ptpn.num_places(), -1), transition_owner(ptpn.num_transitions(), -1),
-          is_core_place(ptpn.num_places(), 0)
+    NetContext(const petri::Net &ptpn, const lower::LoweringTrace &lowering_trace)
+        : net(ptpn), trace(lowering_trace), place_owner(ptpn.num_places(), -1),
+          transition_owner(ptpn.num_transitions(), -1), is_core_place(ptpn.num_places(), 0)
     {
-        for (const auto &[lock_name, place] : trace.lock_places)
+        for (const auto &[lock_name, place] : lowering_trace.lock_places)
         {
             if (place.is_valid() && place.index() < ptpn.num_places())
             {
                 lock_name_of_place[place.index()] = lock_name;
             }
         }
-        for (const PlaceId place : trace.cpu_places)
+        for (const PlaceId place : lowering_trace.cpu_places)
         {
             if (place.is_valid() && place.index() < is_core_place.size())
             {
@@ -126,11 +134,20 @@ struct NetContext
     }
 };
 
-std::string chain_signature_of(const petri::Net &net, const lower::TaskTrace &task)
+std::string chain_signature_of(const petri::Net &net, const lower::LoweringTrace &trace, const lower::TaskTrace &task)
 {
     std::ostringstream oss;
-    oss << "cb=" << core_behavior_text(net, task.core) << ";pr=" << task.priority << ";pe=" << task.period
-        << ";dl=" << task.deadline << ";places=";
+    oss << "cb=" << core_behavior_text(net, trace, task.core) << ";pr=" << task.priority << ";pe=" << task.period
+        << ";dl=" << task.deadline << ";pc=" << task.preemption_cost;
+    if (task.max_response_jitter.has_value())
+    {
+        oss << ";mj=" << *task.max_response_jitter;
+    }
+    if (task.max_suspension.has_value())
+    {
+        oss << ";ms=" << *task.max_suspension;
+    }
+    oss << ";places=";
     for (const PlaceId p : task.all_places)
     {
         oss << "P(" << place_text(net, p.index()) << ");";
@@ -138,7 +155,7 @@ std::string chain_signature_of(const petri::Net &net, const lower::TaskTrace &ta
     oss << ";trans=";
     for (const TransitionId t : task.all_transitions)
     {
-        oss << "T(" << transition_text(net, t.index());
+        oss << "T(" << transition_text(net, trace, t.index());
         if (task.periodic_transition.has_value() && *task.periodic_transition == t)
         {
             oss << ",periodic";
@@ -208,7 +225,7 @@ std::string external_transition_text(const NetContext &context, const std::vecto
     std::sort(attached.begin(), attached.end());
 
     std::ostringstream oss;
-    oss << "T(" << transition_text(context.net, transition) << "){";
+    oss << "T(" << transition_text(context.net, context.trace, transition) << "){";
     for (const std::string &item : attached)
     {
         oss << item << "|";
@@ -335,7 +352,7 @@ std::vector<TaskDescriptor> build_task_descriptors(const petri::Net &net, const 
 
     for (std::size_t i = 0; i < tasks.size(); ++i)
     {
-        tasks[i].chain_signature = chain_signature_of(net, *tasks[i].trace);
+        tasks[i].chain_signature = chain_signature_of(net, trace, *tasks[i].trace);
         context.register_task(i, tasks[i]);
     }
     for (std::size_t i = 0; i < tasks.size(); ++i)
@@ -385,7 +402,8 @@ bool same_transition_attributes(const petri::Net &net, std::size_t left, std::si
 {
     const petri::Transition &a = net.transition(TransitionId{left});
     const petri::Transition &b = net.transition(TransitionId{right});
-    return a.time_interval == b.time_interval && a.priority == b.priority && a.suspendable == b.suspendable;
+    return a.time_interval == b.time_interval && a.priority == b.priority && a.suspendable == b.suspendable &&
+           a.recovery_for.has_value() == b.recovery_for.has_value();
 }
 
 class SwapBuilder
@@ -508,6 +526,27 @@ class SwapBuilder
         transition_map_[right] = left;
         transition_fixed_[left] = 1;
         transition_fixed_[right] = 1;
+
+        const auto left_rec = net_.recovery_transition_of(left);
+        const auto right_rec = net_.recovery_transition_of(right);
+        if (left_rec.has_value() != right_rec.has_value())
+        {
+            return false;
+        }
+        if (left_rec.has_value() && !assign_transition(*left_rec, *right_rec))
+        {
+            return false;
+        }
+        const auto &lt = net_.transition(TransitionId{left});
+        const auto &rt = net_.transition(TransitionId{right});
+        if (lt.recovery_for.has_value() != rt.recovery_for.has_value())
+        {
+            return false;
+        }
+        if (lt.recovery_for.has_value() && !assign_transition(*lt.recovery_for, *rt.recovery_for))
+        {
+            return false;
+        }
         return true;
     }
 
@@ -611,12 +650,12 @@ class SwapBuilder
             const int pre_w = net_.pre_weight(pid, TransitionId{t});
             if (pre_w > 0)
             {
-                desc.push_back("out:" + std::to_string(pre_w) + ":" + transition_text(net_, t));
+                desc.push_back("out:" + std::to_string(pre_w) + ":" + transition_text(net_, trace_, t));
             }
             const int post_w = net_.post_weight(TransitionId{t}, pid);
             if (post_w > 0)
             {
-                desc.push_back("in:" + std::to_string(post_w) + ":" + transition_text(net_, t));
+                desc.push_back("in:" + std::to_string(post_w) + ":" + transition_text(net_, trace_, t));
             }
         }
         std::sort(desc.begin(), desc.end());
@@ -805,6 +844,15 @@ class SwapBuilder
             {
                 return false;
             }
+            const petri::Transition &tr = net.transition(TransitionId{t});
+            const petri::Transition &itr = net.transition(TransitionId{perm.transitions[t]});
+            if (tr.recovery_for.has_value())
+            {
+                if (!itr.recovery_for.has_value() || perm.transitions[*tr.recovery_for] != *itr.recovery_for)
+                {
+                    return false;
+                }
+            }
         }
         for (std::size_t p = 0; p < np; ++p)
         {
@@ -865,7 +913,8 @@ class SwapBuilder
             {
                 return false;
             }
-            if (core >= 0 && net.parallelism_of_core(core) != net.parallelism_of_core(image_core))
+            if (core >= 0 && (net.parallelism_of_core(core) != net.parallelism_of_core(image_core) ||
+                              trace.policy_for_core(core) != trace.policy_for_core(image_core)))
             {
                 return false;
             }
@@ -981,6 +1030,17 @@ std::vector<long long> orbit_key(const engine::StateClass &state)
     {
         key.push_back(static_cast<long long>(transition));
     }
+    key.push_back(static_cast<long long>(state.recovery_pending.size()));
+    for (const std::size_t transition : state.recovery_pending)
+    {
+        key.push_back(static_cast<long long>(transition));
+    }
+    key.push_back(static_cast<long long>(state.observer_phase));
+    key.push_back(static_cast<long long>(state.zone.frozen_clocks().size()));
+    for (const std::size_t frozen : state.zone.frozen_clocks())
+    {
+        key.push_back(static_cast<long long>(frozen));
+    }
     key.push_back(static_cast<long long>(state.zone.size()));
     for (const int bound : state.zone.raw_matrix())
     {
@@ -1037,9 +1097,22 @@ TaskSymmetry::TaskSymmetry(const petri::Net &net, const lower::LoweringTrace &tr
         return;
     }
 
+    std::set<std::string> chain_tasks;
+    for (const lower::ChainTrace &chain : trace.chains)
+    {
+        for (const std::string &task_name : chain.tasks)
+        {
+            chain_tasks.insert(task_name);
+        }
+    }
+
     std::map<std::string, std::vector<std::size_t>> by_signature;
     for (std::size_t i = 0; i < tasks.size(); ++i)
     {
+        if (chain_tasks.contains(tasks[i].trace->name))
+        {
+            continue;
+        }
         by_signature[tasks[i].signature].push_back(i);
     }
 
@@ -1082,8 +1155,7 @@ TaskSymmetry::TaskSymmetry(const petri::Net &net, const lower::LoweringTrace &tr
         return;
     }
 
-    std::vector<NetPermutation> generators;
-    std::vector<std::pair<std::size_t, std::size_t>> accepted_edges;
+    std::vector<std::pair<NetPermutation, std::pair<std::size_t, std::size_t>>> candidate_generators;
     for (const std::vector<std::size_t> &group : candidate_groups)
     {
         const std::size_t size = group.size();
@@ -1134,19 +1206,20 @@ TaskSymmetry::TaskSymmetry(const petri::Net &net, const lower::LoweringTrace &tr
             }
             for (const auto &[left, right] : tree_edges)
             {
-                generators.push_back(*admissible[left][right]);
-                accepted_edges.emplace_back(group[left], group[right]);
+                candidate_generators.emplace_back(*admissible[left][right],
+                                                  std::make_pair(group[left], group[right]));
             }
         }
     }
 
-    if (generators.empty())
+    if (candidate_generators.empty())
     {
         return;
     }
 
     std::vector<NetPermutation> accepted_generators;
-    for (const NetPermutation &generator : generators)
+    std::vector<std::pair<std::size_t, std::size_t>> accepted_edges;
+    for (const auto &[generator, edge] : candidate_generators)
     {
         accepted_generators.push_back(generator);
         std::vector<SymmetryGroupElement> closed = close_group(identity, accepted_generators);
@@ -1156,6 +1229,7 @@ TaskSymmetry::TaskSymmetry(const petri::Net &net, const lower::LoweringTrace &tr
             continue;
         }
         elements_ = std::move(closed);
+        accepted_edges.push_back(edge);
     }
 
     DisjointSet classes(tasks.size());
@@ -1202,50 +1276,72 @@ engine::StateClass TaskSymmetry::apply(const engine::StateClass &state, const Sy
     map_set(state.struct_enabled, out.struct_enabled);
     map_set(state.priority_enabled, out.priority_enabled);
     map_set(state.suspended, out.suspended);
+    map_set(state.recovery_pending, out.recovery_pending);
+    out.observer_phase = state.observer_phase;
 
-    const bool keep_suspension_clocks =
-        std::any_of(state.clock_vars.begin(), state.clock_vars.end(),
-                    [](const engine::ClockVar &var) { return var.kind == engine::ClockKind::Suspension; });
     const bool include_release_clocks =
         std::any_of(state.clock_vars.begin(), state.clock_vars.end(),
                     [](const engine::ClockVar &var) { return var.kind == engine::ClockKind::Release; });
     const bool include_laxity_clocks =
         std::any_of(state.clock_vars.begin(), state.clock_vars.end(),
                     [](const engine::ClockVar &var) { return var.kind == engine::ClockKind::Laxity; });
-    if (include_release_clocks || include_laxity_clocks)
+    if (include_release_clocks || include_laxity_clocks || state.observer_phase != 0)
     {
         return state;
     }
 
-    engine::build_clock_layout(out, net_.num_transitions(), /*probes=*/{}, keep_suspension_clocks, false, false);
+    // Build permuted clock layout directly in canonical struct_enabled order so
+    // per-transition execution/suspension clocks stay exact.
+    out.clock_vars.clear();
+    out.clock_vars.push_back({engine::ClockKind::Zero, engine::NO_TRANSITION, engine::NO_TASK});
+    out.exec_clock_of_transition.assign(net_.num_transitions(), -1);
+    out.susp_clock_of_transition.assign(net_.num_transitions(), -1);
+    std::vector<std::size_t> source_index;
+    source_index.reserve(state.clock_vars.size());
+    source_index.push_back(0);
+
+    for (const std::size_t t : out.struct_enabled)
+    {
+        const std::size_t src_t = element.transition_inverse[t];
+        const int src_exec = state.exec_index(src_t);
+        if (src_exec <= 0)
+        {
+            return state;
+        }
+        out.exec_clock_of_transition[t] = static_cast<int>(out.clock_vars.size());
+        out.clock_vars.push_back({engine::ClockKind::Execution, t, engine::NO_TASK});
+        source_index.push_back(static_cast<std::size_t>(src_exec));
+
+        const int src_susp = state.susp_index(src_t);
+        if (src_susp > 0)
+        {
+            out.susp_clock_of_transition[t] = static_cast<int>(out.clock_vars.size());
+            out.clock_vars.push_back({engine::ClockKind::Suspension, t, engine::NO_TASK});
+            source_index.push_back(static_cast<std::size_t>(src_susp));
+        }
+    }
+    if (out.clock_vars.size() != state.clock_vars.size())
+    {
+        return state;
+    }
 
     const std::size_t clock_count = out.clock_vars.size();
-    engine::DBM zone(clock_count);
-    std::vector<std::size_t> source_index(clock_count, 0);
-    for (std::size_t i = 1; i < clock_count; ++i)
-    {
-        const engine::ClockVar &variable = out.clock_vars[i];
-        if (variable.kind == engine::ClockKind::Release || variable.kind == engine::ClockKind::Laxity)
-        {
-            return state;
-        }
-        const std::size_t source_transition = element.transition_inverse[variable.transition];
-        const int source_clock = variable.kind == engine::ClockKind::Execution ? state.exec_index(source_transition)
-                                                                               : state.susp_index(source_transition);
-        if (source_clock <= 0)
-        {
-            return state;
-        }
-        source_index[i] = static_cast<std::size_t>(source_clock);
-    }
+    std::vector<int> raw(clock_count * clock_count, 0);
+    std::vector<std::size_t> permuted_frozen;
+    const auto &src_raw = state.zone.raw_matrix();
     for (std::size_t i = 0; i < clock_count; ++i)
     {
+        const std::size_t si = source_index[i];
+        if (i > 0 && state.zone.is_frozen(si))
+        {
+            permuted_frozen.push_back(i);
+        }
         for (std::size_t j = 0; j < clock_count; ++j)
         {
-            zone.set_constraint(i, j, state.zone.get_constraint(source_index[i], source_index[j]));
+            raw[i * clock_count + j] = src_raw[si * clock_count + source_index[j]];
         }
     }
-    out.zone = std::move(zone);
+    out.zone = engine::DBM::from_raw(clock_count, raw.data(), permuted_frozen, state.zone.is_canonical());
     out.elapsed_time = state.elapsed_time;
     return out;
 }

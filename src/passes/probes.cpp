@@ -31,6 +31,8 @@ std::vector<engine::JobClockProbe> build_job_probes(const petri::Net & /*net*/, 
             }
             probe.spin_wait_places.insert(probe.spin_wait_places.end(), span.request_places.begin(),
                                           span.request_places.end());
+            probe.spin_hold_places.insert(probe.spin_hold_places.end(), span.hold_places.begin(),
+                                          span.hold_places.end());
             probe.spin_acquire_transitions.insert(probe.spin_acquire_transitions.end(),
                                                   span.acquire_transitions.begin(), span.acquire_transitions.end());
         }

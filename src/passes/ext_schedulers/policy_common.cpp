@@ -6,6 +6,7 @@
 #include <string>
 
 #include "common/ids.h"
+#include "common/result.h"
 
 namespace ptpn::passes::ext
 {
@@ -180,6 +181,13 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
             throw std::invalid_argument(name + " task '" + task.name + "' is bound to core " +
                                         std::to_string(task.core) + " outside [0, " + std::to_string(num_cores) + ")");
         }
+        if (net.parallelism_of_core(task.core) != 1)
+        {
+            throw UnsupportedClassError(name + " requires cores_per_cpu == 1 (one running job per real core), but core " +
+                                            std::to_string(task.core) + " has parallelism " +
+                                            std::to_string(net.parallelism_of_core(task.core)),
+                                        "config:cores_per_cpu");
+        }
         if (!task.locks.empty())
         {
             throw std::invalid_argument(name + " supported class does not include locks; task '" + task.name +
@@ -255,7 +263,10 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
                 throw std::invalid_argument(name + " task '" + task.name + "' references an out-of-range transition");
             }
             const petri::Transition &tr = net.transition(tid);
-            if (tr.core != task.core)
+            const bool is_self_suspend =
+                tr.core == kControlCore && std::find(task.suspend_transitions.begin(), task.suspend_transitions.end(),
+                                                     tid) != task.suspend_transitions.end();
+            if (tr.core != task.core && !is_self_suspend)
             {
                 throw std::invalid_argument(name + " task '" + task.name + "' has a chain transition T" +
                                             std::to_string(tid.index()) + " on core " + std::to_string(tr.core) +
@@ -418,6 +429,12 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
         }
         if (index.task_of_transition[t] < 0)
         {
+            if (net.transition(TransitionId{t}).recovery_for.has_value())
+            {
+                throw UnsupportedClassError(
+                    name + " supported class does not support --recovery-cost recovery transitions",
+                    "option:recovery-cost");
+            }
             throw std::invalid_argument(name + " supported class does not include real-core transition T" +
                                         std::to_string(t) + " outside a task chain");
         }
@@ -427,10 +444,6 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
     {
         for (std::size_t t = 0; t < net.num_transitions(); ++t)
         {
-            if (net.transition(TransitionId{t}).core >= 0)
-            {
-                continue;
-            }
             const int periodic_task = index.task_of_periodic_transition[t];
             const int release_task = index.task_of_release_transition[t];
             for (const petri::PlaceArc &arc : net.post_arcs(TransitionId{t}))
@@ -450,11 +463,11 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
                     {
                         continue;
                     }
-                    throw std::invalid_argument(name +
-                                                " supported class does not include dependency-driven releases: control "
-                                                "transition T" +
-                                                std::to_string(t) + " releases task '" + task.name +
-                                                "' without being its periodic release transition");
+                    throw UnsupportedClassError(
+                        name + " supported class does not include dependency-driven releases: transition T" +
+                            std::to_string(t) + " releases task '" + task.name +
+                            "' without being its periodic release transition",
+                        "task:" + task.name);
                 }
             }
         }

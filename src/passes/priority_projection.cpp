@@ -16,18 +16,6 @@ tdg::Graph project_priority_wcrt(const tdg::Graph &graph, std::string_view targe
         return UnsupportedClassError("--priority-wcrt " + reason, "option:priority-wcrt");
     };
 
-    if ((graph.policy != tdg::SchedulePolicy::Fixed && graph.policy != tdg::SchedulePolicy::FixedResume) ||
-        graph.platform.cores_per_cpu != 1 || graph.platform.task_place_capacity != 1)
-    {
-        throw unsupported("requires fixed-priority resume, one slot per core, and unit task capacity");
-    }
-    if (!graph.collect_all_locks().empty() ||
-        std::any_of(graph.edges.begin(), graph.edges.end(),
-                    [](const tdg::EdgeSpec &edge) { return !edge.is_self_loop(); }))
-    {
-        throw unsupported("requires independent tasks without locks or dependency edges");
-    }
-
     const tdg::TaskSpec *focus = graph.find_task(target);
     if (focus == nullptr)
     {
@@ -35,17 +23,37 @@ tdg::Graph project_priority_wcrt(const tdg::Graph &graph, std::string_view targe
                                     "task:" + std::string(target));
     }
 
+    const tdg::SchedulePolicy focus_policy = graph.policy_for_core(focus->core);
+    if ((focus_policy != tdg::SchedulePolicy::Fixed && focus_policy != tdg::SchedulePolicy::FixedResume) ||
+        graph.platform.cores_per_cpu != 1 || graph.platform.task_place_capacity != 1)
+    {
+        throw unsupported("requires fixed-priority resume on the target core, one slot per core, and unit task capacity");
+    }
+    if (!graph.collect_all_locks().empty() ||
+        std::any_of(graph.edges.begin(), graph.edges.end(),
+                    [](const tdg::EdgeSpec &edge) { return !edge.is_self_loop(); }))
+    {
+        throw unsupported("requires independent tasks without locks or dependency edges");
+    }
+    if (focus->uses_explicit_segments() || focus->time.size() != 1 || graph.effective_place_capacity(*focus) != 1)
+    {
+        throw unsupported("requires real-core tasks with one finite, positive execution segment and unit capacity");
+    }
+    const int focus_priority = focus->time.front().priority.value_or(focus->priority);
+
     std::set<std::string> hidden;
     for (const tdg::Node &node : graph.nodes())
     {
         const tdg::TaskSpec *task = tdg::as_task(node);
-        if (task == nullptr || task->core < 0 || task->core >= graph.platform.num_cpus || task->time.size() != 1 ||
-            !task->locks.empty() || task->time.front().min <= 0 || task->time.front().min > task->time.front().max ||
-            task->time.front().max >= kInfTime)
+        if (task == nullptr || task->core < 0 || task->core >= graph.platform.num_cpus ||
+            task->uses_explicit_segments() || task->time.size() != 1 || !task->used_locks().empty() ||
+            graph.effective_place_capacity(*task) != 1 || task->time.front().min <= 0 ||
+            task->time.front().min > task->time.front().max || task->time.front().max >= kInfTime)
         {
             throw unsupported("requires real-core tasks with one finite, positive execution segment");
         }
-        if (task->core != focus->core || task->priority < focus->priority)
+        const int task_priority = task->time.front().priority.value_or(task->priority);
+        if (task->core != focus->core || task_priority < focus_priority)
         {
             hidden.insert(task->id);
         }
@@ -88,6 +96,10 @@ tdg::Graph project_priority_wcrt(const tdg::Graph &graph, std::string_view targe
     }
 
     tdg::Graph projected = graph;
+    projected.policy = focus_policy;
+    projected.core_policies.clear();
+    projected.raw_core_policies.clear();
+    projected.chains.clear();
     std::erase_if(projected.nodes_mut(), [&](const tdg::Node &n) { return hidden.contains(tdg::node_id(n)); });
     projected.rebuild_index();
     std::erase_if(projected.start_bindings, [&](const tdg::StartBinding &b) { return hidden.contains(b.task); });

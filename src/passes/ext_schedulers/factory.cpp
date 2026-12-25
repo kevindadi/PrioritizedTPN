@@ -22,13 +22,16 @@ class CompositeCoreSchedulerRule final : public engine::ISchedulerRule
     CompositeCoreSchedulerRule(const petri::Net &net, const lower::LoweringTrace &trace,
                                std::map<int, std::unique_ptr<engine::ISchedulerRule>> rules_by_core,
                                std::unique_ptr<engine::ISchedulerRule> default_rule)
-        : rules_by_core_(std::move(rules_by_core)), default_rule_(std::move(default_rule))
+        : rules_by_core_(std::move(rules_by_core)), default_rule_(std::move(default_rule)),
+          control_rule_(std::make_unique<engine::DefaultPtpnRule>(engine::PreemptionMode::Resume))
     {
+        control_rule_->set_tie_mode(net.tie_mode());
         transition_core_.resize(net.num_transitions(), kControlCore);
         for (std::size_t t = 0; t < net.num_transitions(); ++t)
         {
             transition_core_[t] = net.transition(TransitionId{t}).core;
         }
+        supports_obs_ = default_rule_->supports_completion_observation();
         for (const auto &[core, rule] : rules_by_core_)
         {
             (void)core;
@@ -43,6 +46,10 @@ class CompositeCoreSchedulerRule final : public engine::ISchedulerRule
             if (rule->preemption_mode() == engine::PreemptionMode::Restart)
             {
                 has_restart_ = true;
+            }
+            if (!rule->supports_completion_observation())
+            {
+                supports_obs_ = false;
             }
         }
         if (default_rule_->uses_release_clocks())
@@ -69,18 +76,41 @@ class CompositeCoreSchedulerRule final : public engine::ISchedulerRule
     int effective_priority(const engine::PolicyContext &context, std::size_t transition) const override
     {
         const int core = transition < transition_core_.size() ? transition_core_[transition] : kControlCore;
+        if (core < 0)
+        {
+            return control_rule_->effective_priority(context, transition);
+        }
         return rule_for(core).effective_priority(context, transition);
     }
 
     bool admissible(const engine::PolicyContext &context, std::size_t transition) const override
     {
         const int core = transition < transition_core_.size() ? transition_core_[transition] : kControlCore;
+        if (core < 0)
+        {
+            return control_rule_->admissible(context, transition);
+        }
         return rule_for(core).admissible(context, transition);
     }
 
     engine::PreemptionMode preemption_mode() const override
     {
         return has_restart_ ? engine::PreemptionMode::Restart : engine::PreemptionMode::Resume;
+    }
+
+    bool resets_on_preemption(const petri::Net &net, std::size_t transition) const override
+    {
+        const int core = transition < transition_core_.size() ? transition_core_[transition] : kControlCore;
+        if (core < 0)
+        {
+            return false;
+        }
+        return rule_for(core).resets_on_preemption(net, transition);
+    }
+
+    bool supports_completion_observation() const override
+    {
+        return supports_obs_;
     }
 
     bool uses_release_clocks() const override
@@ -111,11 +141,11 @@ class CompositeCoreSchedulerRule final : public engine::ISchedulerRule
             }
         }
 
-        // Partition control transitions by priority on core -1 using default rule.
+        // Control transitions on core -1 use static priority filtering directly (never EDF/FIFO/LLF).
         engine::TransitionSet active_control;
         if (!control.empty())
         {
-            const auto ctrl_branches = default_rule_->branches(control, net, context);
+            const auto ctrl_branches = control_rule_->branches(control, net, context);
             if (!ctrl_branches.empty())
             {
                 active_control = ctrl_branches.front().active;
@@ -168,22 +198,39 @@ class CompositeCoreSchedulerRule final : public engine::ISchedulerRule
     std::vector<int> transition_core_;
     std::map<int, std::unique_ptr<engine::ISchedulerRule>> rules_by_core_;
     std::unique_ptr<engine::ISchedulerRule> default_rule_;
+    std::unique_ptr<engine::ISchedulerRule> control_rule_;
     bool uses_release_ = false;
     bool uses_laxity_ = false;
     bool has_restart_ = false;
+    bool supports_obs_ = false;
 };
+
+bool is_lock_protocol_policy(tdg::SchedulePolicy policy) noexcept
+{
+    return policy == tdg::SchedulePolicy::Pip || policy == tdg::SchedulePolicy::Pcp ||
+           policy == tdg::SchedulePolicy::Srp;
+}
+
+bool is_job_clock_policy(tdg::SchedulePolicy policy) noexcept
+{
+    return policy == tdg::SchedulePolicy::Edf || policy == tdg::SchedulePolicy::Fifo ||
+           policy == tdg::SchedulePolicy::Llf;
+}
 
 lower::LoweringTrace slice_trace_for_core(const lower::LoweringTrace &trace, int target_core)
 {
     lower::LoweringTrace sliced = trace;
     sliced.tasks.clear();
+    std::set<std::string> used_locks;
     for (const auto &t : trace.tasks)
     {
         if (t.core == target_core)
         {
             sliced.tasks.push_back(t);
+            used_locks.insert(t.locks.begin(), t.locks.end());
         }
     }
+    std::erase_if(sliced.lock_places, [&](const auto &kv) { return !used_locks.contains(kv.first); });
     sliced.rebuild_index();
     return sliced;
 }
@@ -259,32 +306,39 @@ std::unique_ptr<engine::ISchedulerRule> make_scheduler_rule(tdg::SchedulePolicy 
         }
         if (differs)
         {
-            std::set<int> cores;
+            std::set<int> cores_with_tasks;
             for (const auto &t : trace->tasks)
             {
                 if (t.core >= 0)
                 {
-                    cores.insert(t.core);
-                }
-            }
-            for (const auto &[core, cp] : trace->core_policies)
-            {
-                (void)cp;
-                if (core >= 0)
-                {
-                    cores.insert(core);
+                    cores_with_tasks.insert(t.core);
                 }
             }
             std::map<int, std::unique_ptr<engine::ISchedulerRule>> by_core;
-            for (const int core : cores)
+            for (const int core : cores_with_tasks)
             {
                 const tdg::SchedulePolicy eff = trace->policy_for_core(core);
-                const lower::LoweringTrace core_trace = slice_trace_for_core(*trace, core);
-                auto sub = make_single_rule(eff, net, &core_trace);
-                sub->set_tie_mode(net.tie_mode());
-                by_core.emplace(core, std::move(sub));
+                if (is_lock_protocol_policy(eff))
+                {
+                    // Lock protocols (PIP/PCP/SRP) must observe remote lock holders/waiters across cores.
+                    auto sub = make_single_rule(eff, net, trace);
+                    sub->set_tie_mode(net.tie_mode());
+                    by_core.emplace(core, std::move(sub));
+                }
+                else
+                {
+                    const lower::LoweringTrace core_trace = slice_trace_for_core(*trace, core);
+                    auto sub = make_single_rule(eff, net, &core_trace);
+                    sub->set_tie_mode(net.tie_mode());
+                    by_core.emplace(core, std::move(sub));
+                }
             }
-            auto def = make_single_rule(policy, net, trace);
+            // Fallback rule for any remaining cores without explicit task-bearing entries.
+            // Never construct a whole-trace EDF/FIFO/LLF rule here because non-job-clock
+            // overridden cores would violate its task-class invariants.
+            auto def = is_job_clock_policy(policy)
+                           ? std::make_unique<engine::DefaultPtpnRule>(engine::PreemptionMode::Resume)
+                           : make_single_rule(policy, net, trace);
             def->set_tie_mode(net.tie_mode());
             auto composite =
                 std::make_unique<CompositeCoreSchedulerRule>(net, *trace, std::move(by_core), std::move(def));

@@ -94,7 +94,7 @@ TEST(Stage2SchedulersAndLocksTest, EdfAndFifoWithOffsetAndJitter)
     ASSERT_NE(edf_a, nullptr);
     ASSERT_NE(edf_b, nullptr);
     EXPECT_EQ(edf_a->wcrt.value, 4);
-    EXPECT_EQ(edf_a->bcrt.value, 2);
+    EXPECT_EQ(edf_a->bcrt.value, 3);
     EXPECT_TRUE(edf_a->wcrt_exact);
     EXPECT_EQ(edf_b->wcrt.value, 2);
     EXPECT_EQ(edf_b->bcrt.value, 2);
