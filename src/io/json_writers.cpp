@@ -175,6 +175,37 @@ std::string join_strings(const std::vector<std::string> &values, std::string_vie
 std::string describe_segments(const tdg::TaskSpec &task)
 {
     std::ostringstream out;
+    if (task.uses_explicit_segments())
+    {
+        for (std::size_t i = 0; i < task.segments.size(); ++i)
+        {
+            if (i > 0)
+            {
+                out << " | ";
+            }
+            const tdg::TaskSegment &step = task.segments[i];
+            switch (step.kind)
+            {
+            case tdg::SegmentKind::Compute:
+                out << "compute [" << step.min << ", " << step.max << "]";
+                break;
+            case tdg::SegmentKind::Suspend:
+                out << "suspend [" << step.min << ", " << step.max << "]";
+                break;
+            case tdg::SegmentKind::Acquire:
+                out << "acquire " << step.lock;
+                break;
+            case tdg::SegmentKind::Release:
+                out << "release " << step.lock;
+                break;
+            case tdg::SegmentKind::Unknown:
+            default:
+                out << "unknown";
+                break;
+            }
+        }
+        return out.str();
+    }
     const std::size_t locks = task.locks.size();
     for (std::size_t i = 0; i < task.time.size(); ++i)
     {
@@ -370,10 +401,13 @@ std::string format_metrics_json(const verify::MetricsReport &report)
     out << "  \"peak_kept_suspension_dims\": " << report.peak_kept_suspension_dims << ",\n";
     out << "  \"states_with_projected_suspension\": " << report.states_with_projected_suspension << ",\n";
     out << "  \"recovery_cost\": " << report.recovery_cost << ",\n";
+    if (!report.time_unit.empty())
+    {
+        out << "  \"time_unit\": \"" << json_escape(report.time_unit) << "\",\n";
+    }
     out << "  \"bounded\": " << (report.bounded ? "true" : "false") << ",\n";
     out << "  \"schedulable\": ";
-    if (!report.deadlock_analysis_certified ||
-        (report.periodic_certification && report.schedulability == verify::Schedulability::Unknown))
+    if (report.schedulability == verify::Schedulability::Unknown)
     {
         out << "null";
     }
@@ -450,6 +484,12 @@ std::string format_metrics_json(const verify::MetricsReport &report)
         }
         out << "      \"bcrt\": " << time_json(t.bcrt) << ",\n";
         out << "      \"jitter\": " << time_json(t.jitter) << ",\n";
+        if (t.has_max_response_jitter)
+        {
+            out << "      \"max_response_jitter\": " << t.max_response_jitter << ",\n";
+            out << "      \"jitter_verdict\": \"" << verify::deadline_verdict_to_string(t.jitter_verdict) << "\",\n";
+            out << "      \"jitter_violated\": " << (t.jitter_violated ? "true" : "false") << ",\n";
+        }
         out << "      \"worst_interference\": " << time_json(t.worst_interference) << ",\n";
         out << "      \"worst_blocking\": " << time_json(t.worst_blocking) << ",\n";
         out << "      \"worst_initial_wait\": " << time_json(t.worst_initial_wait) << ",\n";
@@ -742,6 +782,10 @@ std::string format_telemetry_json(const verify::MetricsReport &report)
     j["peak_kept_suspension_dims"] = report.peak_kept_suspension_dims;
     j["states_with_projected_suspension"] = report.states_with_projected_suspension;
     j["recovery_cost"] = report.recovery_cost;
+    if (!report.time_unit.empty())
+    {
+        j["time_unit"] = report.time_unit;
+    }
 
     j["timing_ms"] = {
         {"scg_build_ms", report.scg_build_ms},
@@ -902,19 +946,18 @@ bool write_telemetry_json(const verify::MetricsReport &report, const std::string
 std::string format_wcet_json(const tdg::Graph &graph)
 {
     nlohmann::json wcet = nlohmann::json::object();
+    if (!graph.platform.time_unit.empty())
+    {
+        wcet["time_unit"] = graph.platform.time_unit;
+    }
     wcet["tasks"] = nlohmann::json::array();
 
     bool all_certified = true;
     std::size_t task_id = 0;
     for (const tdg::TaskSpec *task : graph.tasks())
     {
-        long long wcet_lo = 0;
-        long long wcet_hi = 0;
-        for (const tdg::TimeSegment &seg : task->time)
-        {
-            wcet_lo += seg.min;
-            wcet_hi += seg.max;
-        }
+        const long long wcet_lo = task->compute_bcet();
+        const long long wcet_hi = task->compute_wcet();
         const std::string kind = task->wcet.kind.empty() ? std::string("model") : task->wcet.kind;
         all_certified = all_certified && kind == "certified";
         wcet["tasks"].push_back({
@@ -922,7 +965,7 @@ std::string format_wcet_json(const tdg::Graph &graph)
             {"name", task->id},
             {"wcet", wcet_hi},
             {"interval", nlohmann::json::array({wcet_lo, wcet_hi})},
-            {"segments", task->time.size()},
+            {"segments", task->compute_segment_count()},
             {"wcet_kind", kind},
             {"wcet_method", task->wcet.method},
             {"wcet_artifact", task->wcet.artifact},
@@ -953,7 +996,28 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
     std::ostringstream out;
     const std::string policy = policy_override.empty() ? tdg::to_string(graph.policy) : std::string(policy_override);
     out << "model: " << graph.platform.num_cpus << " core(s), cores_per_cpu " << graph.platform.cores_per_cpu
-        << ", policy " << policy << ", tie " << tie_mode << "\n";
+        << ", policy " << policy << ", tie " << tie_mode;
+    if (!graph.platform.time_unit.empty())
+    {
+        out << ", time_unit " << graph.platform.time_unit;
+    }
+    if (graph.platform.preemption_cost > 0)
+    {
+        out << ", preemption_cost " << graph.platform.preemption_cost;
+    }
+    if (graph.platform.has_overrun_policy || graph.platform.queue_depth.has_value())
+    {
+        const tdg::OverrunPolicy display_overrun =
+            graph.platform.has_overrun_policy
+                ? graph.platform.overrun_policy
+                : (graph.platform.queue_depth.value_or(1) > 1 ? tdg::OverrunPolicy::Queue : tdg::OverrunPolicy::Drop);
+        out << ", overrun " << tdg::to_string(display_overrun);
+        if (graph.platform.queue_depth.has_value())
+        {
+            out << "(depth=" << *graph.platform.queue_depth << ")";
+        }
+    }
+    out << "\n";
     if (!graph.core_policies.empty())
     {
         std::vector<std::pair<int, tdg::SchedulePolicy>> sorted_cp(graph.core_policies.begin(),
@@ -1034,13 +1098,27 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         {
             out << ", preemptible=" << (*task->preemptible ? "true" : "false");
         }
+        const int eff_pcost = graph.effective_preemption_cost(*task);
+        if (eff_pcost > 0)
+        {
+            out << ", preemption_cost=" << eff_pcost;
+        }
         out << "\n";
         if (task->deadline > 0)
         {
             out << "    deadline " << task->deadline << " (relative to release)\n";
         }
-        out << "    execution: " << describe_segments(*task) << " (" << task->time.size()
-            << (task->time.size() == 1 ? " segment" : " segments") << ")\n";
+        if (task->max_response_jitter.has_value())
+        {
+            out << "    max_response_jitter " << *task->max_response_jitter << "\n";
+        }
+        if (task->max_suspension.has_value())
+        {
+            out << "    max_suspension " << *task->max_suspension << "\n";
+        }
+        const std::size_t seg_count = task->uses_explicit_segments() ? task->segments.size() : task->time.size();
+        out << "    execution: " << describe_segments(*task) << " (" << seg_count
+            << (seg_count == 1 ? " segment" : " segments") << ")\n";
     }
 
     out << "\nreleases\n";
@@ -1231,14 +1309,24 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
             std::vector<std::string> users;
             for (const tdg::TaskSpec *task : tasks)
             {
-                if (std::find(task->locks.begin(), task->locks.end(), lock) != task->locks.end())
+                const auto used = task->used_locks();
+                if (std::find(used.begin(), used.end(), lock) != used.end())
                 {
                     users.push_back(task->id);
                 }
             }
             std::sort(users.begin(), users.end());
-            out << "  " << lock << ": used by " << join_strings(users, ", ")
-                << " (critical sections are the odd-indexed execution segments)\n";
+            const tdg::LockKind kind = graph.lock_kind_of(lock);
+            const char *kind_label = kind == tdg::LockKind::Spin
+                                         ? "spin"
+                                         : (kind == tdg::LockKind::Semaphore ? "semaphore" : "mutex");
+            out << "  " << lock << ": used by " << join_strings(users, ", ") << " (" << kind_label;
+            if (kind == tdg::LockKind::Semaphore)
+            {
+                out << ", capacity=" << graph.lock_capacity_of(lock)
+                    << ", init=" << graph.lock_initial_tokens_of(lock);
+            }
+            out << ")\n";
         }
     }
 
@@ -1335,6 +1423,8 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
 
     std::vector<std::string> local_deadlocks;
     nlohmann::json deadline_misses = nlohmann::json::array();
+    nlohmann::json jitter_violations = nlohmann::json::array();
+    nlohmann::json suspension_violations = nlohmann::json::array();
     nlohmann::json task_results = nlohmann::json::array();
     nlohmann::json chain_results = nlohmann::json::array();
 
@@ -1394,6 +1484,12 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
             entry["verdict"] = verify::deadline_verdict_to_string(task.verdict);
             entry["slack"] = task.slack.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.slack.value);
         }
+        if (task.has_max_response_jitter)
+        {
+            entry["max_response_jitter"] = task.max_response_jitter;
+            entry["jitter"] = task.jitter.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.jitter.value);
+            entry["jitter_verdict"] = verify::deadline_verdict_to_string(task.jitter_verdict);
+        }
         if (report.response_task.empty() && !task.worst_case_path.empty() &&
             (!task.has_deadline || task.wcrt_capped || task.verdict == verify::DeadlineVerdict::Misses))
         {
@@ -1440,6 +1536,25 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
                 miss["witness"] = task.worst_case_path;
             }
             deadline_misses.push_back(std::move(miss));
+        }
+        if (task.has_max_response_jitter && task.jitter_verdict == verify::DeadlineVerdict::Misses)
+        {
+            jitter_violations.push_back({
+                {"task", task.name},
+                {"max_response_jitter", task.max_response_jitter},
+                {"jitter", task.jitter.infinite ? nlohmann::json(nullptr) : nlohmann::json(task.jitter.value)},
+            });
+        }
+        if (task.has_max_suspension_bound && task.suspension.evaluated &&
+            task.suspension.verdict == verify::SuspensionVerdict::Violated)
+        {
+            suspension_violations.push_back({
+                {"task", task.name},
+                {"max_suspension", task.suspension.threshold},
+                {"max_continuous_lb",
+                 task.suspension.has_max_continuous_lb ? nlohmann::json(task.suspension.max_continuous_lb)
+                                                       : nlohmann::json(nullptr)},
+            });
         }
     }
 
@@ -1520,6 +1635,14 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     {
         counterexample_kind = "deadline";
     }
+    else if (!jitter_violations.empty())
+    {
+        counterexample_kind = "jitter";
+    }
+    else if (!suspension_violations.empty())
+    {
+        counterexample_kind = "suspension";
+    }
 
     const bool truncated = result.max_states_truncated || result.horizon_truncated || !result.budget_reason.empty();
 
@@ -1553,17 +1676,27 @@ void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify
     analysis["peak_kept_suspension_dims"] = report.peak_kept_suspension_dims;
     analysis["states_with_projected_suspension"] = report.states_with_projected_suspension;
     analysis["recovery_cost"] = report.recovery_cost;
+    if (!report.time_unit.empty())
+    {
+        analysis["time_unit"] = report.time_unit;
+    }
     analysis["deadlock"] = report.response_task.empty() ? nlohmann::json(deadlock) : nlohmann::json(nullptr);
     analysis["deadlock_states"] =
         report.response_task.empty() ? nlohmann::json(report.deadlock_states.size()) : nlohmann::json(nullptr);
-    const bool schedulability_known =
-        report.deadlock_analysis_certified &&
-        (!report.periodic_certification || report.schedulability != verify::Schedulability::Unknown);
+    const bool schedulability_known = report.schedulability != verify::Schedulability::Unknown;
     analysis["schedulable"] = schedulability_known ? nlohmann::json(report.schedulable) : nlohmann::json(nullptr);
     analysis["schedulability"] = verify::schedulability_to_string(report.schedulability);
     analysis["local_deadlocks"] =
         report.response_task.empty() ? nlohmann::json(local_deadlocks) : nlohmann::json(nullptr);
     analysis["deadline_misses"] = std::move(deadline_misses);
+    if (!jitter_violations.empty())
+    {
+        analysis["jitter_violations"] = std::move(jitter_violations);
+    }
+    if (!suspension_violations.empty())
+    {
+        analysis["suspension_violations"] = std::move(suspension_violations);
+    }
     analysis["tasks"] = std::move(task_results);
     if (!chain_results.empty())
     {

@@ -132,6 +132,8 @@ std::string lock_type_tag(const tdg::Graph &graph, const std::string &lock_name)
         return "[M]";
     case tdg::LockKind::Spin:
         return "[S]";
+    case tdg::LockKind::Semaphore:
+        return "[Sem]";
     case tdg::LockKind::Unknown:
     default:
         return "[?]";
@@ -192,7 +194,34 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
     }
 
     std::ostringstream line3;
-    if (task.time.empty())
+    if (task.uses_explicit_segments())
+    {
+        for (std::size_t i = 0; i < task.segments.size(); ++i)
+        {
+            if (i > 0)
+            {
+                line3 << ", ";
+            }
+            const tdg::TaskSegment &s = task.segments[i];
+            if (s.kind == tdg::SegmentKind::Compute)
+            {
+                line3 << "exec=[" << s.min << ", " << s.max << "]";
+            }
+            else if (s.kind == tdg::SegmentKind::Suspend)
+            {
+                line3 << "susp=[" << s.min << ", " << s.max << "]";
+            }
+            else if (s.kind == tdg::SegmentKind::Acquire)
+            {
+                line3 << "acq:" << s.lock;
+            }
+            else if (s.kind == tdg::SegmentKind::Release)
+            {
+                line3 << "rel:" << s.lock;
+            }
+        }
+    }
+    else if (task.time.empty())
     {
         line3 << "time=pending";
     }
@@ -210,9 +239,10 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
 
     std::string label = escape_mermaid_label(line1.str()) + "\\n" + escape_mermaid_label(line2.str()) + "\\n" +
                         escape_mermaid_label(line3.str());
-    if (!task.locks.empty())
+    const auto used_locks = task.used_locks();
+    if (!used_locks.empty())
     {
-        label += "\\n" + escape_mermaid_label("locks=" + format_locks(graph, task.locks));
+        label += "\\n" + escape_mermaid_label("locks=" + format_locks(graph, used_locks));
     }
     return label;
 }

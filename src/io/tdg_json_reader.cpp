@@ -1,6 +1,7 @@
 #include "io/tdg_json_reader.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -175,6 +176,74 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 return fail_schema("'configuration.task_place_capacity' must be an integer",
                                    "config:task_place_capacity", "set task_place_capacity to a positive integer");
             }
+            graph.platform.has_task_place_capacity = true;
+        }
+        if (cfg.contains("overrun_policy"))
+        {
+            if (!cfg["overrun_policy"].is_string())
+            {
+                return fail_schema("'configuration.overrun_policy' must be a string", "config:overrun_policy",
+                                   "set overrun_policy to \"drop\", \"queue\", or \"abort\"");
+            }
+            graph.platform.has_overrun_policy = true;
+            graph.platform.raw_overrun_policy = cfg["overrun_policy"].get<std::string>();
+            graph.platform.overrun_policy = tdg::parse_overrun_policy(graph.platform.raw_overrun_policy);
+        }
+        if (cfg.contains("queue_depth"))
+        {
+            int qd = 0;
+            if (!checked_int(cfg["queue_depth"], qd))
+            {
+                return fail_schema("'configuration.queue_depth' must be an integer", "config:queue_depth",
+                                   "set queue_depth to a positive integer");
+            }
+            graph.platform.queue_depth = qd;
+        }
+        if (cfg.contains("preemption_cost") || cfg.contains("recovery_cost"))
+        {
+            int pcost = 0;
+            int rcost = 0;
+            if (cfg.contains("preemption_cost"))
+            {
+                if (!checked_int(cfg["preemption_cost"], pcost))
+                {
+                    return fail_schema("'configuration.preemption_cost' must be an integer", "config:preemption_cost",
+                                       "set preemption_cost to a non-negative integer");
+                }
+            }
+            if (cfg.contains("recovery_cost"))
+            {
+                if (!checked_int(cfg["recovery_cost"], rcost))
+                {
+                    return fail_schema("'configuration.recovery_cost' must be an integer", "config:preemption_cost",
+                                       "set recovery_cost to a non-negative integer");
+                }
+            }
+            if (cfg.contains("preemption_cost") && cfg.contains("recovery_cost") && pcost != rcost)
+            {
+                return fail_schema("'configuration.preemption_cost' and 'configuration.recovery_cost' disagree",
+                                   "config:preemption_cost", "specify only preemption_cost (or matching values)");
+            }
+            graph.platform.preemption_cost = cfg.contains("preemption_cost") ? pcost : rcost;
+        }
+        if (cfg.contains("tie_mode"))
+        {
+            if (!cfg["tie_mode"].is_string())
+            {
+                return fail_schema("'configuration.tie_mode' must be a string", "config:tie_mode",
+                                   "set tie_mode to \"fifo\" or \"arbitrary\"");
+            }
+            graph.platform.raw_tie_mode = cfg["tie_mode"].get<std::string>();
+            graph.platform.tie_mode = tdg::parse_tdg_tie_mode(graph.platform.raw_tie_mode);
+        }
+        if (cfg.contains("time_unit"))
+        {
+            if (!cfg["time_unit"].is_string())
+            {
+                return fail_schema("'configuration.time_unit' must be a string", "config:time_unit",
+                                   "set time_unit to one of ns, us, ms, s, cycles, ticks");
+            }
+            graph.platform.time_unit = cfg["time_unit"].get<std::string>();
         }
         if (cfg.contains("policy"))
         {
@@ -210,12 +279,30 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                     }
                     tdg::ResourceSpec res;
                     res.id = lock["id"].get<std::string>();
+                    if (lock.contains("capacity"))
+                    {
+                        if (!checked_int(lock["capacity"], res.capacity))
+                        {
+                            return fail_schema("'configuration.shared_locks[].capacity' must be an integer",
+                                               "lock:" + res.id, "set capacity to a positive integer");
+                        }
+                    }
+                    if (lock.contains("initial_tokens"))
+                    {
+                        int init_tok = 0;
+                        if (!checked_int(lock["initial_tokens"], init_tok))
+                        {
+                            return fail_schema("'configuration.shared_locks[].initial_tokens' must be an integer",
+                                               "lock:" + res.id, "set initial_tokens to an integer in [0, capacity]");
+                        }
+                        res.initial_tokens = init_tok;
+                    }
                     if (lock.contains("kind"))
                     {
                         if (!lock["kind"].is_string())
                         {
                             return fail_schema("'configuration.shared_locks[].kind' must be a string", "lock:" + res.id,
-                                               "use \"mutex\" or \"spin\"");
+                                               "use \"mutex\", \"spin\", or \"semaphore\"");
                         }
                         res.raw_kind = lock["kind"].get<std::string>();
                         if (res.raw_kind == "mutex")
@@ -226,6 +313,11 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                         {
                             res.kind = tdg::LockKind::Spin;
                         }
+                        else if (res.raw_kind == "semaphore" || res.raw_kind == "counting_semaphore" ||
+                                 res.raw_kind == "sem")
+                        {
+                            res.kind = tdg::LockKind::Semaphore;
+                        }
                         else
                         {
                             res.kind = tdg::LockKind::Unknown;
@@ -234,6 +326,10 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                     else
                     {
                         res.kind = tdg::lock_kind_from_name(res.id);
+                        if (res.kind == tdg::LockKind::Unknown && res.capacity > 1)
+                        {
+                            res.kind = tdg::LockKind::Semaphore;
+                        }
                     }
                     graph.shared_locks.push_back(res.id);
                     graph.resources.push_back(std::move(res));
@@ -261,12 +357,30 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 }
                 tdg::ResourceSpec res;
                 res.id = entry["id"].get<std::string>();
+                if (entry.contains("capacity"))
+                {
+                    if (!checked_int(entry["capacity"], res.capacity))
+                    {
+                        return fail_schema("'configuration.resources[].capacity' must be an integer", "lock:" + res.id,
+                                           "set capacity to a positive integer");
+                    }
+                }
+                if (entry.contains("initial_tokens"))
+                {
+                    int init_tok = 0;
+                    if (!checked_int(entry["initial_tokens"], init_tok))
+                    {
+                        return fail_schema("'configuration.resources[].initial_tokens' must be an integer",
+                                           "lock:" + res.id, "set initial_tokens to an integer in [0, capacity]");
+                    }
+                    res.initial_tokens = init_tok;
+                }
                 if (entry.contains("kind"))
                 {
                     if (!entry["kind"].is_string())
                     {
                         return fail_schema("'configuration.resources[].kind' must be a string", "lock:" + res.id,
-                                           "use \"mutex\" or \"spin\"");
+                                           "use \"mutex\", \"spin\", or \"semaphore\"");
                     }
                     res.raw_kind = entry["kind"].get<std::string>();
                     if (res.raw_kind == "mutex")
@@ -277,6 +391,11 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                     {
                         res.kind = tdg::LockKind::Spin;
                     }
+                    else if (res.raw_kind == "semaphore" || res.raw_kind == "counting_semaphore" ||
+                             res.raw_kind == "sem")
+                    {
+                        res.kind = tdg::LockKind::Semaphore;
+                    }
                     else
                     {
                         res.kind = tdg::LockKind::Unknown;
@@ -285,6 +404,10 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 else
                 {
                     res.kind = tdg::lock_kind_from_name(res.id);
+                    if (res.kind == tdg::LockKind::Unknown && res.capacity > 1)
+                    {
+                        res.kind = tdg::LockKind::Semaphore;
+                    }
                 }
                 graph.shared_locks.push_back(res.id);
                 graph.resources.push_back(std::move(res));
@@ -658,14 +781,264 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                     }
                     task.has_priority = true;
                 }
-                if (node_json.contains("deadline"))
+                if (node_json.contains("deadline") || node_json.contains("relative_deadline"))
                 {
-                    if (!checked_int(node_json["deadline"], task.deadline))
+                    int dl = 0;
+                    int rdl = 0;
+                    if (node_json.contains("deadline"))
                     {
-                        return fail_schema("node '" + id + "' field 'deadline' must be an integer", "task:" + id,
-                                           "set deadline to a non-negative integer");
+                        if (!checked_int(node_json["deadline"], dl))
+                        {
+                            return fail_schema("node '" + id + "' field 'deadline' must be an integer", "task:" + id,
+                                               "set deadline to a non-negative integer");
+                        }
                     }
+                    if (node_json.contains("relative_deadline"))
+                    {
+                        if (!checked_int(node_json["relative_deadline"], rdl))
+                        {
+                            return fail_schema("node '" + id + "' field 'relative_deadline' must be an integer",
+                                               "task:" + id, "set relative_deadline to a non-negative integer");
+                        }
+                    }
+                    if (node_json.contains("deadline") && node_json.contains("relative_deadline") && dl != rdl)
+                    {
+                        return fail_schema("node '" + id + "' specifies conflicting 'deadline' and 'relative_deadline'",
+                                           "task:" + id, "specify only relative_deadline (or matching values)");
+                    }
+                    task.deadline = node_json.contains("relative_deadline") ? rdl : dl;
                     task.has_deadline = true;
+                }
+                if (node_json.contains("preemption_cost") || node_json.contains("recovery_cost"))
+                {
+                    int pc = 0;
+                    int rc = 0;
+                    if (node_json.contains("preemption_cost") && !checked_int(node_json["preemption_cost"], pc))
+                    {
+                        return fail_schema("node '" + id + "' field 'preemption_cost' must be an integer", "task:" + id,
+                                           "set preemption_cost to a non-negative integer");
+                    }
+                    if (node_json.contains("recovery_cost") && !checked_int(node_json["recovery_cost"], rc))
+                    {
+                        return fail_schema("node '" + id + "' field 'recovery_cost' must be an integer", "task:" + id,
+                                           "set recovery_cost to a non-negative integer");
+                    }
+                    if (node_json.contains("preemption_cost") && node_json.contains("recovery_cost") && pc != rc)
+                    {
+                        return fail_schema(
+                            "node '" + id + "' specifies conflicting 'preemption_cost' and 'recovery_cost'",
+                            "task:" + id, "specify only preemption_cost (or matching values)");
+                    }
+                    task.preemption_cost = node_json.contains("preemption_cost") ? pc : rc;
+                }
+                if (node_json.contains("max_response_jitter") || node_json.contains("max_jitter"))
+                {
+                    int mj1 = 0;
+                    int mj2 = 0;
+                    if (node_json.contains("max_response_jitter") &&
+                        !checked_int(node_json["max_response_jitter"], mj1))
+                    {
+                        return fail_schema("node '" + id + "' field 'max_response_jitter' must be an integer",
+                                           "task:" + id, "set max_response_jitter to a non-negative integer");
+                    }
+                    if (node_json.contains("max_jitter") && !checked_int(node_json["max_jitter"], mj2))
+                    {
+                        return fail_schema("node '" + id + "' field 'max_jitter' must be an integer", "task:" + id,
+                                           "set max_jitter to a non-negative integer");
+                    }
+                    if (node_json.contains("max_response_jitter") && node_json.contains("max_jitter") && mj1 != mj2)
+                    {
+                        return fail_schema(
+                            "node '" + id + "' specifies conflicting 'max_response_jitter' and 'max_jitter'",
+                            "task:" + id, "specify only max_response_jitter");
+                    }
+                    task.max_response_jitter = node_json.contains("max_response_jitter") ? mj1 : mj2;
+                }
+                if (node_json.contains("max_suspension") || node_json.contains("max_suspension_threshold"))
+                {
+                    double ms1 = 0.0;
+                    double ms2 = 0.0;
+                    if (node_json.contains("max_suspension"))
+                    {
+                        const auto &j = node_json["max_suspension"];
+                        if (j.is_boolean() || !j.is_number())
+                        {
+                            return fail_schema("node '" + id + "' field 'max_suspension' must be a number",
+                                               "task:" + id, "set max_suspension to a non-negative number");
+                        }
+                        ms1 = j.get<double>();
+                    }
+                    if (node_json.contains("max_suspension_threshold"))
+                    {
+                        const auto &j = node_json["max_suspension_threshold"];
+                        if (j.is_boolean() || !j.is_number())
+                        {
+                            return fail_schema("node '" + id + "' field 'max_suspension_threshold' must be a number",
+                                               "task:" + id, "set max_suspension_threshold to a non-negative number");
+                        }
+                        ms2 = j.get<double>();
+                    }
+                    if (node_json.contains("max_suspension") && node_json.contains("max_suspension_threshold") &&
+                        std::fabs(ms1 - ms2) > 1e-12)
+                    {
+                        return fail_schema(
+                            "node '" + id + "' specifies conflicting 'max_suspension' and 'max_suspension_threshold'",
+                            "task:" + id, "specify only max_suspension (or matching values)");
+                    }
+                    task.max_suspension = node_json.contains("max_suspension") ? ms1 : ms2;
+                }
+                if (node_json.contains("overrun_policy"))
+                {
+                    if (!node_json["overrun_policy"].is_string())
+                    {
+                        return fail_schema("node '" + id + "' field 'overrun_policy' must be a string", "task:" + id,
+                                           "set overrun_policy to \"drop\", \"queue\", or \"abort\"");
+                    }
+                    task.raw_overrun_policy = node_json["overrun_policy"].get<std::string>();
+                    task.overrun_policy = tdg::parse_overrun_policy(task.raw_overrun_policy);
+                }
+                if (node_json.contains("queue_depth"))
+                {
+                    int qd = 0;
+                    if (!checked_int(node_json["queue_depth"], qd))
+                    {
+                        return fail_schema("node '" + id + "' field 'queue_depth' must be an integer", "task:" + id,
+                                           "set queue_depth to a positive integer");
+                    }
+                    task.queue_depth = qd;
+                }
+                if (node_json.contains("segments"))
+                {
+                    if (!node_json["segments"].is_array())
+                    {
+                        return fail_schema("node '" + id + "' field 'segments' must be an array", "task:" + id,
+                                           "provide explicit task steps as an array of segment objects");
+                    }
+                    for (const auto &step_json : node_json["segments"])
+                    {
+                        if (!step_json.is_object())
+                        {
+                            return fail_schema("node '" + id + "' entries in 'segments' must be objects", "task:" + id,
+                                               "use {\"kind\": \"compute|suspend|acquire|release\", ...}");
+                        }
+                        tdg::TaskSegment step;
+                        const char *kind_key = step_json.contains("kind")
+                                                   ? "kind"
+                                                   : (step_json.contains("type") ? "type" : nullptr);
+                        if (kind_key != nullptr)
+                        {
+                            if (!step_json[kind_key].is_string())
+                            {
+                                return fail_schema("node '" + id + "' segment 'kind' must be a string", "task:" + id,
+                                                   "use \"compute\", \"suspend\", \"acquire\", or \"release\"");
+                            }
+                            step.raw_kind = step_json[kind_key].get<std::string>();
+                            if (step.raw_kind == "compute" || step.raw_kind == "exec")
+                            {
+                                step.kind = tdg::SegmentKind::Compute;
+                            }
+                            else if (step.raw_kind == "suspend" || step.raw_kind == "io" || step.raw_kind == "wait" ||
+                                     step.raw_kind == "sleep")
+                            {
+                                step.kind = tdg::SegmentKind::Suspend;
+                            }
+                            else if (step.raw_kind == "acquire" || step.raw_kind == "lock")
+                            {
+                                step.kind = tdg::SegmentKind::Acquire;
+                            }
+                            else if (step.raw_kind == "release" || step.raw_kind == "unlock")
+                            {
+                                step.kind = tdg::SegmentKind::Release;
+                            }
+                            else
+                            {
+                                step.kind = tdg::SegmentKind::Unknown;
+                            }
+                        }
+                        else if (step_json.contains("min") || step_json.contains("max") || step_json.contains("time"))
+                        {
+                            step.kind = tdg::SegmentKind::Compute;
+                            step.raw_kind = "compute";
+                        }
+                        else
+                        {
+                            return fail_schema("node '" + id + "' segment requires 'kind'", "task:" + id,
+                                               "use \"compute\", \"suspend\", \"acquire\", or \"release\"");
+                        }
+
+                        if (step.kind == tdg::SegmentKind::Compute || step.kind == tdg::SegmentKind::Suspend)
+                        {
+                            if (step_json.contains("time"))
+                            {
+                                const auto &tarr = step_json["time"];
+                                if (!tarr.is_array() || tarr.size() != 2 || !checked_int(tarr[0], step.min) ||
+                                    !checked_int(tarr[1], step.max))
+                                {
+                                    return fail_schema("node '" + id + "' segment 'time' must be [min, max] integers",
+                                                       "task:" + id, "use [min, max] integer bounds");
+                                }
+                            }
+                            else if (step_json.contains("min") && step_json.contains("max"))
+                            {
+                                if (!checked_int(step_json["min"], step.min) ||
+                                    !checked_int(step_json["max"], step.max))
+                                {
+                                    return fail_schema("node '" + id + "' segment 'min' and 'max' must be integers",
+                                                       "task:" + id, "use integer min/max bounds");
+                                }
+                            }
+                            else
+                            {
+                                return fail_schema("node '" + id + "' timed segment requires 'min'/'max' or 'time'",
+                                                   "task:" + id, "provide {\"min\": a, \"max\": b} or {\"time\": [a, b]}");
+                            }
+                            if (step.kind == tdg::SegmentKind::Compute)
+                            {
+                                if (step_json.contains("preemptible"))
+                                {
+                                    if (!step_json["preemptible"].is_boolean())
+                                    {
+                                        return fail_schema("node '" + id + "' segment 'preemptible' must be boolean",
+                                                           "task:" + id, "set preemptible to true or false");
+                                    }
+                                    step.preemptible = step_json["preemptible"].get<bool>();
+                                }
+                                if (step_json.contains("priority"))
+                                {
+                                    int sp = 0;
+                                    if (!checked_int(step_json["priority"], sp))
+                                    {
+                                        return fail_schema("node '" + id + "' segment 'priority' must be integer",
+                                                           "task:" + id, "set priority to an integer");
+                                    }
+                                    step.priority = sp;
+                                }
+                            }
+                        }
+                        else if (step.kind == tdg::SegmentKind::Acquire || step.kind == tdg::SegmentKind::Release)
+                        {
+                            const char *lk_key = step_json.contains("lock")
+                                                     ? "lock"
+                                                     : (step_json.contains("resource") ? "resource" : nullptr);
+                            if (lk_key == nullptr || !step_json[lk_key].is_string())
+                            {
+                                return fail_schema("node '" + id + "' acquire/release segment requires string 'lock'",
+                                                   "task:" + id, "provide {\"kind\": \"acquire\", \"lock\": \"...\"}");
+                            }
+                            step.lock = step_json[lk_key].get<std::string>();
+                            if (step.kind == tdg::SegmentKind::Acquire && step_json.contains("priority"))
+                            {
+                                int sp = 0;
+                                if (!checked_int(step_json["priority"], sp))
+                                {
+                                    return fail_schema("node '" + id + "' acquire segment 'priority' must be integer",
+                                                       "task:" + id, "set priority to an integer");
+                                }
+                                step.priority = sp;
+                            }
+                        }
+                        task.segments.push_back(std::move(step));
+                    }
                 }
                 if (node_json.contains("allowed_cores"))
                 {
@@ -910,6 +1283,8 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
         graph.policy = *options.policy_override;
         graph.has_policy = true;
         graph.raw_policy = tdg::to_string(*options.policy_override);
+        graph.core_policies.clear();
+        graph.raw_core_policies.clear();
     }
 
     if (options.validate)

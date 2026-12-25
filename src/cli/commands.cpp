@@ -159,8 +159,8 @@ class AnalyzeCommand final : public CommandHandler
                          "Fixed preemptible recovery service cost delta per true preemption resumption")
             ->check(CLI::NonNegativeNumber);
         app_->add_option("--horizon", time_horizon_, "WCRT time horizon bound")->check(CLI::NonNegativeNumber);
-        app_->add_option("--tie", tie_mode_, "Equal-priority tie handling: fifo or arbitrary")
-            ->check(CLI::IsMember({"fifo", "arbitrary"}));
+        tie_opt_ = app_->add_option("--tie", tie_mode_, "Equal-priority tie handling: fifo or arbitrary")
+                       ->check(CLI::IsMember({"fifo", "arbitrary"}));
         app_->add_flag("--no-exact-wcrt", no_exact_wcrt_, "Disable completion observation; use dwell-DP WCRT bounds");
         app_->add_flag("--stop-on-miss", stop_on_miss_, "Stop exploration on the first certified miss or deadlock");
         app_->add_option("--timeout", timeout_seconds_, "Exploration wall-clock budget (seconds)")
@@ -262,6 +262,7 @@ class AnalyzeCommand final : public CommandHandler
         opts.canonicalization = parse_canonicalization_flag(canonicalization_);
         opts.reduction = parse_reduction_flag(reduction_);
         opts.tie_mode = petri::parse_tie_mode(tie_mode_);
+        opts.tie_mode_explicit = (tie_opt_ != nullptr && tie_opt_->count() > 0);
         opts.extrapolation = extrapolation_;
         opts.project_suspension_clocks = !keep_suspension_clocks_;
         opts.check_max_suspension = check_max_suspension_ || max_suspension_threshold_.has_value() ||
@@ -385,6 +386,7 @@ class AnalyzeCommand final : public CommandHandler
     int recovery_cost_ = 0;
     std::optional<int> time_horizon_;
     std::string tie_mode_ = "fifo";
+    CLI::Option *tie_opt_ = nullptr;
     bool no_exact_wcrt_ = false;
     bool stop_on_miss_ = false;
     std::optional<double> timeout_seconds_;
@@ -500,8 +502,8 @@ class InspectCommand final : public CommandHandler
                 policy_override_ = parse_policy_flag(v);
                 return v;
             });
-        app_->add_option("--tie", tie_mode_, "Equal-priority tie handling (fifo or arbitrary)")
-            ->check(CLI::IsMember({"fifo", "arbitrary"}));
+        inspect_tie_opt_ = app_->add_option("--tie", tie_mode_, "Equal-priority tie handling (fifo or arbitrary)")
+                               ->check(CLI::IsMember({"fifo", "arbitrary"}));
         add_diagnostics_flags(app_, diagnostics_);
         return app_;
     }
@@ -550,10 +552,14 @@ class InspectCommand final : public CommandHandler
             return collector.exit_code();
         }
         const tdg::Graph &graph = loaded.value();
+        const std::string effective_tie_str =
+            (inspect_tie_opt_ != nullptr && inspect_tie_opt_->count() > 0)
+                ? tie_mode_
+                : (graph.platform.tie_mode.has_value() ? tdg::to_string(*graph.platform.tie_mode) : tie_mode_);
         const auto pending = tdg::collect_pending_measurements(graph);
         const std::string text = !pending.empty()
                                      ? io::format_pending_measurements_text(graph, pending, input_file_)
-                                     : io::format_tdg_description(graph, collector, tie_mode_, policy_str_);
+                                     : io::format_tdg_description(graph, collector, effective_tie_str, policy_str_);
 
         if (diagnostics != nullptr)
         {
@@ -573,6 +579,7 @@ class InspectCommand final : public CommandHandler
     std::string policy_str_;
     std::optional<tdg::SchedulePolicy> policy_override_;
     std::string tie_mode_ = "fifo";
+    CLI::Option *inspect_tie_opt_ = nullptr;
     DiagnosticsCliOptions diagnostics_;
 };
 
