@@ -94,14 +94,15 @@ add_library(ptpn_verify STATIC
 )
 target_link_libraries(ptpn_verify PUBLIC ptpn_passes PRIVATE highs::highs)
 
-# 8. Unified IO Codecs (strict firewall around nlohmann_json)
+# 8. Unified IO Codecs & Static-Analysis JSON Interface
 add_library(ptpn_io STATIC
   src/io/tdg_json_reader.cpp
+  src/io/static_analysis_json.cpp
   src/io/json_writers.cpp
   src/io/dot_writers.cpp
   src/io/mermaid_writer.cpp
 )
-target_link_libraries(ptpn_io PUBLIC ptpn_verify PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(ptpn_io PUBLIC ptpn_verify nlohmann_json::nlohmann_json)
 
 # Aggregate Library Target
 add_library(PTPN_core INTERFACE)

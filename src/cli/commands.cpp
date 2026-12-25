@@ -17,6 +17,7 @@
 #include "io/dot_writers.h"
 #include "io/json_writers.h"
 #include "io/mermaid_writer.h"
+#include "io/static_analysis_json.h"
 #include "io/tdg_json_reader.h"
 #include "model/ptpn/net.h"
 #include "model/tdg/policy.h"
@@ -189,6 +190,8 @@ class AnalyzeCommand final : public CommandHandler
         app_->add_option("--export-ptpn,--dot", export_ptpn_, "Write PTPN structure Graphviz DOT to PATH");
         app_->add_option("--export-scg,--scg-dot", export_scg_, "Write state-class reachability graph DOT to PATH");
         app_->add_option("--export-metrics,--metrics", export_metrics_, "Write performance metrics JSON to PATH");
+        app_->add_option("--export-report", export_report_,
+                         "Write dedicated static-analysis report JSON (schema ptpn.static-analysis v1) to PATH");
         app_->add_option("--export-telemetry", export_telemetry_, "Write detailed R3 telemetry JSON to PATH");
         app_->add_option("--ablate-target-task", ablate_target_task_,
                          "Run isolated DBM vs local-LP vs full-LP ablation on TASK");
@@ -219,11 +222,15 @@ class AnalyzeCommand final : public CommandHandler
 
     int execute(Diagnostics *diagnostics) override
     {
+        Diagnostics report_diagnostics;
+        Diagnostics *effective_diag =
+            diagnostics != nullptr ? diagnostics : (!export_report_.empty() ? &report_diagnostics : nullptr);
+
         io::TdgReadOptions read_opts;
         read_opts.allow_pending_time = false;
         read_opts.policy_override = policy_override_;
 
-        auto loaded = io::read_tdg_json_file(input_file_, read_opts, diagnostics);
+        auto loaded = io::read_tdg_json_file(input_file_, read_opts, effective_diag);
         if (!loaded)
         {
             if (diagnostics == nullptr)
@@ -244,8 +251,8 @@ class AnalyzeCommand final : public CommandHandler
             return emit_write_failure(diagnostics, "WCET JSON", export_wcet_);
         }
 
-        const bool force_analysis =
-            !export_scg_.empty() || !export_metrics_.empty() || !export_telemetry_.empty() || certify_periodic_;
+        const bool force_analysis = !export_scg_.empty() || !export_metrics_.empty() || !export_report_.empty() ||
+                                    !export_telemetry_.empty() || certify_periodic_;
         const bool run_analysis = force_analysis || !skip_analysis_;
         const bool need_ptpn = run_analysis || !export_ptpn_.empty();
         if (!need_ptpn)
@@ -255,9 +262,9 @@ class AnalyzeCommand final : public CommandHandler
 
         verify::AnalysisOptions opts;
         opts.run_analysis = run_analysis;
-        opts.compute_metrics = !export_metrics_.empty() || !export_telemetry_.empty() || diagnostics != nullptr ||
-                               !priority_wcrt_task_.empty() || !response_dominance_task_.empty() ||
-                               !ablate_target_task_.empty() || certify_periodic_;
+        opts.compute_metrics = !export_metrics_.empty() || !export_report_.empty() || !export_telemetry_.empty() ||
+                               diagnostics != nullptr || !priority_wcrt_task_.empty() ||
+                               !response_dominance_task_.empty() || !ablate_target_task_.empty() || certify_periodic_;
         opts.build_scg_graph = !export_scg_.empty();
         opts.canonicalization = parse_canonicalization_flag(canonicalization_);
         opts.reduction = parse_reduction_flag(reduction_);
@@ -322,7 +329,7 @@ class AnalyzeCommand final : public CommandHandler
             (void)verify::run_analysis_workflow(warm, warm_opts, nullptr);
         }
 
-        auto wf = verify::run_analysis_workflow(graph, opts, diagnostics);
+        auto wf = verify::run_analysis_workflow(graph, opts, effective_diag);
         if (!wf)
         {
             if (diagnostics == nullptr)
@@ -352,6 +359,11 @@ class AnalyzeCommand final : public CommandHandler
             !io::write_metrics_json(*result.report, export_metrics_))
         {
             return emit_write_failure(diagnostics, "metrics JSON", export_metrics_);
+        }
+        if (!export_report_.empty() && result.report.has_value() &&
+            !io::write_static_analysis_json(result, export_report_, effective_diag))
+        {
+            return emit_write_failure(diagnostics, "static analysis report JSON", export_report_);
         }
         if (!export_telemetry_.empty() && result.report.has_value() &&
             !io::write_telemetry_json(*result.report, export_telemetry_))
@@ -401,6 +413,7 @@ class AnalyzeCommand final : public CommandHandler
     std::string export_ptpn_;
     std::string export_scg_;
     std::string export_metrics_;
+    std::string export_report_;
     std::string export_telemetry_;
     std::string ablate_target_task_;
 };

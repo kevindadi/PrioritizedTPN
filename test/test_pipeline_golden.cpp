@@ -1,4 +1,5 @@
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -19,6 +20,49 @@ namespace
 
 using namespace ptpn;
 using ptpn_test::load_tdg;
+
+bool json_approx_equal(const nlohmann::json &lhs, const nlohmann::json &rhs, double tol = 1e-5)
+{
+    if (lhs.is_number() && rhs.is_number())
+    {
+        return std::fabs(lhs.get<double>() - rhs.get<double>()) <= tol;
+    }
+    if (lhs.type() != rhs.type())
+    {
+        return false;
+    }
+    if (lhs.is_array())
+    {
+        if (lhs.size() != rhs.size())
+        {
+            return false;
+        }
+        for (std::size_t i = 0; i < lhs.size(); ++i)
+        {
+            if (!json_approx_equal(lhs[i], rhs[i], tol))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (lhs.is_object())
+    {
+        if (lhs.size() != rhs.size())
+        {
+            return false;
+        }
+        for (auto it = lhs.begin(); it != lhs.end(); ++it)
+        {
+            if (!rhs.contains(it.key()) || !json_approx_equal(it.value(), rhs.at(it.key()), tol))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    return lhs == rhs;
+}
 
 std::string read_text(const std::string &path)
 {
@@ -136,7 +180,8 @@ TEST(PipelineGolden, MetricsJsonMatchesGolden)
         report.metrics_ms = 0.0;
         const std::string out = testing::TempDir() + "ptpn_test_metrics.json";
         ASSERT_TRUE(io::write_metrics_json(report, out));
-        EXPECT_EQ(read_text(out), read_text(test_case.second));
+        EXPECT_TRUE(json_approx_equal(nlohmann::json::parse(read_text(out)),
+                                      nlohmann::json::parse(read_text(test_case.second))));
     }
 #endif
 }

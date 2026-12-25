@@ -39,8 +39,9 @@ bool write_allocation_json(const verify::AllocationReport &report, const std::st
                                                            std::span<const tdg::PendingMeasurement> pending,
                                                            std::string_view source_label);
 
-// Attaches command `result` JSON objects onto `diagnostics` while keeping
-// <nlohmann/json.hpp> strictly encapsulated inside src/io/*.cpp.
+// Attaches command `result` JSON objects onto `diagnostics`. Callers that want
+// direct `nlohmann::ordered_json` / `to_json` ADL access should include
+// `"io/static_analysis_json.h"`; this header stays lightweight and string-only.
 void populate_check_diagnostics_result(Diagnostics &diagnostics, const tdg::Graph &graph);
 void populate_inspect_diagnostics_result(Diagnostics &diagnostics, std::string_view description);
 void populate_explain_diagnostics_result(Diagnostics &diagnostics, std::span<const DiagnosticCodeInfo> codes);

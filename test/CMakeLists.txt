@@ -31,6 +31,7 @@ add_executable(ptpn_test
   test_stage1_soundness.cpp
   test_stage2_schedulers_and_locks.cpp
   test_state_arena.cpp
+  test_static_analysis_json.cpp
   test_supp_exp1_mixed_preemption.cpp
   test_supp_exp2_max_suspension.cpp
   test_supp_exp3_decomposition_and_recovery.cpp
