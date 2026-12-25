@@ -43,21 +43,33 @@ std::unordered_map<std::string, int> compute_effective_priorities(const tdg::Gra
             any_dynamic_static = true;
         }
     }
+    for (const tdg::CoreSpec &cs : graph.platform.cores)
+    {
+        if (cs.policy.has_value() && computes_priorities(*cs.policy))
+        {
+            any_dynamic_static = true;
+        }
+    }
     if (!any_dynamic_static)
     {
         for (const tdg::TaskSpec *task : task_list)
         {
-            priorities.emplace(task->id, task->priority);
+            priorities.emplace(task->id, task->is_isr ? graph.effective_irq_priority(*task) : task->priority);
         }
         return priorities;
     }
 
-    // Group tasks that use RM/DM by their effective core policy so heterogeneous
-    // per-core policies compute RM/DM ranks cleanly alongside fixed/EDF cores.
+    // Group non-ISR tasks that use RM/DM by their effective core policy so heterogeneous
+    // per-core policies compute RM/DM ranks cleanly alongside fixed/EDF cores and ISRs.
     std::map<std::string, int> rm_dm_keys;
     std::vector<int> distinct_keys;
     for (const tdg::TaskSpec *task : task_list)
     {
+        if (task->is_isr)
+        {
+            priorities.emplace(task->id, graph.effective_irq_priority(*task));
+            continue;
+        }
         const tdg::SchedulePolicy eff = graph.policy_for_core(task->core);
         if (!computes_priorities(eff))
         {
@@ -99,6 +111,13 @@ tdg::Graph resolve_policy_priorities(const tdg::Graph &graph)
             any_rm_dm = true;
         }
     }
+    for (const tdg::CoreSpec &cs : graph.platform.cores)
+    {
+        if (cs.policy.has_value() && computes_priorities(*cs.policy))
+        {
+            any_rm_dm = true;
+        }
+    }
     if (!any_rm_dm)
     {
         return graph;
@@ -109,6 +128,10 @@ tdg::Graph resolve_policy_priorities(const tdg::Graph &graph)
     {
         if (auto *task = tdg::as_task(node))
         {
+            if (task->is_isr)
+            {
+                continue;
+            }
             if (const auto it = priorities.find(task->id); it != priorities.end())
             {
                 task->priority = it->second;

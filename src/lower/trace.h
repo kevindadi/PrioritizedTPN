@@ -44,6 +44,10 @@ struct TaskTrace
     int preemption_cost = 0;
     std::optional<int> max_response_jitter;
     std::optional<double> max_suspension;
+    bool is_isr = false;
+    int irq_priority = 0;
+    bool maskable = true;
+    bool nested = false;
     std::vector<std::string> locks;
 
     /// Primary entry place (first element of `entry_places`).
@@ -76,6 +80,10 @@ struct TaskTrace
     std::vector<TransitionId> suspend_transitions;
     // Transitions whose firing moves a job into exit_place.
     std::vector<TransitionId> completion_transitions;
+    // Transitions during which maskable interrupts are disabled on this core.
+    std::vector<TransitionId> irq_masked_transitions;
+    // Places where holding a token implies maskable interrupts are disabled (e.g. spin_lock_irqsave).
+    std::vector<PlaceId> irq_mask_hold_places;
 
     std::vector<LockSpanTrace> lock_spans;
 };
@@ -87,6 +95,45 @@ struct ChainTrace
     std::vector<std::string> tasks;
     int deadline = 0;
     bool has_deadline = false;
+    tdg::ChainSemantics semantics = tdg::ChainSemantics::Precedence;
+};
+
+/// Non-blocking shared-register / blackboard dataflow edge metadata.
+struct DataEdgeTrace
+{
+    std::string source;
+    std::string target;
+    int delay_min = 0;
+    int delay_max = 0;
+    std::optional<int> payload_bytes;
+    PlaceId tx_place = kInvalidPlace;
+    std::optional<TransitionId> commit_transition;
+};
+
+/// Bounded FIFO dataflow channel edge metadata.
+struct ChannelTrace
+{
+    std::string source;
+    std::string target;
+    PlaceId buffer_place = kInvalidPlace;
+    PlaceId tx_place = kInvalidPlace;
+    int buffer_size = 1;
+    int initial_tokens = 0;
+    int delay_min = 0;
+    int delay_max = 0;
+    bool drop_on_full = false;
+    std::optional<int> payload_bytes;
+};
+
+/// Per-core heterogeneous platform descriptor preserved in the trace.
+struct CoreTraceInfo
+{
+    int core = 0;
+    std::string type;
+    double speed = 1.0;
+    int capacity = 1;
+    int preemption_cost = 0;
+    tdg::SchedulePolicy policy = tdg::SchedulePolicy::Fixed;
 };
 
 // Complete semantic source-mapping produced by TDG -> PTPN lowering.
@@ -97,12 +144,39 @@ struct LoweringTrace
     std::unordered_map<int, tdg::SchedulePolicy> core_policies;
     std::string time_unit;
     int default_preemption_cost = 0;
+    std::vector<CoreTraceInfo> cores;
     std::vector<TaskTrace> tasks;
     std::unordered_map<std::string, TaskId> task_by_name;
     std::vector<PlaceId> cpu_places;
     std::unordered_map<std::string, PlaceId> lock_places;
     std::unordered_map<std::string, std::pair<NetNodeRef, NetNodeRef>> node_spans;
     std::vector<ChainTrace> chains;
+    std::vector<DataEdgeTrace> data_edges;
+    std::vector<ChannelTrace> channels;
+
+    [[nodiscard]] bool has_interrupts() const noexcept
+    {
+        for (const TaskTrace &t : tasks)
+        {
+            if (t.is_isr)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [[nodiscard]] const CoreTraceInfo *core_info(int core) const noexcept
+    {
+        for (const CoreTraceInfo &ci : cores)
+        {
+            if (ci.core == core)
+            {
+                return &ci;
+            }
+        }
+        return nullptr;
+    }
 
     [[nodiscard]] tdg::SchedulePolicy policy_for_core(int core) const noexcept
     {

@@ -139,6 +139,67 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
     }
 
     const int max_core = std::max(0, graph.platform.num_cpus - 1);
+    std::set<int> seen_core_specs;
+    std::set<std::string> defined_core_types;
+    for (const CoreSpec &cs : graph.platform.cores)
+    {
+        if (cs.id < 0 || cs.id > max_core)
+        {
+            add_error("E-VAL-006",
+                      "Invalid core id in configuration.cores: " + std::to_string(cs.id) + " (valid range: 0-" +
+                          std::to_string(max_core) + ")",
+                      "config:cores", "set core id to an integer in [0, num_cpus-1]");
+        }
+        else if (!seen_core_specs.insert(cs.id).second)
+        {
+            add_error("E-VAL-004", "Duplicate core descriptor id in configuration.cores: " + std::to_string(cs.id),
+                      "config:cores", "declare each core id at most once");
+        }
+        if (!cs.type.empty())
+        {
+            defined_core_types.insert(cs.type);
+        }
+        if (!std::isfinite(cs.speed) || cs.speed <= 0.0)
+        {
+            add_error("E-VAL-016",
+                      "Invalid speed factor for core " + std::to_string(cs.id) + " (must be finite and > 0)",
+                      "config:cores", "set speed to a positive finite number (e.g. 1.0, 2.0)");
+        }
+        if (cs.capacity.has_value() && *cs.capacity < 1)
+        {
+            add_error("E-VAL-003",
+                      "Invalid capacity for core " + std::to_string(cs.id) + ": " + std::to_string(*cs.capacity) +
+                          " (must be >= 1)",
+                      "config:cores", "set core capacity to a positive integer");
+        }
+        if (cs.preemption_cost.has_value() && *cs.preemption_cost < 0)
+        {
+            add_error("E-VAL-016",
+                      "Invalid preemption_cost for core " + std::to_string(cs.id) + ": " +
+                          std::to_string(*cs.preemption_cost) + " (must be >= 0)",
+                      "config:cores", "set core preemption_cost to a non-negative integer");
+        }
+        if (cs.policy.has_value())
+        {
+            if (*cs.policy == SchedulePolicy::Unknown)
+            {
+                add_error("E-VAL-034",
+                          "Unknown scheduling policy for core " + std::to_string(cs.id) + ": '" + cs.raw_policy + "'",
+                          "config:cores",
+                          "use fixed, fixed_prior_with_restart, fixed_prior_with_resume, fifo, rm, dm, edf, "
+                          "llf, pip, pcp, or srp");
+            }
+            else if (const auto cp_it = graph.core_policies.find(cs.id);
+                     cp_it != graph.core_policies.end() && cp_it->second != *cs.policy)
+            {
+                add_error("E-VAL-034",
+                          "Core " + std::to_string(cs.id) + " policy conflicts between configuration.cores and "
+                          "configuration.core_policies",
+                          "config:cores", "specify consistent per-core policies");
+            }
+        }
+    }
+
     for (const auto &[core_id, cp] : graph.core_policies)
     {
         if (core_id < 0 || core_id > max_core)
@@ -216,6 +277,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                               "lock:" + res.id, "set initial_tokens to 1 or use kind='semaphore'");
                 }
             }
+        }
+        if (res.disable_irq && res.kind != LockKind::Spin)
+        {
+            add_error("E-VAL-014",
+                      "Resource '" + res.id + "' sets disable_irq=true, which is only supported for 'spin' locks",
+                      "lock:" + res.id, "set kind='spin' or remove disable_irq");
         }
     }
     std::set<std::string> node_ids;
@@ -339,6 +406,97 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                 }
             }
 
+            if (task->has_allowed_core_types)
+            {
+                if (task->allowed_core_types.empty())
+                {
+                    add_error("E-VAL-008", "Node " + id + " has an empty allowed_core_types array", "task:" + id,
+                              "list at least one core type or remove allowed_core_types");
+                }
+                std::set<std::string> seen_types;
+                for (const std::string &ctype : task->allowed_core_types)
+                {
+                    if (ctype.empty() || !defined_core_types.contains(ctype))
+                    {
+                        add_error("E-VAL-009",
+                                  "Node " + id + " references undeclared core type '" + ctype +
+                                      "' in allowed_core_types",
+                                  "task:" + id, "declare core types under configuration.cores");
+                    }
+                    if (!seen_types.insert(ctype).second)
+                    {
+                        add_error("E-VAL-010",
+                                  "Duplicate core type '" + ctype + "' in allowed_core_types for node " + id,
+                                  "task:" + id, "remove duplicate core types");
+                    }
+                }
+                const std::vector<int> eff_domain = graph.effective_allowed_cores(*task);
+                if (eff_domain.empty())
+                {
+                    add_error("E-VAL-008",
+                              "Node " + id + " has an empty effective core domain after intersecting allowed_cores and "
+                              "allowed_core_types",
+                              "task:" + id, "ensure at least one core matches both allowed_cores and allowed_core_types");
+                }
+                else if (task->has_core &&
+                         std::find(eff_domain.begin(), eff_domain.end(), task->core) == eff_domain.end())
+                {
+                    add_error("E-VAL-011",
+                              "Core " + std::to_string(task->core) + " of node " + id +
+                                  " does not match its allowed_core_types domain",
+                              "task:" + id, "assign core to a matching core type or update allowed_core_types");
+                }
+            }
+
+            const bool has_time_profiles = !task->time_by_core_type.empty() || !task->time_by_core.empty();
+            const bool has_seg_profiles = !task->segments_by_core_type.empty() || !task->segments_by_core.empty();
+            if (has_time_profiles && (task->uses_explicit_segments() || has_seg_profiles))
+            {
+                add_error("E-VAL-015",
+                          "Node " + id + " mixes time_by_core* with explicit segments/segments_by_core*",
+                          "task:" + id, "use either time/time_by_core* or segments/segments_by_core*");
+            }
+            for (const auto &[ctype, segs] : task->time_by_core_type)
+            {
+                (void)segs;
+                if (!defined_core_types.contains(ctype))
+                {
+                    add_error("E-VAL-009",
+                              "Node " + id + " time_by_core_type references undeclared core type '" + ctype + "'",
+                              "task:" + id, "declare core type '" + ctype + "' in configuration.cores");
+                }
+            }
+            for (const auto &[cid, segs] : task->time_by_core)
+            {
+                (void)segs;
+                if (cid < 0 || cid > max_core)
+                {
+                    add_error("E-VAL-009",
+                              "Node " + id + " time_by_core references invalid core " + std::to_string(cid),
+                              "task:" + id, "use core ids in [0, num_cpus-1]");
+                }
+            }
+            for (const auto &[ctype, segs] : task->segments_by_core_type)
+            {
+                (void)segs;
+                if (!defined_core_types.contains(ctype))
+                {
+                    add_error("E-VAL-009",
+                              "Node " + id + " segments_by_core_type references undeclared core type '" + ctype + "'",
+                              "task:" + id, "declare core type '" + ctype + "' in configuration.cores");
+                }
+            }
+            for (const auto &[cid, segs] : task->segments_by_core)
+            {
+                (void)segs;
+                if (cid < 0 || cid > max_core)
+                {
+                    add_error("E-VAL-009",
+                              "Node " + id + " segments_by_core references invalid core " + std::to_string(cid),
+                              "task:" + id, "use core ids in [0, num_cpus-1]");
+                }
+            }
+
             if (!is_valid_wcet_kind(task->wcet.kind))
             {
                 add_error("E-VAL-012",
@@ -354,7 +512,8 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                     add_error("E-VAL-013", "Node " + id + " uses undefined lock: " + lock, "lock:" + lock,
                               "add the lock to configuration.shared_locks or remove it from the task");
                 }
-                if (graph.lock_kind_of(lock) == LockKind::Unknown)
+                const LockKind lk = graph.lock_kind_of(lock);
+                if (lk == LockKind::Unknown)
                 {
                     add_error("E-VAL-014",
                               "Node " + id + " uses invalid lock prefix '" + lock +
@@ -362,25 +521,26 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                               "lock:" + lock,
                               "rename the lock or declare kind in configuration.resources");
                 }
-            }
-
-            if (task->uses_explicit_segments())
-            {
-                if (!task->time.empty() || !task->locks.empty())
+                else if (task->is_isr && lk != LockKind::Spin)
                 {
                     add_error("E-VAL-015",
-                              "Node " + id + " mixes explicit 'segments' with legacy 'time'/'locks'", "task:" + id,
-                              "use either 'segments' or legacy 'time'+'locks', not both");
+                              "Interrupt (ISR) node " + id + " cannot acquire blocking lock '" + lock +
+                                  "' (only spinlocks are permitted inside ISRs)",
+                              "task:" + id, "use a spinlock or move blocking work to a deferred bottom-half task");
                 }
+            }
+
+            const auto validate_explicit_seg_list = [&](const std::vector<TaskSegment> &segs,
+                                                        const std::string &ctx_label) {
                 std::set<std::string> held_locks;
-                for (std::size_t si = 0; si < task->segments.size(); ++si)
+                for (std::size_t si = 0; si < segs.size(); ++si)
                 {
-                    const TaskSegment &step = task->segments[si];
+                    const TaskSegment &step = segs[si];
                     if (step.kind == SegmentKind::Unknown)
                     {
                         add_error("E-VAL-015",
-                                  "Node " + id + " segment #" + std::to_string(si) + " has unknown kind '" +
-                                      step.raw_kind + "'",
+                                  "Node " + id + ctx_label + " segment #" + std::to_string(si) +
+                                      " has unknown kind '" + step.raw_kind + "'",
                                   "task:" + id, "use 'compute', 'suspend', 'acquire', or 'release'");
                     }
                     else if (step.kind == SegmentKind::Compute || step.kind == SegmentKind::Suspend)
@@ -388,12 +548,26 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                         if (step.min < 0 || step.min > step.max)
                         {
                             add_error("E-VAL-016",
-                                      "Invalid time interval for node " + id + " segment #" + std::to_string(si) +
-                                          ": [" + std::to_string(step.min) + ", " + std::to_string(step.max) + "]",
+                                      "Invalid time interval for node " + id + ctx_label + " segment #" +
+                                          std::to_string(si) + ": [" + std::to_string(step.min) + ", " +
+                                          std::to_string(step.max) + "]",
                                       "task:" + id, "ensure 0 <= min <= max");
                         }
                         if (step.kind == SegmentKind::Suspend)
                         {
+                            if (task->is_isr)
+                            {
+                                add_error("E-VAL-015",
+                                          "Interrupt (ISR) node " + id + " cannot contain self-suspension segments",
+                                          "task:" + id, "move blocking/wait segments to a deferred task");
+                            }
+                            if (step.disable_irq)
+                            {
+                                add_error("E-VAL-015",
+                                          "Node " + id + ctx_label + " segment #" + std::to_string(si) +
+                                              " cannot set disable_irq on a suspend segment",
+                                          "task:" + id, "remove disable_irq from off-CPU suspend segments");
+                            }
                             for (const std::string &lk : held_locks)
                             {
                                 if (graph.lock_kind_of(lk) == LockKind::Spin)
@@ -412,11 +586,19 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                             add_error("E-VAL-013", "Node " + id + " acquires undefined lock: " + step.lock,
                                       "lock:" + step.lock, "declare the lock in configuration.resources/shared_locks");
                         }
-                        if (graph.lock_kind_of(step.lock) == LockKind::Unknown)
+                        const LockKind lk = graph.lock_kind_of(step.lock);
+                        if (lk == LockKind::Unknown)
                         {
                             add_error("E-VAL-014",
                                       "Node " + id + " acquires lock '" + step.lock + "' with unknown kind",
                                       "lock:" + step.lock, "declare kind in configuration.resources");
+                        }
+                        else if (task->is_isr && lk != LockKind::Spin)
+                        {
+                            add_error("E-VAL-015",
+                                      "Interrupt (ISR) node " + id + " cannot acquire blocking lock '" + step.lock +
+                                          "' (only spinlocks are permitted inside ISRs)",
+                                      "task:" + id, "use a spinlock or move blocking work to a deferred task");
                         }
                         if (!held_locks.insert(step.lock).second)
                         {
@@ -443,15 +625,69 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                 if (!held_locks.empty())
                 {
                     add_error("E-VAL-015",
-                              "Node " + id + " finishes without releasing held lock '" + *held_locks.begin() + "'",
+                              "Node " + id + ctx_label + " finishes without releasing held lock '" +
+                                  *held_locks.begin() + "'",
                               "task:" + id, "add matching release segment(s) before task completion");
+                }
+            };
+
+            if (task->uses_explicit_segments())
+            {
+                if (!task->time.empty() || !task->locks.empty())
+                {
+                    add_error("E-VAL-015",
+                              "Node " + id + " mixes explicit 'segments' with legacy 'time'/'locks'", "task:" + id,
+                              "use either 'segments' or legacy 'time'+'locks', not both");
+                }
+                if (!task->segments.empty())
+                {
+                    validate_explicit_seg_list(task->segments, "");
+                }
+                for (const auto &[ctype, segs] : task->segments_by_core_type)
+                {
+                    if (segs.empty())
+                    {
+                        add_error("E-VAL-015",
+                                  "Node " + id + " segments_by_core_type['" + ctype + "'] is empty", "task:" + id,
+                                  "provide at least one segment");
+                    }
+                    else
+                    {
+                        validate_explicit_seg_list(segs, " (core_type=" + ctype + ")");
+                    }
+                }
+                for (const auto &[cid, segs] : task->segments_by_core)
+                {
+                    if (segs.empty())
+                    {
+                        add_error("E-VAL-015",
+                                  "Node " + id + " segments_by_core[" + std::to_string(cid) + "] is empty",
+                                  "task:" + id, "provide at least one segment");
+                    }
+                    else
+                    {
+                        validate_explicit_seg_list(segs, " (core=" + std::to_string(cid) + ")");
+                    }
+                }
+                if (task->segments.empty())
+                {
+                    for (const int c : graph.effective_allowed_cores(*task))
+                    {
+                        if (graph.effective_segments_for_core(*task, c).empty())
+                        {
+                            add_error("E-VAL-015",
+                                      "Node " + id + " has no segments profile covering allowed core " +
+                                          std::to_string(c),
+                                      "task:" + id, "provide default 'segments' or cover all allowed cores/types");
+                        }
+                    }
                 }
             }
             else
             {
                 const int expected_count = expected_time_segment_count(task->locks.size());
                 const int actual_count = static_cast<int>(task->time.size());
-                const bool is_pending = (task->wcet.kind == "pending" && task->time.empty());
+                const bool is_pending = (task->wcet.kind == "pending" && task->time.empty() && !has_time_profiles);
                 if (is_pending)
                 {
                     if (!allow_pending_time)
@@ -460,6 +696,19 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                                   "Node " + id + " has pending timing (wcet_kind='pending' with empty time; expected " +
                                       std::to_string(expected_count) + " interval(s))",
                                   "task:" + id, "fill time with 2*lock_count+1 [min, max] intervals and update wcet_kind");
+                    }
+                }
+                else if (actual_count == 0 && has_time_profiles)
+                {
+                    for (const int c : graph.effective_allowed_cores(*task))
+                    {
+                        if (graph.effective_time_for_core(*task, c).empty())
+                        {
+                            add_error("E-VAL-015",
+                                      "Node " + id + " has no time profile covering allowed core " +
+                                          std::to_string(c),
+                                      "task:" + id, "provide default 'time' or cover all allowed cores/types");
+                        }
                     }
                 }
                 else if (actual_count != expected_count)
@@ -471,13 +720,44 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                               "task:" + id, "provide 2*lock_count+1 time intervals (pre/CS/post per lock)");
                 }
 
-                for (const TimeSegment &seg : task->time)
-                {
-                    if (seg.min < 0 || seg.min > seg.max)
+                const auto validate_time_list = [&](const std::vector<TimeSegment> &segs, const std::string &ctx_label,
+                                                    bool allow_empty) {
+                    if (segs.empty())
                     {
-                        add_error("E-VAL-016", "Invalid time interval for node " + id + ": " + format_segment(seg),
-                                  "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+                        if (!allow_empty)
+                        {
+                            add_error("E-VAL-015",
+                                      "Node " + id + ctx_label + " has an empty time profile (expected " +
+                                          std::to_string(expected_count) + " interval(s))",
+                                      "task:" + id, "provide 2*lock_count+1 time intervals");
+                        }
+                        return;
                     }
+                    if (static_cast<int>(segs.size()) != expected_count)
+                    {
+                        add_error("E-VAL-015",
+                                  "Node " + id + ctx_label + " has " + std::to_string(segs.size()) +
+                                      " time interval(s) (expected " + std::to_string(expected_count) + ")",
+                                  "task:" + id, "provide 2*lock_count+1 time intervals");
+                    }
+                    for (const TimeSegment &seg : segs)
+                    {
+                        if (seg.min < 0 || seg.min > seg.max)
+                        {
+                            add_error("E-VAL-016",
+                                      "Invalid time interval for node " + id + ctx_label + ": " + format_segment(seg),
+                                      "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+                        }
+                    }
+                };
+                validate_time_list(task->time, "", true);
+                for (const auto &[ctype, segs] : task->time_by_core_type)
+                {
+                    validate_time_list(segs, " (core_type=" + ctype + ")", false);
+                }
+                for (const auto &[cid, segs] : task->time_by_core)
+                {
+                    validate_time_list(segs, " (core=" + std::to_string(cid) + ")", false);
                 }
             }
             continue;
@@ -540,15 +820,98 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
     for (const EdgeSpec &edge : graph.edges)
     {
         const std::string edge_subject = "edge:" + edge.source + "->" + edge.target;
-        if (!node_ids.contains(edge.source))
+        const bool src_known = node_ids.contains(edge.source);
+        const bool tgt_known = node_ids.contains(edge.target);
+        if (!src_known)
         {
             add_error("E-VAL-018", "Edge references unknown source node: " + edge.source, edge_subject,
                       "add a node with this id or fix the edge source");
         }
-        if (!node_ids.contains(edge.target))
+        if (!tgt_known)
         {
             add_error("E-VAL-019", "Edge references unknown target node: " + edge.target, edge_subject,
                       "add a node with this id or fix the edge target");
+        }
+        if (edge.kind == EdgeKind::Unknown)
+        {
+            add_error("E-VAL-034", "Unknown edge kind '" + edge.raw_kind + "' on edge " + edge.source + "->" + edge.target,
+                      edge_subject, "use 'precedence', 'branch', 'dataflow', or 'channel'");
+        }
+        if (edge.delay_min.has_value() || edge.delay_max.has_value())
+        {
+            const int dmin = edge.delay_min.value_or(0);
+            const int dmax = edge.delay_max.value_or(dmin);
+            if (dmin < 0 || dmin > dmax)
+            {
+                add_error("E-VAL-016",
+                          "Invalid edge delay [" + std::to_string(dmin) + ", " + std::to_string(dmax) + "] on " +
+                              edge.source + "->" + edge.target,
+                          edge_subject, "ensure 0 <= delay_min <= delay_max");
+            }
+        }
+        if (edge.payload_bytes.has_value() && *edge.payload_bytes < 0)
+        {
+            add_error("E-VAL-016",
+                      "Invalid payload_bytes (" + std::to_string(*edge.payload_bytes) + ") on edge " + edge.source +
+                          "->" + edge.target,
+                      edge_subject, "set payload_bytes >= 0");
+        }
+        if (edge.kind == EdgeKind::Channel)
+        {
+            if (src_known && !is_task_by_id.at(edge.source))
+            {
+                add_error("E-VAL-033", "Channel edge source must be a task/ISR node: " + edge.source, edge_subject,
+                          "connect channel edges between task/ISR nodes");
+            }
+            if (tgt_known && !is_task_by_id.at(edge.target))
+            {
+                add_error("E-VAL-033", "Channel edge target must be a task/ISR node: " + edge.target, edge_subject,
+                          "connect channel edges between task/ISR nodes");
+            }
+            const int cap = edge.buffer_size.value_or(1);
+            if (edge.buffer_size.has_value() && *edge.buffer_size < 1)
+            {
+                add_error("E-VAL-001",
+                          "Channel edge buffer_size must be >= 1 on " + edge.source + "->" + edge.target, edge_subject,
+                          "set buffer_size to a positive integer");
+            }
+            if (edge.initial_tokens < 0 || (cap >= 1 && edge.initial_tokens > cap))
+            {
+                add_error("E-VAL-001",
+                          "Channel edge initial_tokens (" + std::to_string(edge.initial_tokens) + ") outside [0, " +
+                              std::to_string(cap) + "] on " + edge.source + "->" + edge.target,
+                          edge_subject, "set initial_tokens within [0, buffer_size]");
+            }
+            if (edge.overrun_policy.has_value() && *edge.overrun_policy == OverrunPolicy::Unknown)
+            {
+                add_error("E-VAL-034",
+                          "Unknown channel overrun_policy '" + edge.raw_overrun_policy + "' on " + edge.source + "->" +
+                              edge.target,
+                          edge_subject, "use 'drop', 'queue', or 'abort'");
+            }
+        }
+        else
+        {
+            if (edge.buffer_size.has_value() || edge.initial_tokens != 0 || edge.overrun_policy.has_value())
+            {
+                add_error("E-VAL-033",
+                          "buffer_size/initial_tokens/overrun_policy are only valid on kind='channel' edges (" +
+                              edge.source + "->" + edge.target + ")",
+                          edge_subject, "set edge kind to 'channel' or remove buffer fields");
+            }
+            if (edge.kind == EdgeKind::Dataflow)
+            {
+                if (src_known && !is_task_by_id.at(edge.source))
+                {
+                    add_error("E-VAL-033", "Dataflow edge source must be a task/ISR node: " + edge.source,
+                              edge_subject, "connect dataflow edges between task/ISR nodes");
+                }
+                if (tgt_known && !is_task_by_id.at(edge.target))
+                {
+                    add_error("E-VAL-033", "Dataflow edge target must be a task/ISR node: " + edge.target,
+                              edge_subject, "connect dataflow edges between task/ISR nodes");
+                }
+            }
         }
     }
 
@@ -571,7 +934,7 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
             add_error("E-VAL-022", "Start task token count must be non-negative: " + start.task, "task:" + start.task,
                       "set tokens to a non-negative integer");
         }
-        if (graph.has_incoming_edge(start.task))
+        if (start.tokens > 0 && graph.has_incoming_edge(start.task))
         {
             add_warning("E-VAL-030", "Start task " + start.task + " has predecessor edges", "task:" + start.task,
                         "remove predecessor edges or remove the start binding");
@@ -668,6 +1031,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
             add_error("E-VAL-007", "Invalid deadline for chain '" + chain.id + "': " + std::to_string(chain.deadline),
                       "chain:" + chain.id, "set chain deadline >= 0");
         }
+        if (chain.semantics == ChainSemantics::Unknown)
+        {
+            add_error("E-VAL-034",
+                      "Unknown semantics '" + chain.raw_semantics + "' for chain '" + chain.id + "'",
+                      "chain:" + chain.id, "use 'precedence', 'data_age', or 'reaction_time'");
+        }
     }
 
     const bool has_tasks =
@@ -687,7 +1056,9 @@ std::vector<PendingMeasurement> collect_pending_measurements(const Graph &graph)
     for (const Node &node : graph.nodes())
     {
         const auto *task = as_task(node);
-        if (task == nullptr || task->wcet.kind != "pending" || !task->time.empty() || !task->segments.empty())
+        if (task == nullptr || task->wcet.kind != "pending" || !task->time.empty() || !task->segments.empty() ||
+            !task->time_by_core_type.empty() || !task->time_by_core.empty() ||
+            !task->segments_by_core_type.empty() || !task->segments_by_core.empty())
         {
             continue;
         }

@@ -45,6 +45,10 @@
 //    - Zero-delay [0,0] precedence: fused directly onto producer post-arcs (multi-edge = broadcast).
 //    - Delayed [a,b] precedence: <src>_to_<dst>_buf -> <src>_to_<dst> ([a,b], core=-1) -> dst entry.
 //    - XOR branch (kind="branch"): shared <src>_branch place -> competing <src>_branch_<dst>_<idx> (core=-1).
+//    - Register dataflow (kind="dataflow"): non-blocking overwrite communication (zero places when
+//      delay=[0,0]; optional decoupled <src>_reg_<dst>_tx -> _commit [a,b] monitor when delay>0).
+//    - Bounded FIFO channel (kind="channel"): bounded buffer place (cap=buffer_size, M0=initial_tokens,
+//      saturate=drop_on_full) with optional [a,b] transfer delay, tracking occupancy & overflow.
 //    - AND-join (join_policy="and" or collapsed join): N entry places <id>_in_1..N feeding <id>_exec[_1].
 //    - Non-collapsed sync/empty edges: insert _buf (and delay transition + _ready if non-zero).
 //
@@ -55,14 +59,16 @@
 //        * offset > 0: M0(<id>_period)=0, adds <id>_offset_p (M0=1) -> <id>_offset_fire
 //          ([O,O] for periodic so _period stays phase-locked and jitter applies once; [O,inf) for sporadic).
 //
-// 4. Shared resources, preemption cost & native core attachment:
+// 4. Shared resources, heterogeneous cores, interrupts & native core attachment:
 //    - Each resource gets one place <name> (cap=capacity, M0=initial_tokens; 1/1 for mutex/spin,
 //      K/init for counting semaphores) pre-arced to <id>_acq_* and post-arced from releases.
+//    - Heterogeneous core specs resolve per-core execution profiles / speed scaling, per-core
+//      CRPD preemption_cost, per-core policies, and per-core parallelism via Net::set_core_parallelism.
+//    - Hardware interrupts (is_isr=true) lower as task chains annotated with IRQ priority/maskable/
+//      nested metadata in LoweringTrace, enforced by InterruptOverlayRule above all task policies.
 //    - Tasks with preemption_cost > 0 attach per-segment recovery transitions on suspendable execs.
 //    - Task transitions carry core=task.core and effective priority (RM/DM pre-resolved);
 //      all control helpers (_fire/_jitter/_offset_fire/_to_/_branch_/_susp_) run on kControlCore (-1).
-//    - Core concurrency is enforced natively via Net::set_core_parallelism(cpu, cores_per_cpu)
-//      with zero synthetic CPU places.
 
 namespace ptpn::lower
 {
@@ -118,11 +124,15 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
             name + " requires num_cpus >= 1; configuration has num_cpus = " + std::to_string(graph.platform.num_cpus),
             "config:num_cpus");
     }
-    if (graph.platform.cores_per_cpu != 1)
+    for (int cpu = 0; cpu < graph.platform.num_cpus; ++cpu)
     {
-        throw UnsupportedClassError(name + " requires cores_per_cpu == 1 (one running job per real core), got " +
-                                        std::to_string(graph.platform.cores_per_cpu),
-                                    "config:cores_per_cpu");
+        if (graph.policy_for_core(cpu) == target_policy && graph.core_capacity_of(cpu) != 1)
+        {
+            throw UnsupportedClassError(
+                name + " requires core capacity == 1 (one running job per real core); core " + std::to_string(cpu) +
+                    " has capacity " + std::to_string(graph.core_capacity_of(cpu)),
+                "config:cores_per_cpu");
+        }
     }
     if (graph.platform.task_place_capacity != 1)
     {
@@ -161,7 +171,7 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
     std::set<std::string> has_incoming_edge;
     for (const tdg::EdgeSpec &edge : graph.edges)
     {
-        if (!edge.is_self_loop() && !edge.is_dashed())
+        if (!edge.is_self_loop() && !edge.is_dashed() && !edge.is_non_blocking_dataflow())
         {
             has_incoming_edge.insert(edge.target);
         }
@@ -189,7 +199,7 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
             continue;
         }
         const auto *task = tdg::as_task(node);
-        if (task == nullptr || graph.policy_for_core(task->core) != target_policy)
+        if (task == nullptr || task->is_isr || graph.policy_for_core(task->core) != target_policy)
         {
             continue;
         }
@@ -214,13 +224,13 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
                     "' sets preemption_cost = " + std::to_string(graph.effective_preemption_cost(*task)),
                 "task:" + task->id);
         }
-        if (!task->used_locks().empty())
+        if (!graph.effective_used_locks(*task, task->core).empty())
         {
             throw UnsupportedClassError(name + " supported class does not include locks; task '" + task->id +
                                             "' declares locks",
                                         "task:" + task->id);
         }
-        if (target_policy == tdg::SchedulePolicy::Fifo && task->has_suspend_segments())
+        if (target_policy == tdg::SchedulePolicy::Fifo && graph.effective_has_suspend_segments(*task, task->core))
         {
             throw UnsupportedClassError(name + " supported class does not include self-suspension segments; task '" +
                                             task->id + "' declares suspend segments",
@@ -247,17 +257,15 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
         }
         if (task->uses_explicit_segments())
         {
-            if (task->compute_segment_count() == 0)
-            {
-                throw UnsupportedClassError(name + " task '" + task->id + "' has no compute segments",
-                                            "task:" + task->id);
-            }
-            for (const tdg::TaskSegment &seg : task->segments)
+            const std::vector<tdg::TaskSegment> eff_segs = graph.effective_segments_for_core(*task, task->core);
+            std::size_t comp_cnt = 0;
+            for (const tdg::TaskSegment &seg : eff_segs)
             {
                 if (seg.kind != tdg::SegmentKind::Compute)
                 {
                     continue;
                 }
+                ++comp_cnt;
                 if (seg.min != seg.max)
                 {
                     throw UnsupportedClassError(
@@ -274,14 +282,20 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
                                                 "task:" + task->id);
                 }
             }
+            if (comp_cnt == 0)
+            {
+                throw UnsupportedClassError(name + " task '" + task->id + "' has no compute segments",
+                                            "task:" + task->id);
+            }
             continue;
         }
-        if (task->time.empty())
+        const std::vector<tdg::TimeSegment> eff_time = graph.effective_time_for_core(*task, task->core);
+        if (eff_time.empty())
         {
             throw UnsupportedClassError(name + " task '" + task->id + "' has no execution segments",
                                         "task:" + task->id);
         }
-        for (const tdg::TimeSegment &seg : task->time)
+        for (const tdg::TimeSegment &seg : eff_time)
         {
             if (seg.min != seg.max)
             {
@@ -304,7 +318,7 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
     {
         for (const tdg::EdgeSpec &edge : graph.edges)
         {
-            if (edge.is_self_loop() || edge.is_dashed())
+            if (edge.is_self_loop() || edge.is_dashed() || edge.is_non_blocking_dataflow())
             {
                 continue;
             }
@@ -312,7 +326,7 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
             if (dst != nullptr)
             {
                 const auto *dst_task = tdg::as_task(*dst);
-                if (dst_task != nullptr && graph.policy_for_core(dst_task->core) == target_policy)
+                if (dst_task != nullptr && !dst_task->is_isr && graph.policy_for_core(dst_task->core) == target_policy)
                 {
                     throw UnsupportedClassError(
                         name + " supported class does not include dependency-driven releases: edge " + edge.source +
@@ -320,6 +334,34 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
                             " core (independent periodic/one-shot tasks only)",
                         "edge:" + edge.source + "->" + edge.target);
                 }
+            }
+        }
+    }
+    else
+    {
+        // EDF/LLF require unit saturating entry places and single-job task chains; reject
+        // non-unit, non-saturating, or periodic-gated FIFO channels cleanly via UnsupportedClassError.
+        for (const tdg::EdgeSpec &edge : graph.edges)
+        {
+            if (edge.is_self_loop() || edge.is_dashed() || edge.kind != tdg::EdgeKind::Channel)
+            {
+                continue;
+            }
+            const tdg::TaskSpec *dst_task = graph.find_task(edge.target);
+            if (dst_task == nullptr || dst_task->is_isr || graph.policy_for_core(dst_task->core) != target_policy)
+            {
+                continue;
+            }
+            const int cap = edge.buffer_size.value_or(1);
+            const bool drop_on_full =
+                edge.overrun_policy.has_value() && *edge.overrun_policy == tdg::OverrunPolicy::Drop;
+            if (cap != 1 || !drop_on_full || period_of.contains(dst_task->id))
+            {
+                throw UnsupportedClassError(
+                    name + " supported class requires unit saturating channels (buffer_size=1, overrun_policy='drop') "
+                           "on non-periodic consumers: channel " +
+                        edge.source + " -> " + edge.target,
+                    "edge:" + edge.source + "->" + edge.target);
             }
         }
     }
@@ -350,6 +392,20 @@ void validate_supported_class(const tdg::Graph &graph, tdg::SchedulePolicy polic
                                                 task->id + "' has capacity " +
                                                 std::to_string(graph.effective_place_capacity(*task)),
                                             "task:" + task->id);
+            }
+        }
+        for (const tdg::EdgeSpec &edge : graph.edges)
+        {
+            if (edge.is_self_loop() || edge.is_dashed() || edge.kind != tdg::EdgeKind::Channel)
+            {
+                continue;
+            }
+            if (edge.buffer_size.value_or(1) > 1)
+            {
+                throw UnsupportedClassError(
+                    name + " requires unit task/channel capacity (buffer_size == 1); channel " + edge.source + " -> " +
+                        edge.target + " has buffer_size " + std::to_string(*edge.buffer_size),
+                    "edge:" + edge.source + "->" + edge.target);
             }
         }
         for (const tdg::StartBinding &start : graph.start_bindings)
@@ -458,6 +514,17 @@ bool is_zero_interval(const petri::TimeInterval &interval) noexcept
     return !interval.left_open && !interval.right_open && interval.earliest == 0 && interval.latest == 0;
 }
 
+petri::TimeInterval resolve_edge_interval(const tdg::EdgeSpec &edge)
+{
+    if (edge.delay_min.has_value() || edge.delay_max.has_value())
+    {
+        const int dmin = edge.delay_min.value_or(0);
+        const int dmax = edge.delay_max.value_or(dmin);
+        return petri::TimeInterval(dmin, dmax);
+    }
+    return parse_edge_interval(edge.label, edge.source, edge.target);
+}
+
 // Determines whether segment `seg_idx` of `task` executes while holding any spinlock.
 // Locks are acquired in order j=0..k-1 and released in strict LIFO order, so lock j
 // spans segments [j + 1, 2*k - 1 - j].
@@ -479,17 +546,44 @@ bool is_spin_segment(const tdg::Graph &graph, const tdg::TaskSpec &task, std::si
     return false;
 }
 
+bool is_irq_disabled_spin_segment(const tdg::Graph &graph, const tdg::TaskSpec &task, std::size_t seg_idx)
+{
+    const std::size_t k = task.locks.size();
+    for (std::size_t j = 0; j < k; ++j)
+    {
+        if (!graph.lock_disables_irq(task.locks[j]))
+        {
+            continue;
+        }
+        if (seg_idx >= j + 1 && seg_idx <= 2 * k - 1 - j)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Resolves segment suspendability (T_S vs T_NS) using spinlock non-preemption first,
-// then segment override, task override, and finally core policy defaults.
-bool segment_suspendable(const tdg::Graph &graph, const tdg::TaskSpec &task, std::size_t seg_idx)
+// then ISR nesting, segment override, task override, and finally core policy defaults.
+bool segment_suspendable(const tdg::Graph &graph, const tdg::TaskSpec &task, const tdg::TimeSegment &seg,
+                         std::size_t seg_idx)
 {
     if (is_spin_segment(graph, task, seg_idx))
     {
         return false;
     }
-    if (task.time[seg_idx].preemptible.has_value())
+    if (seg.disable_irq)
     {
-        return *task.time[seg_idx].preemptible;
+        // Hardware IRQ-disabled critical sections disable timer/task preemption as well.
+        return false;
+    }
+    if (task.is_isr)
+    {
+        return task.nested;
+    }
+    if (seg.preemptible.has_value())
+    {
+        return *seg.preemptible;
     }
     if (task.preemptible.has_value())
     {
@@ -503,11 +597,19 @@ bool segment_suspendable(const tdg::Graph &graph, const tdg::TaskSpec &task, std
     return true;
 }
 
+struct EntryPlaceConfig
+{
+    int capacity = 1;
+    bool saturate = true;
+    int initial_tokens = 0;
+};
+
 struct TaskLoweringRecord
 {
     const tdg::TaskSpec *spec = nullptr;
     std::vector<PlaceId> entry_places;
     std::vector<TransitionId> exec_transitions;
+    TransitionId first_transition = kInvalidTransition;
     TransitionId completion_transition = kInvalidTransition;
     std::optional<PlaceId> branch_place;
     TaskTrace trace;
@@ -516,11 +618,13 @@ struct TaskLoweringRecord
 // Lowers an explicit `TaskSpec::segments` sequence (compute / suspend / acquire / release)
 // into a linear P-T chain supporting sequential/non-nested locks and off-CPU self-suspension.
 TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Graph &graph, const tdg::TaskSpec &task,
-                                                std::size_t conjunctive_inputs, int task_place_capacity, int period,
+                                                const std::vector<EntryPlaceConfig> &entry_configs,
+                                                int task_place_capacity, int period,
                                                 std::vector<petri::ArcSpec> &pre_arcs,
                                                 std::vector<petri::ArcSpec> &post_arcs)
 {
-    if (task.segments.empty())
+    const std::vector<tdg::TaskSegment> eff_segments = graph.effective_segments_for_core(task, task.core);
+    if (eff_segments.empty())
     {
         throw std::runtime_error("Task has empty explicit segments: " + task.id);
     }
@@ -531,22 +635,31 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
     TaskTrace &tr = record.trace;
     tr.name = task.id;
     tr.core = task.core;
-    tr.priority = task.priority;
+    tr.is_isr = task.is_isr;
+    tr.irq_priority = graph.effective_irq_priority(task);
+    tr.maskable = task.maskable;
+    tr.nested = task.nested;
+    tr.priority = task.is_isr ? tr.irq_priority : task.priority;
     tr.period = period;
     tr.deadline = task.deadline > 0 ? task.deadline : period;
-    tr.preemption_cost = graph.effective_preemption_cost(task);
+    tr.preemption_cost = graph.effective_preemption_cost(task, task.core);
     tr.max_response_jitter = task.max_response_jitter;
     tr.max_suspension = task.max_suspension;
-    tr.locks = task.used_locks();
+    tr.locks = graph.effective_used_locks(task, task.core);
 
     const int capacity = task_place_capacity;
     const bool saturate = true;
 
-    const std::size_t entry_count = std::max<std::size_t>(1, conjunctive_inputs);
+    const std::size_t entry_count = std::max<std::size_t>(1, entry_configs.size());
     for (std::size_t i = 0; i < entry_count; ++i)
     {
+        const EntryPlaceConfig cfg = i < entry_configs.size() ? entry_configs[i] : EntryPlaceConfig{capacity, saturate, 0};
         const std::string name = entry_count == 1 ? (task.id + "_ready") : (task.id + "_in_" + std::to_string(i + 1));
-        const PlaceId ep = net.add_place(name, capacity, saturate);
+        const PlaceId ep = net.add_place(name, cfg.capacity, cfg.saturate);
+        if (cfg.initial_tokens > 0)
+        {
+            net.set_initial_marking(ep, cfg.initial_tokens);
+        }
         record.entry_places.push_back(ep);
         tr.entry_places.push_back(ep);
         tr.all_places.push_back(ep);
@@ -557,7 +670,7 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
 
     const tdg::SchedulePolicy core_policy = graph.policy_for_core(task.core);
     const bool default_susp =
-        !(core_policy == tdg::SchedulePolicy::Fifo || core_policy == tdg::SchedulePolicy::Unknown);
+        task.is_isr ? task.nested : !(core_policy == tdg::SchedulePolicy::Fifo || core_policy == tdg::SchedulePolicy::Unknown);
 
     struct EmittedStep
     {
@@ -572,22 +685,27 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
 
     std::vector<EmittedStep> emitted;
     std::set<std::string> held;
-    int last_prio = task.priority;
+    int last_prio = tr.priority;
     std::size_t exec_num = 0;
     std::size_t susp_num = 0;
     std::size_t acq_num = 0;
     std::size_t rel_num = 0;
 
-    for (const tdg::TaskSegment &step : task.segments)
+    for (const tdg::TaskSegment &step : eff_segments)
     {
         if (step.kind == tdg::SegmentKind::Compute)
         {
             const bool in_spin = std::any_of(held.begin(), held.end(), [&](const std::string &lk) {
                 return graph.lock_kind_of(lk) == tdg::LockKind::Spin;
             });
-            const bool susp =
-                in_spin ? false : step.preemptible.value_or(task.preemptible.value_or(default_susp));
-            const int seg_prio = step.priority.value_or(task.priority);
+            const bool in_irq_disabled_lock = std::any_of(held.begin(), held.end(), [&](const std::string &lk) {
+                return graph.lock_disables_irq(lk);
+            });
+            const bool susp = (in_spin || step.disable_irq)
+                                  ? false
+                                  : (task.is_isr ? task.nested
+                                                 : step.preemptible.value_or(task.preemptible.value_or(default_susp)));
+            const int seg_prio = task.is_isr ? tr.irq_priority : step.priority.value_or(task.priority);
             last_prio = seg_prio;
             const std::string name = task.id + "_exec_" + std::to_string(++exec_num);
             const TransitionId tid =
@@ -597,6 +715,10 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
             record.exec_transitions.push_back(tid);
             tr.exec_transitions.push_back(tid);
             tr.all_transitions.push_back(tid);
+            if (!task.is_isr && (step.disable_irq || in_irq_disabled_lock))
+            {
+                tr.irq_masked_transitions.push_back(tid);
+            }
             emitted.push_back(EmittedStep{tid, true, false, false, {}, {}, held});
         }
         else if (step.kind == tdg::SegmentKind::Suspend)
@@ -611,16 +733,26 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
         }
         else if (step.kind == tdg::SegmentKind::Acquire)
         {
-            const int acq_prio = step.priority.value_or(last_prio);
+            const bool in_irq_disabled_lock = std::any_of(held.begin(), held.end(), [&](const std::string &lk) {
+                return graph.lock_disables_irq(lk);
+            });
+            const int acq_prio = task.is_isr ? tr.irq_priority : step.priority.value_or(last_prio);
             const std::string name = task.id + "_acq_" + std::to_string(++acq_num);
             const TransitionId tid =
                 net.add_transition(name, immediate_interval(), acq_prio, task.core, /*suspendable=*/false);
             tr.all_transitions.push_back(tid);
+            if (!task.is_isr && in_irq_disabled_lock)
+            {
+                tr.irq_masked_transitions.push_back(tid);
+            }
             held.insert(step.lock);
             emitted.push_back(EmittedStep{tid, false, false, true, step.lock, {}, held});
         }
         else if (step.kind == tdg::SegmentKind::Release)
         {
+            const bool was_irq_disabled_lock = std::any_of(held.begin(), held.end(), [&](const std::string &lk) {
+                return graph.lock_disables_irq(lk);
+            });
             held.erase(step.lock);
             const bool can_fuse = !emitted.empty() && (emitted.back().is_compute || emitted.back().is_suspend);
             if (can_fuse)
@@ -634,6 +766,10 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
                 const TransitionId tid =
                     net.add_transition(name, immediate_interval(), last_prio, task.core, /*suspendable=*/false);
                 tr.all_transitions.push_back(tid);
+                if (!task.is_isr && was_irq_disabled_lock)
+                {
+                    tr.irq_masked_transitions.push_back(tid);
+                }
                 emitted.push_back(EmittedStep{tid, false, false, false, {}, {step.lock}, held});
             }
         }
@@ -667,10 +803,6 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
         {
             if (cur.is_acquire)
             {
-                // Insert a [0,0] admission step from entry_places to a single request place so
-                // unscheduled/partial-join entry tokens never trigger premature spin-wait or
-                // PIP/PCP blocking, while preserving 1-to-1 (request_place, acquire_transition)
-                // pairing and SRP entry gating.
                 const int enter_prio = net.transition(cur.tid).priority;
                 const TransitionId enter = net.add_transition(task.id + "_enter", immediate_interval(), enter_prio,
                                                               task.core, /*suspendable=*/false);
@@ -688,6 +820,7 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
                 LockSpanTrace &span = get_span(cur.acquire_lock);
                 span.request_places.push_back(req0);
                 span.acquire_transitions.push_back(cur.tid);
+                record.first_transition = enter;
             }
             else
             {
@@ -695,6 +828,7 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
                 {
                     pre_arcs.push_back(petri::ArcSpec{ep, cur.tid, 1});
                 }
+                record.first_transition = cur.tid;
             }
         }
         else
@@ -741,6 +875,10 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
             for (const std::string &held_lk : cur.held_after)
             {
                 get_span(held_lk).hold_places.push_back(next_p);
+                if (!task.is_isr && graph.lock_disables_irq(held_lk))
+                {
+                    tr.irq_mask_hold_places.push_back(next_p);
+                }
             }
             prev_place = next_p;
         }
@@ -756,22 +894,24 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
 
 // Lowers a single TDG task into a chain of `2*k + 1` timed execution transitions
 // interleaved with `[0,0]` lock-acquire transitions for `k` nested locks.
-// Tasks fed by an AND-join allocate `conjunctive_inputs` separate entry places that
+// Tasks fed by an AND-join allocate `entry_configs.size()` separate entry places that
 // all feed the first execution segment.
 TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, const tdg::TaskSpec &task,
-                                      std::size_t conjunctive_inputs, int task_place_capacity, int period,
-                                      std::vector<petri::ArcSpec> &pre_arcs, std::vector<petri::ArcSpec> &post_arcs)
+                                      const std::vector<EntryPlaceConfig> &entry_configs, int task_place_capacity,
+                                      int period, std::vector<petri::ArcSpec> &pre_arcs,
+                                      std::vector<petri::ArcSpec> &post_arcs)
 {
     if (task.uses_explicit_segments())
     {
-        return lower_explicit_segments_task(net, graph, task, conjunctive_inputs, task_place_capacity, period, pre_arcs,
+        return lower_explicit_segments_task(net, graph, task, entry_configs, task_place_capacity, period, pre_arcs,
                                             post_arcs);
     }
-    if (task.time.empty())
+    const std::vector<tdg::TimeSegment> eff_time = graph.effective_time_for_core(task, task.core);
+    if (eff_time.empty())
     {
         throw std::runtime_error("Task has no execution segments: " + task.id);
     }
-    if (task.time.size() != 2 * task.locks.size() + 1)
+    if (eff_time.size() != 2 * task.locks.size() + 1)
     {
         throw std::runtime_error("Task segment count does not match 2*locks+1 for: " + task.id);
     }
@@ -782,10 +922,14 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
     TaskTrace &tr = record.trace;
     tr.name = task.id;
     tr.core = task.core;
-    tr.priority = task.priority;
+    tr.is_isr = task.is_isr;
+    tr.irq_priority = graph.effective_irq_priority(task);
+    tr.maskable = task.maskable;
+    tr.nested = task.nested;
+    tr.priority = task.is_isr ? tr.irq_priority : task.priority;
     tr.period = period;
     tr.deadline = task.deadline > 0 ? task.deadline : period;
-    tr.preemption_cost = graph.effective_preemption_cost(task);
+    tr.preemption_cost = graph.effective_preemption_cost(task, task.core);
     tr.max_response_jitter = task.max_response_jitter;
     tr.max_suspension = task.max_suspension;
     tr.locks = task.locks;
@@ -793,11 +937,16 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
     const int capacity = task_place_capacity;
     const bool saturate = true;
 
-    const std::size_t entry_count = std::max<std::size_t>(1, conjunctive_inputs);
+    const std::size_t entry_count = std::max<std::size_t>(1, entry_configs.size());
     for (std::size_t i = 0; i < entry_count; ++i)
     {
+        const EntryPlaceConfig cfg = i < entry_configs.size() ? entry_configs[i] : EntryPlaceConfig{capacity, saturate, 0};
         const std::string name = entry_count == 1 ? (task.id + "_ready") : (task.id + "_in_" + std::to_string(i + 1));
-        const PlaceId ep = net.add_place(name, capacity, saturate);
+        const PlaceId ep = net.add_place(name, cfg.capacity, cfg.saturate);
+        if (cfg.initial_tokens > 0)
+        {
+            net.set_initial_marking(ep, cfg.initial_tokens);
+        }
         record.entry_places.push_back(ep);
         tr.entry_places.push_back(ep);
         tr.all_places.push_back(ep);
@@ -813,16 +962,16 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
 
     PlaceId current_place = record.entry_places.front();
 
-    for (std::size_t seg_idx = 0; seg_idx < task.time.size(); ++seg_idx)
+    for (std::size_t seg_idx = 0; seg_idx < eff_time.size(); ++seg_idx)
     {
-        const tdg::TimeSegment &seg = task.time[seg_idx];
+        const tdg::TimeSegment &seg = eff_time[seg_idx];
         tr.bcet += seg.min;
         tr.wcet += seg.max;
 
         const std::string exec_name =
-            task.time.size() == 1 ? (task.id + "_exec") : (task.id + "_exec_" + std::to_string(seg_idx + 1));
-        const bool susp = segment_suspendable(graph, task, seg_idx);
-        const int seg_prio = seg.priority.value_or(task.priority);
+            eff_time.size() == 1 ? (task.id + "_exec") : (task.id + "_exec_" + std::to_string(seg_idx + 1));
+        const bool susp = segment_suspendable(graph, task, seg, seg_idx);
+        const int seg_prio = task.is_isr ? tr.irq_priority : seg.priority.value_or(task.priority);
         const TransitionId exec =
             net.add_transition(exec_name, petri::TimeInterval(seg.min, seg.max), seg_prio, task.core, susp);
 
@@ -832,6 +981,7 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
             {
                 pre_arcs.push_back(petri::ArcSpec{ep, exec, 1});
             }
+            record.first_transition = exec;
         }
         else
         {
@@ -841,14 +991,17 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         record.exec_transitions.push_back(exec);
         tr.exec_transitions.push_back(exec);
         tr.all_transitions.push_back(exec);
+        if (!task.is_isr && (seg.disable_irq || is_irq_disabled_spin_segment(graph, task, seg_idx)))
+        {
+            tr.irq_masked_transitions.push_back(exec);
+        }
 
-        const bool is_last = (seg_idx + 1 == task.time.size());
+        const bool is_last = (seg_idx + 1 == eff_time.size());
         if (seg_idx < k)
         {
-            // Acquire lock j = seg_idx after this segment completes.
             const PlaceId req_place =
                 net.add_place(task.id + "_req_" + std::to_string(seg_idx + 1), capacity, saturate);
-            const int acq_prio = seg.priority.value_or(task.priority);
+            const int acq_prio = task.is_isr ? tr.irq_priority : seg.priority.value_or(task.priority);
             const TransitionId acq =
                 net.add_transition(task.id + "_acq_" + std::to_string(seg_idx + 1), immediate_interval(), acq_prio,
                                    task.core, /*suspendable=*/false);
@@ -862,11 +1015,14 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
             req_places[seg_idx] = req_place;
             acq_transitions[seg_idx] = acq;
             active_hold_stack.push_back({hold_place});
-            // Every previously acquired outer lock is also held at req_place and hold_place.
             for (std::size_t outer = 0; outer < seg_idx; ++outer)
             {
                 active_hold_stack[outer].push_back(req_place);
                 active_hold_stack[outer].push_back(hold_place);
+            }
+            if (!task.is_isr && is_irq_disabled_spin_segment(graph, task, seg_idx))
+            {
+                tr.irq_masked_transitions.push_back(acq);
             }
 
             tr.all_places.push_back(req_place);
@@ -881,11 +1037,9 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         }
         else if (!is_last)
         {
-            // Releases lock j = 2*k - 1 - seg_idx upon completion of this segment.
             const PlaceId seg_done =
                 net.add_place(task.id + "_seg_" + std::to_string(seg_idx + 1) + "_done", capacity, saturate);
             post_arcs.push_back(petri::ArcSpec{seg_done, exec, 1});
-            // Any still-held outer locks remain held in seg_done.
             const std::size_t releasing_lock = 2 * k - 1 - seg_idx;
             for (std::size_t outer = 0; outer < releasing_lock; ++outer)
             {
@@ -899,7 +1053,6 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         }
         else
         {
-            // Final segment: transition itself is the completion/sink event.
             tr.completion_transitions.push_back(exec);
             record.completion_transition = exec;
         }
@@ -916,6 +1069,11 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         span.request_places.push_back(req_places[j]);
         span.acquire_transitions.push_back(acq_transitions[j]);
         span.hold_places = std::move(active_hold_stack[j]);
+        if (!task.is_isr && graph.lock_disables_irq(task.locks[j]))
+        {
+            tr.irq_mask_hold_places.insert(tr.irq_mask_hold_places.end(), span.hold_places.begin(),
+                                           span.hold_places.end());
+        }
         span.release_transitions.push_back(record.exec_transitions[release_seg]);
         tr.lock_spans.push_back(std::move(span));
     }
@@ -976,6 +1134,20 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     {
         configured.policy = *options.policy_override;
         configured.core_policies.clear();
+        for (tdg::CoreSpec &cs : configured.platform.cores)
+        {
+            cs.policy.reset();
+        }
+    }
+    else
+    {
+        for (const tdg::CoreSpec &cs : configured.platform.cores)
+        {
+            if (cs.policy.has_value())
+            {
+                configured.core_policies.try_emplace(cs.id, *cs.policy);
+            }
+        }
     }
     if (configured.platform.has_overrun_policy && configured.platform.overrun_policy == tdg::OverrunPolicy::Abort)
     {
@@ -993,6 +1165,17 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                     "overrun_policy 'abort' is not supported for task '" + task->id + "' (requires reset arcs)",
                     "task:" + task->id);
             }
+        }
+    }
+
+    for (const tdg::EdgeSpec &edge : configured.edges)
+    {
+        if (edge.kind == tdg::EdgeKind::Channel && edge.overrun_policy.has_value() &&
+            *edge.overrun_policy == tdg::OverrunPolicy::Abort)
+        {
+            throw UnsupportedClassError(
+                "overrun_policy 'abort' is not supported for channel '" + edge.source + " -> " + edge.target + "'",
+                "edge:" + edge.source + "->" + edge.target);
         }
     }
 
@@ -1024,19 +1207,53 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     out.trace.core_policies = configured.core_policies;
     out.trace.time_unit = configured.platform.time_unit;
     out.trace.default_preemption_cost = configured.platform.preemption_cost;
+    for (int cpu = 0; cpu < configured.platform.num_cpus; ++cpu)
+    {
+        CoreTraceInfo ci;
+        ci.core = cpu;
+        ci.type = configured.core_type_of(cpu);
+        ci.speed = configured.core_speed_of(cpu);
+        ci.capacity = configured.core_capacity_of(cpu);
+        if (const tdg::CoreSpec *cs = configured.core_spec(cpu); cs != nullptr && cs->preemption_cost.has_value())
+        {
+            ci.preemption_cost = std::max(0, *cs->preemption_cost);
+        }
+        else
+        {
+            ci.preemption_cost = std::max(0, configured.platform.preemption_cost);
+        }
+        ci.policy = configured.policy_for_core(cpu);
+        out.trace.cores.push_back(std::move(ci));
+    }
     for (const tdg::EndToEndChain &chain : configured.chains)
     {
-        out.trace.chains.push_back(ChainTrace{chain.id, chain.tasks, chain.deadline, chain.has_deadline});
+        out.trace.chains.push_back(
+            ChainTrace{chain.id, chain.tasks, chain.deadline, chain.has_deadline, chain.semantics});
     }
 
-    // Gather active directed edges (non-self, non-dashed).
+    // Gather active directed edges (non-self, non-dashed), partitioned into control,
+    // register dataflow, and bounded FIFO channel edges.
     std::vector<const tdg::EdgeSpec *> active_edges;
+    std::vector<const tdg::EdgeSpec *> dataflow_edges;
+    std::vector<const tdg::EdgeSpec *> channel_edges;
     std::unordered_map<std::string, std::vector<const tdg::EdgeSpec *>> in_edges;
     std::unordered_map<std::string, std::vector<const tdg::EdgeSpec *>> out_edges;
+    std::unordered_map<std::string, std::vector<const tdg::EdgeSpec *>> in_channels;
     for (const tdg::EdgeSpec &edge : configured.edges)
     {
         if (edge.is_self_loop() || edge.is_dashed())
         {
+            continue;
+        }
+        if (edge.kind == tdg::EdgeKind::Dataflow)
+        {
+            dataflow_edges.push_back(&edge);
+            continue;
+        }
+        if (edge.kind == tdg::EdgeKind::Channel)
+        {
+            channel_edges.push_back(&edge);
+            in_channels[edge.target].push_back(&edge);
             continue;
         }
         active_edges.push_back(&edge);
@@ -1085,14 +1302,13 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                 const bool src_is_task = src_node != nullptr && tdg::as_task(*src_node) != nullptr;
                 const bool in_zero =
                     ins.front()->kind == tdg::EdgeKind::Precedence &&
-                    is_zero_interval(parse_edge_interval(ins.front()->label, ins.front()->source, sync->id));
+                    is_zero_interval(resolve_edge_interval(*ins.front()));
                 bool all_out_ok = true;
                 for (const auto *oe : outs)
                 {
                     const auto *dst_node = configured.find_node(oe->target);
                     if (dst_node == nullptr || tdg::as_task(*dst_node) == nullptr ||
-                        oe->kind != tdg::EdgeKind::Precedence ||
-                        !is_zero_interval(parse_edge_interval(oe->label, sync->id, oe->target)))
+                        oe->kind != tdg::EdgeKind::Precedence || !is_zero_interval(resolve_edge_interval(*oe)))
                     {
                         all_out_ok = false;
                         break;
@@ -1111,8 +1327,8 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                 const auto *oe = outs.front();
                 const auto *dst_node = configured.find_node(oe->target);
                 const auto *dst_task = dst_node != nullptr ? tdg::as_task(*dst_node) : nullptr;
-                const bool out_zero = oe->kind == tdg::EdgeKind::Precedence &&
-                                      is_zero_interval(parse_edge_interval(oe->label, sync->id, oe->target));
+                const bool out_zero =
+                    oe->kind == tdg::EdgeKind::Precedence && is_zero_interval(resolve_edge_interval(*oe));
                 const bool dst_clean = dst_task != nullptr && in_edges[dst_task->id].size() == 1 &&
                                        !started_or_periodic.contains(dst_task->id);
                 bool all_in_ok = true;
@@ -1120,8 +1336,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                 {
                     const auto *src_node = configured.find_node(ie->source);
                     if (src_node == nullptr || tdg::as_task(*src_node) == nullptr ||
-                        ie->kind != tdg::EdgeKind::Precedence ||
-                        !is_zero_interval(parse_edge_interval(ie->label, ie->source, sync->id)))
+                        ie->kind != tdg::EdgeKind::Precedence || !is_zero_interval(resolve_edge_interval(*ie)))
                     {
                         all_in_ok = false;
                         break;
@@ -1147,23 +1362,60 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     const auto add_pre = [&](PlaceId p, TransitionId t, int w = 1) { pre_arcs.push_back(petri::ArcSpec{p, t, w}); };
     const auto add_post = [&](TransitionId t, PlaceId p, int w = 1) { post_arcs.push_back(petri::ArcSpec{p, t, w}); };
 
+    std::set<std::string> periodic_tasks;
+    for (const tdg::PeriodicBinding &b : configured.periodic_bindings)
+    {
+        periodic_tasks.insert(b.task);
+    }
+
+    // Tasks whose incoming edges consist exclusively of 1 channel (or >=2 AND-join channels)
+    // with no periodic binding bind their entry place(s) directly to the channel FIFO(s).
+    std::unordered_set<std::string> direct_channel_entry_tasks;
     for (const tdg::Node &node : configured.nodes())
     {
         if (const auto *task = tdg::as_task(node))
         {
-            std::size_t conjunctive_inputs = 1;
-            if (const auto cj_it = collapsed_join_target.find(task->id); cj_it != collapsed_join_target.end())
-            {
-                conjunctive_inputs = std::max<std::size_t>(1, in_edges[cj_it->second].size());
-            }
-            else if (task->join_policy == tdg::JoinPolicy::And && in_edges[task->id].size() >= 2 &&
-                     !started_or_periodic.contains(task->id))
-            {
-                conjunctive_inputs = in_edges[task->id].size();
-            }
             const int task_cap = configured.effective_place_capacity(*task);
+            std::vector<EntryPlaceConfig> entry_configs;
+            const auto ch_it = in_channels.find(task->id);
+            const bool has_ch = ch_it != in_channels.end() && !ch_it->second.empty();
+            if (has_ch && in_edges[task->id].empty() && !periodic_tasks.contains(task->id) &&
+                ch_it->second.size() >= 2 && task->join_policy != tdg::JoinPolicy::And)
+            {
+                throw UnsupportedClassError("task '" + task->id +
+                                                "' has multiple incoming FIFO channels with join_policy='or'; set "
+                                                "join_policy='and' or add a periodic release binding",
+                                            "task:" + task->id);
+            }
+            const bool pure_ch_consumer = has_ch && in_edges[task->id].empty() && !periodic_tasks.contains(task->id) &&
+                                          (ch_it->second.size() == 1 || task->join_policy == tdg::JoinPolicy::And);
+            if (pure_ch_consumer)
+            {
+                direct_channel_entry_tasks.insert(task->id);
+                for (const tdg::EdgeSpec *ch : ch_it->second)
+                {
+                    const int buf_cap = ch->buffer_size.value_or(1);
+                    const bool drop_on_full =
+                        ch->overrun_policy.has_value() && *ch->overrun_policy == tdg::OverrunPolicy::Drop;
+                    entry_configs.push_back(EntryPlaceConfig{buf_cap, drop_on_full, ch->initial_tokens});
+                }
+            }
+            else
+            {
+                std::size_t conjunctive_inputs = 1;
+                if (const auto cj_it = collapsed_join_target.find(task->id); cj_it != collapsed_join_target.end())
+                {
+                    conjunctive_inputs = std::max<std::size_t>(1, in_edges[cj_it->second].size());
+                }
+                else if (task->join_policy == tdg::JoinPolicy::And && in_edges[task->id].size() >= 2 &&
+                         !started_or_periodic.contains(task->id))
+                {
+                    conjunctive_inputs = in_edges[task->id].size();
+                }
+                entry_configs.assign(conjunctive_inputs, EntryPlaceConfig{task_cap, true, 0});
+            }
             TaskLoweringRecord record =
-                lower_minimal_task(out.net, configured, *task, conjunctive_inputs, task_cap,
+                lower_minimal_task(out.net, configured, *task, entry_configs, task_cap,
                                    configured.period_of(task->id), pre_arcs, post_arcs);
             out.trace.node_spans.emplace(task->id, std::make_pair(NetNodeRef::of(record.entry_places.front()),
                                                                   NetNodeRef::of(record.completion_transition)));
@@ -1386,7 +1638,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         {
             continue;
         }
-        const petri::TimeInterval interval = parse_edge_interval(edge->label, edge->source, edge->target);
+        const petri::TimeInterval interval = resolve_edge_interval(*edge);
         connect_edge(edge->source, edge->target, interval, edge->kind);
     }
     for (const std::string &join_id : collapsed_joins)
@@ -1396,6 +1648,97 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         {
             connect_edge(ie->source, dst_id, immediate_interval(), tdg::EdgeKind::Precedence);
         }
+    }
+
+    // Stage 2b: Lower non-blocking register dataflow edges (`kind="dataflow"`).
+    std::size_t data_edge_idx = 0;
+    for (const tdg::EdgeSpec *edge : dataflow_edges)
+    {
+        const auto src_it = task_records.find(edge->source);
+        const auto dst_it = task_records.find(edge->target);
+        if (src_it == task_records.end() || dst_it == task_records.end())
+        {
+            throw std::runtime_error("Dataflow edge endpoints must be tasks: " + edge->source + " -> " + edge->target);
+        }
+        const petri::TimeInterval interval = resolve_edge_interval(*edge);
+        DataEdgeTrace dt;
+        dt.source = edge->source;
+        dt.target = edge->target;
+        dt.delay_min = interval.effective_earliest();
+        dt.delay_max = interval.effective_latest();
+        dt.payload_bytes = edge->payload_bytes;
+        if (!is_zero_interval(interval))
+        {
+            const std::string tag = edge->source + "_reg_" + edge->target + "_" + std::to_string(data_edge_idx++);
+            const PlaceId tx = out.net.add_place(tag + "_tx", 1, /*saturate=*/true);
+            const TransitionId commit = out.net.add_transition(tag + "_commit", interval, 0, kControlCore, false);
+            add_post(src_it->second.completion_transition, tx, 1);
+            add_pre(tx, commit, 1);
+            dt.tx_place = tx;
+            dt.commit_transition = commit;
+        }
+        out.trace.data_edges.push_back(std::move(dt));
+    }
+
+    // Stage 2c: Lower bounded FIFO dataflow channel edges (`kind="channel"`).
+    std::size_t channel_idx = 0;
+    std::unordered_map<std::string, std::size_t> direct_channel_slot;
+    for (const tdg::EdgeSpec *edge : channel_edges)
+    {
+        const auto src_it = task_records.find(edge->source);
+        const auto dst_it = task_records.find(edge->target);
+        if (src_it == task_records.end() || dst_it == task_records.end())
+        {
+            throw std::runtime_error("Channel edge endpoints must be tasks: " + edge->source + " -> " + edge->target);
+        }
+        const petri::TimeInterval interval = resolve_edge_interval(*edge);
+        const int buf_cap = edge->buffer_size.value_or(1);
+        const bool drop_on_full =
+            edge->overrun_policy.has_value() && *edge->overrun_policy == tdg::OverrunPolicy::Drop;
+        const std::string tag = edge->source + "_ch_" + edge->target + "_" + std::to_string(channel_idx++);
+
+        PlaceId buf_place = kInvalidPlace;
+        PlaceId tx_place = kInvalidPlace;
+        if (direct_channel_entry_tasks.contains(edge->target))
+        {
+            const std::size_t slot = direct_channel_slot[edge->target]++;
+            buf_place = dst_it->second.entry_places[std::min(slot, dst_it->second.entry_places.size() - 1)];
+        }
+        else
+        {
+            buf_place = out.net.add_place(tag, buf_cap, drop_on_full);
+            if (edge->initial_tokens > 0)
+            {
+                out.net.set_initial_marking(buf_place, edge->initial_tokens);
+            }
+            add_pre(buf_place, dst_it->second.first_transition, 1);
+        }
+
+        if (is_zero_interval(interval))
+        {
+            add_post(src_it->second.completion_transition, buf_place, 1);
+        }
+        else
+        {
+            tx_place = out.net.add_place(tag + "_tx", buf_cap, drop_on_full);
+            const TransitionId delay = out.net.add_transition(tag + "_delay", interval, 0, kControlCore, false);
+            add_post(src_it->second.completion_transition, tx_place, 1);
+            add_pre(tx_place, delay, 1);
+            add_post(delay, buf_place, 1);
+        }
+
+        ChannelTrace ct;
+        ct.source = edge->source;
+        ct.target = edge->target;
+        ct.buffer_place = buf_place;
+        ct.tx_place = tx_place;
+        ct.buffer_size = buf_cap;
+        ct.initial_tokens = edge->initial_tokens;
+        ct.delay_min = interval.effective_earliest();
+        ct.delay_max = interval.effective_latest();
+        ct.drop_on_full = drop_on_full;
+        ct.payload_bytes = edge->payload_bytes;
+        out.trace.channels.push_back(std::move(ct));
     }
 
     // Stage 3: Bindings (start markings, periodic/offset/jitter/sporadic releases).
@@ -1420,7 +1763,10 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         {
             for (const PlaceId ep : rec_it->second.entry_places)
             {
-                out.net.set_initial_marking(ep, start.tokens);
+                const int existing =
+                    ep.index() < out.net.initial_marking().size() ? out.net.initial_marking()[ep.index()] : 0;
+                const int cap = out.net.place(ep).capacity;
+                out.net.set_initial_marking(ep, std::min(cap, existing + start.tokens));
             }
         }
     }
@@ -1512,7 +1858,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     // and Lock places.
     for (int cpu = 0; cpu < configured.platform.num_cpus; ++cpu)
     {
-        out.net.set_core_parallelism(cpu, configured.platform.cores_per_cpu);
+        out.net.set_core_parallelism(cpu, configured.core_capacity_of(cpu));
     }
 
     const std::set<std::string> all_locks = configured.collect_all_locks();

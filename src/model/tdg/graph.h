@@ -18,13 +18,14 @@ namespace ptpn::tdg
 {
 
 /// Closed execution-time interval `[min, max]` for one task segment, with an
-/// optional segment-level preemption/priority override.
+/// optional segment-level preemption/priority override and IRQ-mask flag.
 struct TimeSegment
 {
     int min = 0;
     int max = 0;
     std::optional<bool> preemptible;
     std::optional<int> priority;
+    bool disable_irq = false;
 
     auto operator<=>(const TimeSegment &) const = default;
 };
@@ -49,6 +50,7 @@ struct TaskSegment
     std::optional<bool> preemptible;
     std::optional<int> priority;
     std::string lock;
+    bool disable_irq = false;
 
     auto operator<=>(const TaskSegment &) const = default;
 };
@@ -60,12 +62,25 @@ enum class JoinPolicy
     And
 };
 
-/// Dependency edge semantics: `Precedence` (AND-broadcast) or `Branch` (XOR choice).
+/// Dependency edge semantics:
+/// - `Precedence`: event-triggered AND-broadcast edge (0-delay or `[a,b]` delay)
+/// - `Branch`: mutually exclusive XOR choice
+/// - `Dataflow`: non-blocking overwrite shared register / blackboard communication
+/// - `Channel`: bounded FIFO message-passing channel with capacity and optional initial tokens
 enum class EdgeKind
 {
     Precedence,
-    Branch
+    Branch,
+    Dataflow,
+    Channel,
+    Unknown
 };
+
+/// Parses an edge kind identifier (`"precedence"`, `"branch"`, `"dataflow"`/`"register"`, `"channel"`/`"fifo"`).
+EdgeKind parse_edge_kind(std::string_view kind);
+
+/// Formats an `EdgeKind` into its canonical JSON/CLI identifier.
+std::string to_string(EdgeKind kind);
 
 /// Explicit resource declaration distinguishing mutexes, spinlocks, and counting semaphores.
 struct ResourceSpec
@@ -75,15 +90,18 @@ struct ResourceSpec
     std::string raw_kind;
     int capacity = 1;
     std::optional<int> initial_tokens;
+    bool disable_irq = false;
 };
 
-/// End-to-end task sequence tracked for aggregate latency and deadline verification.
+/// End-to-end task sequence tracked for aggregate latency, data age, or reaction time.
 struct EndToEndChain
 {
     std::string id;
     std::vector<std::string> tasks;
     int deadline = 0;
     bool has_deadline = false;
+    ChainSemantics semantics = ChainSemantics::Precedence;
+    std::string raw_semantics;
 };
 
 /// Metadata describing how a task's execution bounds were obtained.
@@ -112,11 +130,25 @@ struct TaskSpec
     // Explicit allowed_cores domain; empty when omitted (effective domain {core}).
     std::vector<int> allowed_cores;
     bool has_allowed_cores = false;
+    // Heterogeneous core-type affinity (e.g. ["big", "little"]); intersected with allowed_cores if both set.
+    std::vector<std::string> allowed_core_types;
+    bool has_allowed_core_types = false;
     std::optional<bool> preemptible;
     JoinPolicy join_policy = JoinPolicy::Or;
     std::vector<TimeSegment> time;
     std::vector<std::string> locks;
     std::vector<TaskSegment> segments;
+    // Heterogeneous per-core-type and per-core execution timing overrides.
+    std::unordered_map<std::string, std::vector<TimeSegment>> time_by_core_type;
+    std::unordered_map<int, std::vector<TimeSegment>> time_by_core;
+    std::unordered_map<std::string, std::vector<TaskSegment>> segments_by_core_type;
+    std::unordered_map<int, std::vector<TaskSegment>> segments_by_core;
+    // Hardware interrupt (ISR) specification.
+    bool is_isr = false;
+    int irq_priority = 0;
+    bool has_irq_priority = false;
+    bool maskable = true;
+    bool nested = false;
     std::optional<int> preemption_cost;
     std::optional<int> max_response_jitter;
     std::optional<double> max_suspension;
@@ -127,7 +159,7 @@ struct TaskSpec
 
     [[nodiscard]] bool uses_explicit_segments() const noexcept
     {
-        return !segments.empty();
+        return !segments.empty() || !segments_by_core_type.empty() || !segments_by_core.empty();
     }
 
     [[nodiscard]] long long compute_bcet() const noexcept;
@@ -181,7 +213,8 @@ struct PeriodicBinding
     bool sporadic = false;
 };
 
-/// Directed edge connecting two TDG nodes with an optional `[min, max]` delay label.
+/// Directed edge connecting two TDG nodes with control, branch, register-dataflow,
+/// or bounded FIFO channel semantics.
 struct EdgeSpec
 {
     std::string source;
@@ -190,6 +223,13 @@ struct EdgeSpec
     std::string style;
     EdgeKind kind = EdgeKind::Precedence;
     std::string raw_kind;
+    std::optional<int> delay_min;
+    std::optional<int> delay_max;
+    std::optional<int> buffer_size;
+    int initial_tokens = 0;
+    std::optional<OverrunPolicy> overrun_policy;
+    std::string raw_overrun_policy;
+    std::optional<int> payload_bytes;
 
     [[nodiscard]] bool is_self_loop() const noexcept
     {
@@ -199,6 +239,11 @@ struct EdgeSpec
     [[nodiscard]] bool is_dashed() const noexcept
     {
         return style.find("dashed") != std::string::npos;
+    }
+
+    [[nodiscard]] bool is_non_blocking_dataflow() const noexcept
+    {
+        return kind == EdgeKind::Dataflow;
     }
 
     [[nodiscard]] bool leaves(std::string_view node) const noexcept
@@ -212,11 +257,24 @@ struct EdgeSpec
     }
 };
 
-/// Target hardware, overrun/queueing, CRPD, tie-breaking, and time-unit configuration.
+/// Per-core heterogeneous hardware descriptor (type, speed multiplier, capacity, CRPD, policy).
+struct CoreSpec
+{
+    int id = 0;
+    std::string type;
+    double speed = 1.0;
+    std::optional<int> capacity;
+    std::optional<int> preemption_cost;
+    std::optional<SchedulePolicy> policy;
+    std::string raw_policy;
+};
+
+/// Target hardware, heterogeneous cores, overrun/queueing, CRPD, tie-breaking, and time-unit configuration.
 struct PlatformConfig
 {
     int num_cpus = 1;
     int cores_per_cpu = 1;
+    std::vector<CoreSpec> cores;
     int task_place_capacity = 1;
     bool has_task_place_capacity = false;
     OverrunPolicy overrun_policy = OverrunPolicy::Drop;
@@ -306,9 +364,24 @@ class Graph
     [[nodiscard]] LockKind lock_kind_of(std::string_view lock_name) const noexcept;
     [[nodiscard]] int lock_capacity_of(std::string_view lock_name) const noexcept;
     [[nodiscard]] int lock_initial_tokens_of(std::string_view lock_name) const noexcept;
+    [[nodiscard]] bool lock_disables_irq(std::string_view lock_name) const noexcept;
+    [[nodiscard]] const CoreSpec *core_spec(int core) const noexcept;
+    [[nodiscard]] std::string core_type_of(int core) const;
+    [[nodiscard]] double core_speed_of(int core) const noexcept;
+    [[nodiscard]] int core_capacity_of(int core) const noexcept;
+    [[nodiscard]] bool is_heterogeneous() const noexcept;
+    [[nodiscard]] bool has_interrupts() const noexcept;
+    [[nodiscard]] int effective_irq_priority(const TaskSpec &task) const noexcept;
     [[nodiscard]] int effective_place_capacity(const TaskSpec &task) const noexcept;
     [[nodiscard]] OverrunPolicy effective_overrun_policy(const TaskSpec &task) const noexcept;
     [[nodiscard]] int effective_preemption_cost(const TaskSpec &task) const noexcept;
+    [[nodiscard]] int effective_preemption_cost(const TaskSpec &task, int core) const noexcept;
+    [[nodiscard]] std::vector<TimeSegment> effective_time_for_core(const TaskSpec &task, int core) const;
+    [[nodiscard]] std::vector<TaskSegment> effective_segments_for_core(const TaskSpec &task, int core) const;
+    [[nodiscard]] std::pair<long long, long long> effective_bcet_wcet_for_core(const TaskSpec &task, int core) const;
+    [[nodiscard]] std::vector<std::string> effective_used_locks(const TaskSpec &task, int core) const;
+    [[nodiscard]] bool effective_has_suspend_segments(const TaskSpec &task, int core) const;
+    [[nodiscard]] std::size_t effective_compute_segment_count(const TaskSpec &task, int core) const;
     [[nodiscard]] SchedulePolicy policy_for_core(int core) const noexcept;
     [[nodiscard]] std::vector<int> effective_allowed_cores(const TaskSpec &task) const;
     [[nodiscard]] std::set<std::string> collect_all_locks() const;

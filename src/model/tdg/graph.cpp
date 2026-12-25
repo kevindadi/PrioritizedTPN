@@ -1,9 +1,89 @@
 #include "model/tdg/graph.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace ptpn::tdg
 {
+
+namespace
+{
+
+std::pair<int, int> scale_compute_bounds(int min_v, int max_v, double speed) noexcept
+{
+    if (!std::isfinite(speed) || speed <= 0.0 || std::abs(speed - 1.0) <= 1e-12)
+    {
+        return {min_v, max_v};
+    }
+    constexpr double kRelEps = 1e-12;
+    const double max_finite = static_cast<double>(kInfTime - 1);
+    int smin = 0;
+    if (min_v >= kInfTime)
+    {
+        smin = kInfTime;
+    }
+    else if (min_v > 0)
+    {
+        const double q = static_cast<double>(min_v) / speed;
+        const double scaled_min_d = std::floor(q * (1.0 + kRelEps));
+        smin = static_cast<int>(std::clamp(scaled_min_d, 0.0, max_finite));
+    }
+    int smax = 0;
+    if (max_v >= kInfTime)
+    {
+        smax = kInfTime;
+    }
+    else if (max_v > 0)
+    {
+        const double q = static_cast<double>(max_v) / speed;
+        const double scaled_max_d = std::ceil(q * (1.0 - kRelEps));
+        smax = std::max(1, static_cast<int>(std::clamp(scaled_max_d, 1.0, max_finite)));
+    }
+    smax = std::max(smax, smin);
+    return {smin, smax};
+}
+
+} // namespace
+
+EdgeKind parse_edge_kind(std::string_view kind)
+{
+    if (kind.empty() || kind == "precedence" || kind == "control" || kind == "event")
+    {
+        return EdgeKind::Precedence;
+    }
+    if (kind == "branch" || kind == "xor")
+    {
+        return EdgeKind::Branch;
+    }
+    if (kind == "dataflow" || kind == "register" || kind == "blackboard" || kind == "shared_data")
+    {
+        return EdgeKind::Dataflow;
+    }
+    if (kind == "channel" || kind == "fifo" || kind == "queue")
+    {
+        return EdgeKind::Channel;
+    }
+    return EdgeKind::Unknown;
+}
+
+std::string to_string(EdgeKind kind)
+{
+    switch (kind)
+    {
+    case EdgeKind::Precedence:
+        return "precedence";
+    case EdgeKind::Branch:
+        return "branch";
+    case EdgeKind::Dataflow:
+        return "dataflow";
+    case EdgeKind::Channel:
+        return "channel";
+    case EdgeKind::Unknown:
+    default:
+        return "unknown";
+    }
+}
 
 long long TaskSpec::compute_bcet() const noexcept
 {
@@ -103,15 +183,28 @@ std::vector<std::string> TaskSpec::used_locks() const
         return locks;
     }
     std::vector<std::string> out;
-    for (const TaskSegment &seg : segments)
-    {
-        if ((seg.kind == SegmentKind::Acquire || seg.kind == SegmentKind::Release) && !seg.lock.empty())
+    const auto collect = [&](const std::vector<TaskSegment> &segs) {
+        for (const TaskSegment &seg : segs)
         {
-            if (std::find(out.begin(), out.end(), seg.lock) == out.end())
+            if ((seg.kind == SegmentKind::Acquire || seg.kind == SegmentKind::Release) && !seg.lock.empty())
             {
-                out.push_back(seg.lock);
+                if (std::find(out.begin(), out.end(), seg.lock) == out.end())
+                {
+                    out.push_back(seg.lock);
+                }
             }
         }
+    };
+    collect(segments);
+    for (const auto &[type, segs] : segments_by_core_type)
+    {
+        (void)type;
+        collect(segs);
+    }
+    for (const auto &[cid, segs] : segments_by_core)
+    {
+        (void)cid;
+        collect(segs);
     }
     return out;
 }
@@ -240,6 +333,90 @@ int Graph::lock_initial_tokens_of(std::string_view lock_name) const noexcept
     return 1;
 }
 
+bool Graph::lock_disables_irq(std::string_view lock_name) const noexcept
+{
+    for (const ResourceSpec &res : resources)
+    {
+        if (res.id == lock_name)
+        {
+            return res.kind == LockKind::Spin && res.disable_irq;
+        }
+    }
+    return false;
+}
+
+const CoreSpec *Graph::core_spec(int core) const noexcept
+{
+    for (const CoreSpec &spec : platform.cores)
+    {
+        if (spec.id == core)
+        {
+            return &spec;
+        }
+    }
+    return nullptr;
+}
+
+std::string Graph::core_type_of(int core) const
+{
+    if (const CoreSpec *spec = core_spec(core))
+    {
+        return spec->type;
+    }
+    return {};
+}
+
+double Graph::core_speed_of(int core) const noexcept
+{
+    if (const CoreSpec *spec = core_spec(core))
+    {
+        return (std::isfinite(spec->speed) && spec->speed > 0.0) ? spec->speed : 1.0;
+    }
+    return 1.0;
+}
+
+int Graph::core_capacity_of(int core) const noexcept
+{
+    if (const CoreSpec *spec = core_spec(core); spec != nullptr && spec->capacity.has_value())
+    {
+        return std::max(1, *spec->capacity);
+    }
+    return std::max(1, platform.cores_per_cpu);
+}
+
+bool Graph::is_heterogeneous() const noexcept
+{
+    if (!platform.cores.empty())
+    {
+        return true;
+    }
+    for (const Node &node : nodes_)
+    {
+        if (const auto *task = as_task(node))
+        {
+            if (task->has_allowed_core_types || !task->time_by_core_type.empty() || !task->time_by_core.empty() ||
+                !task->segments_by_core_type.empty() || !task->segments_by_core.empty())
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool Graph::has_interrupts() const noexcept
+{
+    return std::any_of(nodes_.begin(), nodes_.end(), [](const Node &n) {
+        const auto *task = as_task(n);
+        return task != nullptr && task->is_isr;
+    });
+}
+
+int Graph::effective_irq_priority(const TaskSpec &task) const noexcept
+{
+    return task.has_irq_priority ? task.irq_priority : task.priority;
+}
+
 OverrunPolicy Graph::effective_overrun_policy(const TaskSpec &task) const noexcept
 {
     if (task.overrun_policy.has_value())
@@ -306,21 +483,196 @@ int Graph::effective_place_capacity(const TaskSpec &task) const noexcept
 
 int Graph::effective_preemption_cost(const TaskSpec &task) const noexcept
 {
+    return effective_preemption_cost(task, task.core);
+}
+
+int Graph::effective_preemption_cost(const TaskSpec &task, int core) const noexcept
+{
     if (task.preemption_cost.has_value())
     {
         return std::max(0, *task.preemption_cost);
     }
+    if (const CoreSpec *spec = core_spec(core); spec != nullptr && spec->preemption_cost.has_value())
+    {
+        return std::max(0, *spec->preemption_cost);
+    }
     return std::max(0, platform.preemption_cost);
+}
+
+std::vector<TimeSegment> Graph::effective_time_for_core(const TaskSpec &task, int core) const
+{
+    if (const auto it = task.time_by_core.find(core); it != task.time_by_core.end())
+    {
+        return it->second;
+    }
+    const std::string ctype = core_type_of(core);
+    if (!ctype.empty())
+    {
+        if (const auto it = task.time_by_core_type.find(ctype); it != task.time_by_core_type.end())
+        {
+            return it->second;
+        }
+    }
+    std::vector<TimeSegment> out = task.time;
+    const double speed = core_speed_of(core);
+    if (std::abs(speed - 1.0) > 1e-12)
+    {
+        for (TimeSegment &seg : out)
+        {
+            const auto [smin, smax] = scale_compute_bounds(seg.min, seg.max, speed);
+            seg.min = smin;
+            seg.max = smax;
+        }
+    }
+    return out;
+}
+
+std::vector<TaskSegment> Graph::effective_segments_for_core(const TaskSpec &task, int core) const
+{
+    if (const auto it = task.segments_by_core.find(core); it != task.segments_by_core.end())
+    {
+        return it->second;
+    }
+    const std::string ctype = core_type_of(core);
+    if (!ctype.empty())
+    {
+        if (const auto it = task.segments_by_core_type.find(ctype); it != task.segments_by_core_type.end())
+        {
+            return it->second;
+        }
+    }
+    std::vector<TaskSegment> out = task.segments;
+    const double speed = core_speed_of(core);
+    if (std::abs(speed - 1.0) > 1e-12)
+    {
+        for (TaskSegment &seg : out)
+        {
+            if (seg.kind == SegmentKind::Compute)
+            {
+                const auto [smin, smax] = scale_compute_bounds(seg.min, seg.max, speed);
+                seg.min = smin;
+                seg.max = smax;
+            }
+        }
+    }
+    return out;
+}
+
+std::pair<long long, long long> Graph::effective_bcet_wcet_for_core(const TaskSpec &task, int core) const
+{
+    long long bcet = 0;
+    long long wcet = 0;
+    if (task.uses_explicit_segments())
+    {
+        for (const TaskSegment &seg : effective_segments_for_core(task, core))
+        {
+            if (seg.kind == SegmentKind::Compute)
+            {
+                bcet += seg.min;
+                wcet += seg.max;
+            }
+        }
+        return {bcet, wcet};
+    }
+    for (const TimeSegment &seg : effective_time_for_core(task, core))
+    {
+        bcet += seg.min;
+        wcet += seg.max;
+    }
+    return {bcet, wcet};
+}
+
+std::vector<std::string> Graph::effective_used_locks(const TaskSpec &task, int core) const
+{
+    if (!task.uses_explicit_segments())
+    {
+        return task.locks;
+    }
+    std::vector<std::string> out;
+    for (const TaskSegment &seg : effective_segments_for_core(task, core))
+    {
+        if ((seg.kind == SegmentKind::Acquire || seg.kind == SegmentKind::Release) && !seg.lock.empty())
+        {
+            if (std::find(out.begin(), out.end(), seg.lock) == out.end())
+            {
+                out.push_back(seg.lock);
+            }
+        }
+    }
+    return out;
+}
+
+bool Graph::effective_has_suspend_segments(const TaskSpec &task, int core) const
+{
+    if (!task.uses_explicit_segments())
+    {
+        return false;
+    }
+    const auto segs = effective_segments_for_core(task, core);
+    return std::any_of(segs.begin(), segs.end(),
+                       [](const TaskSegment &seg) { return seg.kind == SegmentKind::Suspend; });
+}
+
+std::size_t Graph::effective_compute_segment_count(const TaskSpec &task, int core) const
+{
+    if (!task.uses_explicit_segments())
+    {
+        return effective_time_for_core(task, core).size();
+    }
+    std::size_t count = 0;
+    for (const TaskSegment &seg : effective_segments_for_core(task, core))
+    {
+        if (seg.kind == SegmentKind::Compute)
+        {
+            ++count;
+        }
+    }
+    return count;
 }
 
 SchedulePolicy Graph::policy_for_core(int core) const noexcept
 {
     const auto it = core_policies.find(core);
-    return it == core_policies.end() ? policy : it->second;
+    if (it != core_policies.end())
+    {
+        return it->second;
+    }
+    if (const CoreSpec *spec = core_spec(core); spec != nullptr && spec->policy.has_value())
+    {
+        return *spec->policy;
+    }
+    return policy;
 }
 
 std::vector<int> Graph::effective_allowed_cores(const TaskSpec &task) const
 {
+    std::vector<int> by_type;
+    if (task.has_allowed_core_types)
+    {
+        for (int c = 0; c < platform.num_cpus; ++c)
+        {
+            const std::string ctype = core_type_of(c);
+            if (!ctype.empty() &&
+                std::find(task.allowed_core_types.begin(), task.allowed_core_types.end(), ctype) !=
+                    task.allowed_core_types.end())
+            {
+                by_type.push_back(c);
+            }
+        }
+        if (task.has_allowed_cores)
+        {
+            std::vector<int> intersected;
+            for (const int c : task.allowed_cores)
+            {
+                if (std::find(by_type.begin(), by_type.end(), c) != by_type.end())
+                {
+                    intersected.push_back(c);
+                }
+            }
+            return intersected;
+        }
+        return by_type;
+    }
     if (task.has_allowed_cores && !task.allowed_cores.empty())
     {
         return task.allowed_cores;
@@ -351,12 +703,16 @@ std::set<std::string> Graph::collect_all_locks() const
 
 bool Graph::has_incoming_edge(std::string_view id) const noexcept
 {
-    return std::any_of(edges.begin(), edges.end(), [&](const EdgeSpec &edge) { return edge.enters(id); });
+    return std::any_of(edges.begin(), edges.end(), [&](const EdgeSpec &edge) {
+        return !edge.is_non_blocking_dataflow() && !edge.is_dashed() && edge.enters(id);
+    });
 }
 
 bool Graph::has_outgoing_edge(std::string_view id) const noexcept
 {
-    return std::any_of(edges.begin(), edges.end(), [&](const EdgeSpec &edge) { return edge.leaves(id); });
+    return std::any_of(edges.begin(), edges.end(), [&](const EdgeSpec &edge) {
+        return !edge.is_non_blocking_dataflow() && !edge.is_dashed() && edge.leaves(id);
+    });
 }
 
 void Graph::rebuild_index()

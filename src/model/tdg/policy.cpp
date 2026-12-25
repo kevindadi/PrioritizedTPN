@@ -144,4 +144,37 @@ std::string to_string(TdgTieMode mode)
     }
 }
 
+ChainSemantics parse_chain_semantics(std::string_view semantics)
+{
+    if (semantics == "precedence" || semantics == "event")
+    {
+        return ChainSemantics::Precedence;
+    }
+    if (semantics == "data_age" || semantics == "age" || semantics == "mda")
+    {
+        return ChainSemantics::DataAge;
+    }
+    if (semantics == "reaction_time" || semantics == "reaction" || semantics == "mrt")
+    {
+        return ChainSemantics::ReactionTime;
+    }
+    return ChainSemantics::Unknown;
+}
+
+std::string to_string(ChainSemantics semantics)
+{
+    switch (semantics)
+    {
+    case ChainSemantics::Precedence:
+        return "precedence";
+    case ChainSemantics::DataAge:
+        return "data_age";
+    case ChainSemantics::ReactionTime:
+        return "reaction_time";
+    case ChainSemantics::Unknown:
+    default:
+        return "unknown";
+    }
+}
+
 } // namespace ptpn::tdg

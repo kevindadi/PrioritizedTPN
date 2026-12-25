@@ -51,6 +51,15 @@ enum class TdgTieMode
     Unknown
 };
 
+/// End-to-end cause-effect chain timing semantics.
+enum class ChainSemantics
+{
+    Precedence,   // Event-triggered precedence latency (first release -> last completion)
+    DataAge,      // Maximum Data Age (Feiertag MDA: first release -> last read/completion before overwrite)
+    ReactionTime, // Maximum Reaction Time (Feiertag MRT: missed sample -> next read -> first completion)
+    Unknown
+};
+
 /// Parses an overrun policy identifier (`"drop"`, `"queue"`, `"abort"`).
 OverrunPolicy parse_overrun_policy(std::string_view policy);
 
@@ -62,6 +71,12 @@ TdgTieMode parse_tdg_tie_mode(std::string_view mode);
 
 /// Formats a `TdgTieMode` into its canonical JSON/CLI identifier.
 std::string to_string(TdgTieMode mode);
+
+/// Parses an end-to-end chain semantics identifier (`"precedence"`, `"data_age"`, `"reaction_time"`).
+ChainSemantics parse_chain_semantics(std::string_view semantics);
+
+/// Formats a `ChainSemantics` into its canonical JSON/CLI identifier.
+std::string to_string(ChainSemantics semantics);
 
 /// Returns true if `unit` is a supported time-unit metadata string.
 inline bool is_valid_time_unit(std::string_view unit) noexcept
