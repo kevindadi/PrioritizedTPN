@@ -214,6 +214,22 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
         }
         const TaskTopology &topo = *topo_it->second;
 
+        bool core_has_isr = false;
+        bool core_has_nmi = false;
+        if (trace_ != nullptr && topo.core >= 0)
+        {
+            for (const auto &tt : trace_->tasks)
+            {
+                if (tt.is_isr && tt.core == topo.core)
+                {
+                    core_has_isr = true;
+                    if (!tt.maskable)
+                    {
+                        core_has_nmi = true;
+                    }
+                }
+            }
+        }
         std::vector<std::size_t> pos_suspendable_execs;
         for (std::size_t t : topo.exec_transitions)
         {
@@ -223,7 +239,9 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
             }
             const auto &tr = net_.transition(TransitionId{t});
             const int lat = tr.time_interval.effective_latest();
-            if (tr.suspendable && (lat == kInfTime || lat > 0))
+            const bool irq_interruptible =
+                core_has_isr && (!topo.is_isr || core_has_nmi);
+            if ((tr.suspendable || irq_interruptible) && (lat == kInfTime || lat > 0))
             {
                 pos_suspendable_execs.push_back(t);
             }
@@ -358,7 +376,8 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                     const engine::DiscreteLayout *nxt_dl = discrete_of_[e.target];
                     const bool still_enabled = !fired_self && engine::contains(nxt_dl->struct_enabled, t);
                     bool reset_on_preempt = false;
-                    if (still_enabled && trace_ != nullptr && net_.transition(TransitionId{t}).suspendable &&
+                    if (still_enabled && trace_ != nullptr && !topo.is_isr &&
+                        net_.transition(TransitionId{t}).suspendable &&
                         !engine::contains(nxt_dl->priority_enabled, t))
                     {
                         reset_on_preempt =

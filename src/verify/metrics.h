@@ -200,6 +200,10 @@ struct TaskMetrics
     int bcet = 0;
     int period = 0;
     int deadline = 0;
+    bool is_isr = false;
+    int irq_priority = 0;
+    bool maskable = true;
+    bool nested = false;
 
     bool observed = false;
     int activations = 0;
@@ -284,9 +288,25 @@ struct LockMetrics
 struct CoreMetrics
 {
     int core = kControlCore;
+    std::string core_type;
+    double speed = 1.0;
+    int capacity = 1;
+    std::string policy;
     double util_min = 0.0;
     double util_max = 0.0;
     double graph_busy_fraction = 0.0;
+};
+
+struct ChannelMetrics
+{
+    std::string source;
+    std::string target;
+    int buffer_size = 1;
+    int initial_tokens = 0;
+    int max_occupancy = 0;
+    bool overflow = false;
+    bool drop_on_full = false;
+    std::optional<int> payload_bytes;
 };
 
 struct HorizonInfo
@@ -320,6 +340,7 @@ struct ChainMetrics
 {
     std::string id;
     std::vector<std::string> tasks;
+    tdg::ChainSemantics semantics = tdg::ChainSemantics::Precedence;
     int deadline = 0;
     bool has_deadline = false;
     bool observed = false;
@@ -395,6 +416,7 @@ struct MetricsReport
 
     std::vector<TaskMetrics> tasks;
     std::vector<ChainMetrics> chains;
+    std::vector<ChannelMetrics> channels;
     std::vector<LockMetrics> locks;
     std::vector<CoreMetrics> cores;
 
@@ -475,6 +497,10 @@ class MetricsAnalyzer
         int period = 0;
         int deadline = 0;
         int preemption_cost = 0;
+        bool is_isr = false;
+        int irq_priority = 0;
+        bool maskable = true;
+        bool nested = false;
         std::optional<int> max_response_jitter;
         std::optional<double> max_suspension;
         std::vector<std::string> locks;
@@ -619,15 +645,15 @@ class MetricsAnalyzer
                                                               std::size_t target_vertex) const;
     [[nodiscard]] std::vector<std::size_t> collect_release_states(const TaskTopology &task,
                                                                   int *activations_out = nullptr) const;
-    [[nodiscard]] WindowEvalResult evaluate_window_lp(const std::vector<const TaskTopology *> &stage_tasks,
-                                                      const std::vector<std::size_t> &starts,
-                                                      const std::function<double(std::size_t, const Edge &)> &weight_fn,
-                                                      const std::function<int(std::size_t, const Edge &)> &ub_fn,
-                                                      const std::function<int(std::size_t, const Edge &)> &lb_fn,
-                                                      bool maximize, bool track_witness, bool verify_prefixes,
-                                                      bool certify_cycles, bool compute_branch_min = false,
-                                                      double stop_at_lb = -1.0,
-                                                      long long active_time_cap = -1) const;
+    [[nodiscard]] WindowEvalResult evaluate_window_lp(
+        const std::vector<const TaskTopology *> &stage_tasks, const std::vector<std::size_t> &starts,
+        const std::function<double(std::size_t, const Edge &)> &weight_fn,
+        const std::function<int(std::size_t, const Edge &)> &ub_fn,
+        const std::function<int(std::size_t, const Edge &)> &lb_fn, bool maximize, bool track_witness,
+        bool verify_prefixes, bool certify_cycles, bool compute_branch_min = false, double stop_at_lb = -1.0,
+        long long active_time_cap = -1, tdg::ChainSemantics semantics = tdg::ChainSemantics::Precedence,
+        std::span<const std::optional<std::size_t>> commit_transitions = {},
+        bool start_wait_next_release = false, std::span<const char> hop_is_dataflow = {}) const;
 };
 
 } // namespace ptpn::verify

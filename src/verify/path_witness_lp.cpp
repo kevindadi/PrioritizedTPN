@@ -375,7 +375,7 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
         {
             const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
             ctx.task_policy[ti] = cp;
-            if (is_dynamic_job_clock_policy(cp))
+            if (!trace->tasks[ti].is_isr && is_dynamic_job_clock_policy(cp))
             {
                 ctx.has_job_clock = true;
                 job_clock_tasks.push_back(ti);
@@ -415,6 +415,7 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
     }
 
     const std::vector<std::size_t> *prev_priority_enabled = nullptr;
+    const std::vector<std::size_t> *prev_interrupted_running = nullptr;
     std::size_t prev_fired = static_cast<std::size_t>(-1);
     for (std::size_t step = 0; step < n_steps; ++step)
     {
@@ -457,6 +458,10 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
                     continue;
                 }
                 const std::size_t tis = static_cast<std::size_t>(ti);
+                if (trace->tasks[tis].is_isr)
+                {
+                    continue;
+                }
                 const tdg::SchedulePolicy cp = ctx.task_policy[tis];
                 if (!is_dynamic_job_clock_policy(cp))
                 {
@@ -473,8 +478,11 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
             for (const auto &[core, winner_ti, winner_trans] : winners)
             {
                 const tdg::SchedulePolicy cp = ctx.task_policy[winner_ti];
-                const bool continued_from_prev = prev_priority_enabled != nullptr && prev_fired != winner_trans &&
-                                                 contains_sorted(*prev_priority_enabled, winner_trans);
+                const bool continued_from_prev =
+                    prev_fired != winner_trans &&
+                    ((prev_priority_enabled != nullptr && contains_sorted(*prev_priority_enabled, winner_trans)) ||
+                     (prev_interrupted_running != nullptr &&
+                      contains_sorted(*prev_interrupted_running, winner_trans)));
                 const int init_cidx = step == 0 ? start_state.exec_index(winner_trans) : -1;
                 const bool running_at_start =
                     step == 0 && ctx.exec_expr[winner_trans].init_col >= 0 && init_cidx > 0 &&
@@ -620,10 +628,16 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
             if (trace != nullptr && net.transition(TransitionId{u}).suspendable &&
                 !contains_sorted(dst_disc.priority_enabled, u))
             {
-                const tdg::SchedulePolicy eff_pol = trace->policy_for_core(net.transition(TransitionId{u}).core);
-                if (eff_pol == tdg::SchedulePolicy::FixedRestart)
+                const int u_ti = u < task_of_trans.size() ? task_of_trans[u] : -1;
+                const bool u_is_isr = u_ti >= 0 && static_cast<std::size_t>(u_ti) < trace->tasks.size() &&
+                                      trace->tasks[static_cast<std::size_t>(u_ti)].is_isr;
+                if (!u_is_isr)
                 {
-                    reset_restart = true;
+                    const tdg::SchedulePolicy eff_pol = trace->policy_for_core(net.transition(TransitionId{u}).core);
+                    if (eff_pol == tdg::SchedulePolicy::FixedRestart)
+                    {
+                        reset_restart = true;
+                    }
                 }
             }
             if (reset_restart || !ctx.exec_expr[u].active_expr)
@@ -657,6 +671,7 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
             }
         }
         prev_priority_enabled = &src_disc.priority_enabled;
+        prev_interrupted_running = &src_disc.interrupted_running;
         prev_fired = fired;
     }
 
@@ -1140,7 +1155,7 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
         {
             const tdg::SchedulePolicy cp = trace->policy_for_core(trace->tasks[ti].core);
             task_policy[ti] = cp;
-            if (is_dynamic_job_clock_policy(cp))
+            if (!trace->tasks[ti].is_isr && is_dynamic_job_clock_policy(cp))
             {
                 job_clock_tasks.push_back(ti);
             }
@@ -1178,6 +1193,7 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
     constexpr double kTol = 1e-5;
     bool has_prev_step = false;
     const std::vector<std::size_t> *prev_priority_enabled = nullptr;
+    const std::vector<std::size_t> *prev_interrupted_running = nullptr;
     std::size_t prev_fired = static_cast<std::size_t>(-1);
     auto step_replay = [&](const ScgPathStep &st, double raw_delay) -> bool {
         if (!std::isfinite(raw_delay) || raw_delay < -1e-7)
@@ -1208,6 +1224,10 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
                     continue;
                 }
                 const std::size_t winner_ti = static_cast<std::size_t>(ti_raw);
+                if (trace->tasks[winner_ti].is_isr)
+                {
+                    continue;
+                }
                 const tdg::SchedulePolicy cp = task_policy[winner_ti];
                 if (!is_dynamic_job_clock_policy(cp))
                 {
@@ -1218,9 +1238,10 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
                     continue;
                 }
                 const int core = trace->tasks[winner_ti].core;
-                const bool continued_from_prev = has_prev_step && prev_priority_enabled != nullptr &&
-                                                 prev_fired != active_t &&
-                                                 contains_sorted(*prev_priority_enabled, active_t);
+                const bool continued_from_prev =
+                    has_prev_step && prev_fired != active_t &&
+                    ((prev_priority_enabled != nullptr && contains_sorted(*prev_priority_enabled, active_t)) ||
+                     (prev_interrupted_running != nullptr && contains_sorted(*prev_interrupted_running, active_t)));
                 const bool running_at_start = !has_prev_step && exec_clock[active_t] > kTol;
                 if (cp == tdg::SchedulePolicy::Fifo)
                 {
@@ -1337,10 +1358,16 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
             if (trace != nullptr && net.transition(TransitionId{u}).suspendable &&
                 !contains_sorted(dst_disc.priority_enabled, u))
             {
-                const tdg::SchedulePolicy eff_pol = trace->policy_for_core(net.transition(TransitionId{u}).core);
-                if (eff_pol == tdg::SchedulePolicy::FixedRestart)
+                const int u_ti = u < task_of_trans.size() ? task_of_trans[u] : -1;
+                const bool u_is_isr = u_ti >= 0 && static_cast<std::size_t>(u_ti) < trace->tasks.size() &&
+                                      trace->tasks[static_cast<std::size_t>(u_ti)].is_isr;
+                if (!u_is_isr)
                 {
-                    reset_restart = true;
+                    const tdg::SchedulePolicy eff_pol = trace->policy_for_core(net.transition(TransitionId{u}).core);
+                    if (eff_pol == tdg::SchedulePolicy::FixedRestart)
+                    {
+                        reset_restart = true;
+                    }
                 }
             }
             if (reset_restart || !exec_active[u])
@@ -1369,6 +1396,7 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
         }
         has_prev_step = true;
         prev_priority_enabled = &src_disc.priority_enabled;
+        prev_interrupted_running = &src_disc.interrupted_running;
         prev_fired = fired;
         return true;
     };

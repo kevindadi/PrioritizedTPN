@@ -225,6 +225,10 @@ void MetricsAnalyzer::build_topology()
         topo.period = src.period;
         topo.deadline = src.deadline;
         topo.preemption_cost = src.preemption_cost;
+        topo.is_isr = src.is_isr;
+        topo.irq_priority = src.irq_priority;
+        topo.maskable = src.maskable;
+        topo.nested = src.nested;
         topo.max_response_jitter = src.max_response_jitter;
         topo.max_suspension = src.max_suspension;
         topo.locks = src.locks;
@@ -619,14 +623,40 @@ bool MetricsAnalyzer::task_blocked_by_lower(const TaskTopology &task, std::size_
             continue;
         }
         const int owner = t < transition_task_.size() ? transition_task_[t] : -1;
+        const bool owner_is_isr = (owner >= 0 && static_cast<std::size_t>(owner) < tasks_.size())
+                                      ? tasks_[static_cast<std::size_t>(owner)].is_isr
+                                      : false;
+        const bool owner_maskable = (owner >= 0 && static_cast<std::size_t>(owner) < tasks_.size())
+                                        ? tasks_[static_cast<std::size_t>(owner)].maskable
+                                        : true;
         const int owner_prio = (owner >= 0 && static_cast<std::size_t>(owner) < tasks_.size())
-                                   ? tasks_[static_cast<std::size_t>(owner)].priority
+                                   ? (owner_is_isr ? tasks_[static_cast<std::size_t>(owner)].irq_priority
+                                                   : tasks_[static_cast<std::size_t>(owner)].priority)
                                    : tr.priority;
-        if (owner_prio < task.priority)
+        const int self_prio = task.is_isr ? task.irq_priority : task.priority;
+        if (task.is_isr && !owner_is_isr)
         {
             return true;
         }
-        if (owner_prio > task.priority)
+        if (!task.is_isr && owner_is_isr)
+        {
+            higher_on_core = true;
+            continue;
+        }
+        if (task.is_isr && owner_is_isr && task.maskable != owner_maskable)
+        {
+            if (!task.maskable && owner_maskable)
+            {
+                return true;
+            }
+            higher_on_core = true;
+            continue;
+        }
+        if (owner_prio < self_prio)
+        {
+            return true;
+        }
+        if (owner_prio > self_prio)
         {
             higher_on_core = true;
         }
@@ -664,6 +694,45 @@ void MetricsAnalyzer::compute_structural(MetricsReport &report)
         {
             report.bounded = false;
             report.overflow_places.push_back(net_.place(pid).name);
+        }
+    }
+
+    if (trace_ != nullptr)
+    {
+        for (const lower::ChannelTrace &ch : trace_->channels)
+        {
+            ChannelMetrics cm;
+            cm.source = ch.source;
+            cm.target = ch.target;
+            cm.buffer_size = ch.buffer_size;
+            cm.initial_tokens = ch.initial_tokens;
+            cm.drop_on_full = ch.drop_on_full;
+            cm.payload_bytes = ch.payload_bytes;
+            if (ch.buffer_place.is_valid() && ch.buffer_place.index() < report.max_tokens_per_place.size())
+            {
+                const std::size_t buf_idx = ch.buffer_place.index();
+                const bool has_tx = ch.tx_place.is_valid() && ch.tx_place.index() < report.max_tokens_per_place.size();
+                int max_occ = report.max_tokens_per_place[buf_idx];
+                if (has_tx)
+                {
+                    const std::size_t tx_idx = ch.tx_place.index();
+                    for (std::size_t v = 0; v < num_vertices_; ++v)
+                    {
+                        const std::vector<int> &m = discrete_of_[v]->marking;
+                        if (buf_idx < m.size() && tx_idx < m.size())
+                        {
+                            max_occ = std::max(max_occ, m[buf_idx] + m[tx_idx]);
+                        }
+                    }
+                }
+                cm.max_occupancy = max_occ;
+                const bool buf_ovf = std::find(overflowed_places_.begin(), overflowed_places_.end(), ch.buffer_place) !=
+                                     overflowed_places_.end();
+                const bool tx_ovf = has_tx && std::find(overflowed_places_.begin(), overflowed_places_.end(),
+                                                        ch.tx_place) != overflowed_places_.end();
+                cm.overflow = buf_ovf || tx_ovf || (!ch.drop_on_full && cm.max_occupancy > ch.buffer_size);
+            }
+            report.channels.push_back(std::move(cm));
         }
     }
 
@@ -802,6 +871,13 @@ void MetricsAnalyzer::compute_schedulability(MetricsReport &report)
             break;
         case DeadlineVerdict::Meets:
             break;
+        }
+    }
+    for (const auto &ch : report.channels)
+    {
+        if (ch.overflow)
+        {
+            unschedulable = true;
         }
     }
     report.schedulability = unschedulable ? Schedulability::Unschedulable
@@ -949,6 +1025,22 @@ void MetricsAnalyzer::compute_utilisation(MetricsReport &report)
         }
     }
 
+    const auto populate_core_meta = [&](CoreMetrics &cm, int core) {
+        cm.core = core;
+        cm.capacity = std::max(1, net_.parallelism_of_core(core));
+        if (trace_ != nullptr)
+        {
+            cm.policy = tdg::to_string(trace_->policy_for_core(core));
+            if (const lower::CoreTraceInfo *ci = trace_->core_info(core))
+            {
+                cm.core_type = ci->type;
+                cm.speed = ci->speed;
+                cm.capacity = ci->capacity;
+                cm.policy = tdg::to_string(ci->policy);
+            }
+        }
+    };
+
     if (!report.deadlock_analysis_certified)
     {
         report.has_steady_cycle = false;
@@ -956,7 +1048,7 @@ void MetricsAnalyzer::compute_utilisation(MetricsReport &report)
         for (int core : cores)
         {
             CoreMetrics cm;
-            cm.core = core;
+            populate_core_meta(cm, core);
             double umin = 0.0;
             double umax = 0.0;
             for (const TaskTopology &task : tasks_)
@@ -1039,7 +1131,7 @@ void MetricsAnalyzer::compute_utilisation(MetricsReport &report)
     for (int core : cores)
     {
         CoreMetrics cm;
-        cm.core = core;
+        populate_core_meta(cm, core);
         double umin = 0.0;
         double umax = 0.0;
         for (const TaskTopology &task : tasks_)

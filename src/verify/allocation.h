@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -80,6 +81,43 @@ struct TaskAllocSpec
     int period = 0;
     int deadline = 0;
     bool fixed = false;
+    // Optional per-domain-core execution bounds (parallel to `domain`) for heterogeneous platforms.
+    std::vector<long long> wcet_by_domain;
+    std::vector<long long> bcet_by_domain;
+
+    [[nodiscard]] long long wcet_for_domain_index(std::size_t idx) const noexcept
+    {
+        return idx < wcet_by_domain.size() ? wcet_by_domain[idx] : wcet_upper;
+    }
+
+    [[nodiscard]] long long bcet_for_domain_index(std::size_t idx) const noexcept
+    {
+        return idx < bcet_by_domain.size() ? bcet_by_domain[idx] : bcet_lower;
+    }
+
+    [[nodiscard]] long long wcet_for_core(int core) const noexcept
+    {
+        for (std::size_t i = 0; i < domain.size() && i < wcet_by_domain.size(); ++i)
+        {
+            if (domain[i] == core)
+            {
+                return wcet_by_domain[i];
+            }
+        }
+        return wcet_upper;
+    }
+
+    [[nodiscard]] long long bcet_for_core(int core) const noexcept
+    {
+        for (std::size_t i = 0; i < domain.size() && i < bcet_by_domain.size(); ++i)
+        {
+            if (domain[i] == core)
+            {
+                return bcet_by_domain[i];
+            }
+        }
+        return bcet_lower;
+    }
 };
 
 struct CapacityCheckResult
@@ -92,13 +130,15 @@ struct CapacityCheckResult
 /// Checks whether candidate `cores` passes per-core capacity/utilization pruning.
 [[nodiscard]] CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> &specs,
                                                              const std::vector<int> &cores, std::size_t real_cores,
-                                                             int cores_per_cpu = 1);
+                                                             int cores_per_cpu = 1,
+                                                             std::span<const int> core_capacities = {});
 
 /// Uses HiGHS MILP to compute a load-balanced initial core assignment seed.
 [[nodiscard]] std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<TaskAllocSpec> &specs,
                                                                            std::size_t real_cores,
                                                                            bool minimize_utilization,
-                                                                           int cores_per_cpu = 1);
+                                                                           int cores_per_cpu = 1,
+                                                                           std::span<const int> core_capacities = {});
 
 /// Searches over `allowed_cores` domains using capacity pruning, MILP seeding,
 /// and exact P-TPN verification to find Pareto-optimal feasible core allocations.

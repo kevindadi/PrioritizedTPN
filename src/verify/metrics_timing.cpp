@@ -283,7 +283,8 @@ struct DpTransEdge
 DPResult solve_exact_window_dp(std::size_t total_states, const std::vector<std::size_t> &starts,
                                const std::vector<std::vector<DpTransEdge>> &adj,
                                const std::vector<std::vector<std::size_t>> &rev_adj,
-                               const std::vector<char> &active, bool maximize)
+                               const std::vector<char> &active, bool maximize,
+                               const std::vector<char> &ignore_non_completing_cycle = {})
 {
     constexpr long long kInfBound = std::numeric_limits<long long>::max() / 4;
     if (!maximize)
@@ -387,22 +388,34 @@ DPResult solve_exact_window_dp(std::size_t total_states, const std::vector<std::
     }
 
     // 2. Tarjan SCC on active subgraph to detect positive-weight cycles (both completing and non-completing).
+    std::vector<char> scc_active = active;
+    if (!ignore_non_completing_cycle.empty())
+    {
+        for (std::size_t st = 0; st < total_states; ++st)
+        {
+            if (scc_active[st] && st < ignore_non_completing_cycle.size() && ignore_non_completing_cycle[st] &&
+                !can_reach_comp[st])
+            {
+                scc_active[st] = 0;
+            }
+        }
+    }
     std::vector<std::vector<std::size_t>> scc_adj(total_states);
     for (std::size_t st = 0; st < total_states; ++st)
     {
-        if (!active[st])
+        if (!scc_active[st])
         {
             continue;
         }
         for (const DpTransEdge &e : adj[st])
         {
-            if (!e.completes && active[e.next])
+            if (!e.completes && scc_active[e.next])
             {
                 scc_adj[st].push_back(e.next);
             }
         }
     }
-    const std::vector<long long> comp = tarjan_components(scc_adj, active);
+    const std::vector<long long> comp = tarjan_components(scc_adj, scc_active);
     long long num_comp = 0;
     for (const long long c : comp)
     {
@@ -673,7 +686,9 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     const std::function<double(std::size_t, const Edge &)> &weight_fn,
     const std::function<int(std::size_t, const Edge &)> &ub_fn,
     const std::function<int(std::size_t, const Edge &)> &lb_fn, bool maximize, bool track_witness, bool verify_prefixes,
-    bool certify_cycles, bool compute_branch_min, double stop_at_lb, long long active_time_cap) const
+    bool certify_cycles, bool compute_branch_min, double stop_at_lb, long long active_time_cap,
+    tdg::ChainSemantics semantics, std::span<const std::optional<std::size_t>> commit_transitions,
+    bool start_wait_next_release, std::span<const char> hop_is_dataflow) const
 {
     WindowEvalResult res;
     if (starts.empty() || stage_tasks.empty() || num_vertices_ == 0)
@@ -682,8 +697,19 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     }
 
     const std::size_t k = stage_tasks.size();
-    const std::size_t total_states = num_vertices_ * k;
-    auto enc = [&](std::size_t v, std::size_t stage) { return v * k + stage; };
+    const bool cause_effect =
+        (semantics == tdg::ChainSemantics::DataAge || semantics == tdg::ChainSemantics::ReactionTime);
+    constexpr std::size_t kPhaseWait = 0;
+    constexpr std::size_t kPhaseInFlight = 1;
+    constexpr std::size_t kPhaseCommit = 2;
+    const std::size_t phases = cause_effect ? 3 : 1;
+    const std::size_t num_modes = k * phases;
+    const std::size_t total_states = num_vertices_ * num_modes;
+    auto enc = [&](std::size_t v, std::size_t mode) { return v * num_modes + mode; };
+    const std::size_t start_mode =
+        cause_effect ? ((semantics == tdg::ChainSemantics::ReactionTime && start_wait_next_release) ? kPhaseWait
+                                                                                                    : kPhaseInFlight)
+                     : 0;
 
     struct TransEdge
     {
@@ -696,9 +722,9 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
         double weight = 0.0;
     };
 
-    const bool use_active_cap = maximize && active_time_cap >= 0 && k == 1;
+    const bool use_active_cap = maximize && active_time_cap >= 0 && k == 1 && !cause_effect;
 
-    // Forward BFS over active states (v, stage) from (start, 0).
+    // Forward BFS over active states (v, mode) from (start, start_mode).
     std::vector<char> active(total_states, 0);
     std::vector<std::size_t> order;
     std::vector<std::vector<TransEdge>> adj(total_states);
@@ -710,7 +736,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     {
         if (s < num_vertices_)
         {
-            const std::size_t st = enc(s, 0);
+            const std::size_t st = enc(s, start_mode);
             if (!active[st])
             {
                 active[st] = 1;
@@ -718,50 +744,172 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
             }
         }
     }
+
+    auto emit_transition = [&](std::size_t st, std::size_t v, const Edge &e, bool is_task_active_v, bool completes,
+                               std::size_t next_mode) {
+        TransEdge te;
+        te.completes = completes;
+        te.edge = e;
+        te.ub = ub_fn(v, e);
+        te.lb = lb_fn(v, e);
+        te.inactive_ub = is_task_active_v ? 0 : te.ub;
+        te.weight = weight_fn(v, e);
+        if (completes)
+        {
+            adj[st].push_back(te);
+            has_direct_comp[st] = 1;
+            return;
+        }
+        const std::size_t next_st = enc(e.target, next_mode);
+        te.next_state = next_st;
+        adj[st].push_back(te);
+        rev_adj[next_st].push_back(st);
+        if (!active[next_st])
+        {
+            active[next_st] = 1;
+            bfs.push(next_st);
+        }
+    };
+
     while (!bfs.empty())
     {
         const std::size_t st = bfs.front();
         bfs.pop();
         order.push_back(st);
-        const std::size_t v = st / k;
-        const std::size_t s = st % k;
+        const std::size_t v = st / num_modes;
+        const std::size_t mode = st % num_modes;
+        const std::size_t s = cause_effect ? (mode / 3) : mode;
+        const std::size_t phase = cause_effect ? (mode % 3) : 0;
         const bool is_task_active_v = use_active_cap && task_active(*stage_tasks[0], v);
         for (const Edge &e : out_edges_[v])
         {
-            const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
-            if (s + 1 == k && completes_stage)
+            if (!cause_effect)
             {
-                TransEdge te;
-                te.completes = true;
-                te.edge = e;
-                te.ub = ub_fn(v, e);
-                te.lb = lb_fn(v, e);
-                te.inactive_ub = is_task_active_v ? 0 : te.ub;
-                te.weight = weight_fn(v, e);
-                adj[st].push_back(te);
-                has_direct_comp[st] = 1;
+                const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
+                if (s + 1 == k && completes_stage)
+                {
+                    emit_transition(st, v, e, is_task_active_v, true, 0);
+                    continue;
+                }
+                const std::size_t next_s = (completes_stage && s + 1 < k) ? (s + 1) : s;
+                if (next_s == 0 && !task_pending(*stage_tasks[0], e.target))
+                {
+                    continue;
+                }
+                emit_transition(st, v, e, is_task_active_v, false, next_s);
                 continue;
             }
-            const std::size_t next_s = (completes_stage && s + 1 < k) ? (s + 1) : s;
-            if (next_s == 0 && !task_pending(*stage_tasks[0], e.target))
+
+            if (phase == kPhaseInFlight)
             {
-                continue;
+                const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
+                if (completes_stage)
+                {
+                    if (s + 1 == k)
+                    {
+                        emit_transition(st, v, e, false, true, 0);
+                    }
+                    else if (s < commit_transitions.size() && commit_transitions[s].has_value())
+                    {
+                        emit_transition(st, v, e, false, false, s * 3 + kPhaseCommit);
+                    }
+                    else if (edge_releases_task(*stage_tasks[s + 1], v, e))
+                    {
+                        emit_transition(st, v, e, false, false, (s + 1) * 3 + kPhaseInFlight);
+                    }
+                    else if (semantics == tdg::ChainSemantics::ReactionTime)
+                    {
+                        emit_transition(st, v, e, false, false, (s + 1) * 3 + kPhaseWait);
+                    }
+                    else
+                    {
+                        // DataAge: sample now sits fresh in register s -> s+1.
+                        emit_transition(st, v, e, false, false, s * 3 + kPhaseWait);
+                    }
+                }
+                else if (task_pending(*stage_tasks[s], e.target))
+                {
+                    emit_transition(st, v, e, false, false, s * 3 + kPhaseInFlight);
+                }
             }
-            const std::size_t next_st = enc(e.target, next_s);
-            TransEdge te;
-            te.next_state = next_st;
-            te.completes = false;
-            te.edge = e;
-            te.ub = ub_fn(v, e);
-            te.lb = lb_fn(v, e);
-            te.inactive_ub = is_task_active_v ? 0 : te.ub;
-            te.weight = weight_fn(v, e);
-            adj[st].push_back(te);
-            rev_adj[next_st].push_back(st);
-            if (!active[next_st])
+            else if (phase == kPhaseCommit)
             {
-                active[next_st] = 1;
-                bfs.push(next_st);
+                const bool committed = s < commit_transitions.size() && commit_transitions[s].has_value() &&
+                                       e.transition_id >= 0 &&
+                                       static_cast<std::size_t>(e.transition_id) == *commit_transitions[s];
+                if (committed)
+                {
+                    if (semantics == tdg::ChainSemantics::ReactionTime)
+                    {
+                        if (edge_releases_task(*stage_tasks[s + 1], v, e))
+                        {
+                            emit_transition(st, v, e, false, false, (s + 1) * 3 + kPhaseInFlight);
+                        }
+                        else
+                        {
+                            emit_transition(st, v, e, false, false, (s + 1) * 3 + kPhaseWait);
+                        }
+                    }
+                    else
+                    {
+                        emit_transition(st, v, e, false, false, s * 3 + kPhaseWait);
+                    }
+                }
+                else
+                {
+                    emit_transition(st, v, e, false, false, s * 3 + kPhaseCommit);
+                }
+            }
+            else
+            {
+                // phase == kPhaseWait
+                if (semantics == tdg::ChainSemantics::ReactionTime)
+                {
+                    if (edge_releases_task(*stage_tasks[s], v, e))
+                    {
+                        emit_transition(st, v, e, false, false, s * 3 + kPhaseInFlight);
+                    }
+                    else
+                    {
+                        emit_transition(st, v, e, false, false, s * 3 + kPhaseWait);
+                    }
+                }
+                else if (s + 1 < k)
+                {
+                    // DataAge wait phase for hop s -> s+1: register dataflow hops keep a fresh
+                    // sample until overwritten (and can be read by multiple releases of T_{s+1}),
+                    // whereas precedence/channel hops use single-consumption wait.
+                    const bool df_hop = (s >= hop_is_dataflow.size()) ? true : (hop_is_dataflow[s] != 0);
+                    const bool reader_releases = edge_releases_task(*stage_tasks[s + 1], v, e);
+                    if (!df_hop)
+                    {
+                        if (reader_releases)
+                        {
+                            emit_transition(st, v, e, false, false, (s + 1) * 3 + kPhaseInFlight);
+                        }
+                        else
+                        {
+                            emit_transition(st, v, e, false, false, s * 3 + kPhaseWait);
+                        }
+                    }
+                    else
+                    {
+                        const bool has_commit = s < commit_transitions.size() && commit_transitions[s].has_value();
+                        const bool overwritten =
+                            has_commit ? (e.transition_id >= 0 &&
+                                          static_cast<std::size_t>(e.transition_id) == *commit_transitions[s])
+                                       : edge_completes_task(*stage_tasks[s], v, e);
+                        if (reader_releases && !overwritten)
+                        {
+                            emit_transition(st, v, e, false, false, (s + 1) * 3 + kPhaseInFlight);
+                            emit_transition(st, v, e, false, false, s * 3 + kPhaseWait);
+                        }
+                        else if (!overwritten)
+                        {
+                            emit_transition(st, v, e, false, false, s * 3 + kPhaseWait);
+                        }
+                    }
+                }
             }
         }
     }
@@ -807,19 +955,36 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
     std::vector<long long> rem_inactive_ub(total_states, -1);
     if (maximize)
     {
+        // In DataAge kPhaseWait, a branch that stays in the register after no future read can
+        // ever reach chain completion (!can_reach_comp) is NOT a starvation/non-completion cycle.
+        std::vector<char> scc_active = active;
+        if (semantics == tdg::ChainSemantics::DataAge)
+        {
+            for (const std::size_t st : order)
+            {
+                if (((st % num_modes) % 3) == kPhaseWait && !can_reach_comp[st])
+                {
+                    scc_active[st] = 0;
+                }
+            }
+        }
         std::vector<std::vector<std::size_t>> scc_adj(total_states);
         for (const std::size_t st : order)
         {
+            if (!scc_active[st])
+            {
+                continue;
+            }
             scc_adj[st].reserve(adj[st].size());
             for (const TransEdge &te : adj[st])
             {
-                if (!te.completes)
+                if (!te.completes && scc_active[te.next_state])
                 {
                     scc_adj[st].push_back(te.next_state);
                 }
             }
         }
-        const std::vector<long long> comp = tarjan_components(scc_adj, active);
+        const std::vector<long long> comp = tarjan_components(scc_adj, scc_active);
         long long num_comp = 0;
         for (const std::size_t st : order)
         {
@@ -1305,6 +1470,10 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
             {
                 return;
             }
+            if (!can_reach_comp[st] && (!maximize || !can_reach_pos_cycle[st]))
+            {
+                return;
+            }
             if (++dfs_steps > max_dfs_steps)
             {
                 budget_exceeded = true;
@@ -1360,7 +1529,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                 {
                     return;
                 }
-                const ScgPathStep step{st / k, te.edge.target, static_cast<std::size_t>(te.edge.transition_id)};
+                const ScgPathStep step{st / num_modes, te.edge.target, static_cast<std::size_t>(te.edge.transition_id)};
 
                 if (te.completes)
                 {
@@ -1733,6 +1902,17 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                         {
                             res.reachable = true;
                             res.infinite = true;
+                            if (semantics == tdg::ChainSemantics::DataAge && can_reach_comp[te.next_state])
+                            {
+                                // Completing DataAge cycle (e.g. one-shot writer read repeatedly by a
+                                // periodic reader): latency grows without bound, though reads still complete.
+                                res.unbounded_completing = true;
+                                if (track_witness)
+                                {
+                                    res.witness_path = name_scg_steps(net_, cyc_test);
+                                }
+                                return;
+                            }
                             res.non_completion_certified = true;
                             res.non_completion_certificate =
                                 build_non_completion_cert(net_, p0.initial_id, full_prefix, cert.prefix_durations,
@@ -1748,7 +1928,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
                             break;
                         }
                     }
-                    if (res.non_completion_certified)
+                    if (res.non_completion_certified || res.unbounded_completing)
                     {
                         continue;
                     }
@@ -1791,7 +1971,7 @@ MetricsAnalyzer::WindowEvalResult MetricsAnalyzer::evaluate_window_lp(
             break;
         }
         current_start_vertex = s;
-        const std::size_t start_st = enc(s, 0);
+        const std::size_t start_st = enc(s, start_mode);
         path_steps.clear();
         path_weights.clear();
         stack_pos[start_st] = 0;
@@ -1945,6 +2125,10 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
         tm.bcet = task.bcet;
         tm.period = task.period;
         tm.deadline = task.deadline;
+        tm.is_isr = task.is_isr;
+        tm.irq_priority = task.irq_priority;
+        tm.maskable = task.maskable;
+        tm.nested = task.nested;
         tm.has_deadline = task.deadline > 0;
         tm.has_max_response_jitter = task.max_response_jitter.has_value();
         tm.max_response_jitter = task.max_response_jitter.value_or(0);
@@ -2322,7 +2506,7 @@ void MetricsAnalyzer::compute_task_timing(MetricsReport &report)
                     if (tm.has_deadline && (obs.capped || obs.value > tm.deadline))
                     {
                         tm.worst_case_path = build_witness_path(release_states, obs.witness_target);
-                        if (!exact_ && !tm.worst_case_path.empty() && trace_ != nullptr &&
+                        if (!exact_ && !tm.worst_case_path.empty() && trace_ != nullptr && !trace_->has_interrupts() &&
                             (trace_->policy == tdg::SchedulePolicy::Fixed ||
                              trace_->policy == tdg::SchedulePolicy::FixedResume))
                         {
@@ -2780,6 +2964,7 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport &report)
         ChainMetrics cm;
         cm.id = chain.id;
         cm.tasks = chain.tasks;
+        cm.semantics = chain.semantics;
         cm.deadline = chain.deadline;
         cm.has_deadline = chain.has_deadline;
 
@@ -2811,34 +2996,151 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport &report)
             continue;
         }
 
-        bool chain_overlap = false;
-        for (std::size_t v = 0; v < num_vertices_ && !chain_overlap; ++v)
+        // Resolve optional delayed register-commit transitions and per-hop dataflow classification.
+        const std::size_t k = stage_tasks.size();
+        std::vector<std::optional<std::size_t>> commit_transitions(k > 0 ? k - 1 : 0, std::nullopt);
+        std::vector<PlaceId> commit_tx_places(k > 0 ? k - 1 : 0, kInvalidPlace);
+        std::vector<char> hop_is_dataflow(k > 0 ? k - 1 : 0, 1);
+        if (chain.semantics == tdg::ChainSemantics::DataAge || chain.semantics == tdg::ChainSemantics::ReactionTime)
         {
-            for (const TaskTopology *st : stage_tasks)
+            for (std::size_t s = 0; s + 1 < k; ++s)
             {
-                if (count_task_in_flight(*st, v) > 1)
+                bool found_register = false;
+                for (const lower::DataEdgeTrace &de : trace_->data_edges)
                 {
-                    chain_overlap = true;
-                    break;
+                    if (de.source == chain.tasks[s] && de.target == chain.tasks[s + 1])
+                    {
+                        found_register = true;
+                        if (de.commit_transition.has_value())
+                        {
+                            commit_transitions[s] = de.commit_transition->index();
+                        }
+                        if (de.tx_place.is_valid())
+                        {
+                            commit_tx_places[s] = de.tx_place;
+                        }
+                        break;
+                    }
+                }
+                if (found_register)
+                {
+                    hop_is_dataflow[s] = 1;
+                    continue;
+                }
+                bool found_channel = false;
+                for (const lower::ChannelTrace &ch : trace_->channels)
+                {
+                    if (ch.source == chain.tasks[s] && ch.target == chain.tasks[s + 1])
+                    {
+                        found_channel = true;
+                        break;
+                    }
+                }
+                if (found_channel)
+                {
+                    hop_is_dataflow[s] = 0;
+                }
+                else
+                {
+                    hop_is_dataflow[s] = stage_tasks[s + 1]->periodic_transition.has_value() ? 1 : 0;
+                }
+            }
+        }
+        bool first_strictly_periodic = false;
+        if (first_task.periodic_transition.has_value())
+        {
+            const std::size_t pt = *first_task.periodic_transition;
+            if (pt < net_.num_transitions() &&
+                !is_inf(net_.transition(TransitionId{pt}).time_interval.effective_latest()))
+            {
+                first_strictly_periodic = true;
+            }
+        }
+        const bool reaction_wait_next =
+            chain.semantics == tdg::ChainSemantics::ReactionTime && first_strictly_periodic;
+
+        // For ReactionTime with a strictly periodic first stage, include initial states where
+        // T0 is not yet at entry (e.g. offset > period) so startup reaction time is captured.
+        std::vector<std::size_t> max_starts = release_states;
+        if (reaction_wait_next)
+        {
+            std::set<std::size_t> uniq(max_starts.begin(), max_starts.end());
+            for (engine::SCVertex initial : initial_vertices_)
+            {
+                const std::size_t init_id = graph_.compact_vertex(initial).id;
+                if (init_id < num_vertices_ && !task_at_entry(first_task, init_id) && uniq.insert(init_id).second)
+                {
+                    max_starts.push_back(init_id);
                 }
             }
         }
 
-        const std::size_t k = stage_tasks.size();
+        bool chain_overlap = false;
+        bool register_commit_overlap = false;
+        for (std::size_t v = 0; v < num_vertices_ && (!chain_overlap || !register_commit_overlap); ++v)
+        {
+            if (!chain_overlap)
+            {
+                for (const TaskTopology *st : stage_tasks)
+                {
+                    if (count_task_in_flight(*st, v) > 1)
+                    {
+                        chain_overlap = true;
+                        break;
+                    }
+                }
+            }
+            if (!register_commit_overlap)
+            {
+                const std::vector<int> &m = discrete_of_[v]->marking;
+                for (std::size_t s = 0; s + 1 < k; ++s)
+                {
+                    if (!commit_tx_places[s].is_valid() || commit_tx_places[s].index() >= m.size() ||
+                        m[commit_tx_places[s].index()] <= 0)
+                    {
+                        continue;
+                    }
+                    for (const Edge &e : out_edges_[v])
+                    {
+                        if (edge_completes_task(*stage_tasks[s], v, e))
+                        {
+                            register_commit_overlap = true;
+                            break;
+                        }
+                    }
+                    if (register_commit_overlap)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
         const bool use_lp = exact_wcrt_ && has_zones && wcrt_lb_valid_;
 
         auto run_chain_dp = [&](bool maximize, bool use_min_dwell) -> DPResult {
-            const std::size_t total_states = num_vertices_ * k;
+            const bool cause_effect = (chain.semantics == tdg::ChainSemantics::DataAge ||
+                                       chain.semantics == tdg::ChainSemantics::ReactionTime);
+            constexpr std::size_t kPhaseWait = 0;
+            constexpr std::size_t kPhaseInFlight = 1;
+            constexpr std::size_t kPhaseCommit = 2;
+            const std::size_t phases = cause_effect ? 3 : 1;
+            const std::size_t num_modes = k * phases;
+            const std::size_t total_states = num_vertices_ * num_modes;
+            const std::size_t start_mode =
+                cause_effect ? ((maximize && reaction_wait_next) ? kPhaseWait : kPhaseInFlight) : 0;
+            const std::vector<std::size_t> &dp_starts = (maximize && reaction_wait_next) ? max_starts : release_states;
+
             std::vector<char> active(total_states, 0);
             std::vector<std::vector<DpTransEdge>> adj(total_states);
             std::vector<std::vector<std::size_t>> rev_adj(total_states);
             std::vector<std::size_t> start_states;
             std::queue<std::size_t> q;
-            for (const std::size_t s : release_states)
+            for (const std::size_t s : dp_starts)
             {
                 if (s < num_vertices_)
                 {
-                    const std::size_t st = s * k;
+                    const std::size_t st = s * num_modes + start_mode;
                     if (!active[st])
                     {
                         active[st] = 1;
@@ -2847,39 +3149,164 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport &report)
                     }
                 }
             }
+            auto push_dp_edge = [&](std::size_t st, std::size_t target_v, int w, bool completes,
+                                    std::size_t next_mode) {
+                if (completes)
+                {
+                    adj[st].push_back(DpTransEdge{0, true, w});
+                    return;
+                }
+                const std::size_t next_st = target_v * num_modes + next_mode;
+                adj[st].push_back(DpTransEdge{next_st, false, w});
+                rev_adj[next_st].push_back(st);
+                if (!active[next_st])
+                {
+                    active[next_st] = 1;
+                    q.push(next_st);
+                }
+            };
             while (!q.empty())
             {
                 const std::size_t st = q.front();
                 q.pop();
-                const std::size_t v = st / k;
-                const std::size_t s = st % k;
+                const std::size_t v = st / num_modes;
+                const std::size_t mode = st % num_modes;
+                const std::size_t s = cause_effect ? (mode / 3) : mode;
+                const std::size_t phase = cause_effect ? (mode % 3) : 0;
                 for (const Edge &e : out_edges_[v])
                 {
                     const int w = use_min_dwell ? e.dwell_min : e.dwell_max;
-                    const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
-                    if (s + 1 == k && completes_stage)
+                    if (!cause_effect)
                     {
-                        adj[st].push_back(DpTransEdge{0, true, w});
+                        const bool completes_stage = edge_completes_task(*stage_tasks[s], v, e);
+                        if (s + 1 == k && completes_stage)
+                        {
+                            push_dp_edge(st, e.target, w, true, 0);
+                        }
+                        else
+                        {
+                            const std::size_t next_s = (completes_stage && s + 1 < k) ? (s + 1) : s;
+                            if (next_s == 0 && !task_pending(*stage_tasks[0], e.target))
+                            {
+                                continue;
+                            }
+                            push_dp_edge(st, e.target, w, false, next_s);
+                        }
+                        continue;
+                    }
+
+                    if (phase == kPhaseInFlight)
+                    {
+                        if (edge_completes_task(*stage_tasks[s], v, e))
+                        {
+                            if (s + 1 == k)
+                            {
+                                push_dp_edge(st, e.target, w, true, 0);
+                            }
+                            else if (s < commit_transitions.size() && commit_transitions[s].has_value())
+                            {
+                                push_dp_edge(st, e.target, w, false, s * 3 + kPhaseCommit);
+                            }
+                            else if (edge_releases_task(*stage_tasks[s + 1], v, e))
+                            {
+                                push_dp_edge(st, e.target, w, false, (s + 1) * 3 + kPhaseInFlight);
+                            }
+                            else if (chain.semantics == tdg::ChainSemantics::ReactionTime)
+                            {
+                                push_dp_edge(st, e.target, w, false, (s + 1) * 3 + kPhaseWait);
+                            }
+                            else
+                            {
+                                push_dp_edge(st, e.target, w, false, s * 3 + kPhaseWait);
+                            }
+                        }
+                        else if (task_pending(*stage_tasks[s], e.target))
+                        {
+                            push_dp_edge(st, e.target, w, false, s * 3 + kPhaseInFlight);
+                        }
+                    }
+                    else if (phase == kPhaseCommit)
+                    {
+                        const bool committed = s < commit_transitions.size() && commit_transitions[s].has_value() &&
+                                               e.transition_id >= 0 &&
+                                               static_cast<std::size_t>(e.transition_id) == *commit_transitions[s];
+                        if (committed)
+                        {
+                            if (chain.semantics == tdg::ChainSemantics::ReactionTime)
+                            {
+                                push_dp_edge(st, e.target, w, false,
+                                             edge_releases_task(*stage_tasks[s + 1], v, e)
+                                                 ? ((s + 1) * 3 + kPhaseInFlight)
+                                                 : ((s + 1) * 3 + kPhaseWait));
+                            }
+                            else
+                            {
+                                push_dp_edge(st, e.target, w, false, s * 3 + kPhaseWait);
+                            }
+                        }
+                        else
+                        {
+                            push_dp_edge(st, e.target, w, false, s * 3 + kPhaseCommit);
+                        }
                     }
                     else
                     {
-                        const std::size_t next_s = (completes_stage && s + 1 < k) ? (s + 1) : s;
-                        if (next_s == 0 && !task_pending(*stage_tasks[0], e.target))
+                        if (chain.semantics == tdg::ChainSemantics::ReactionTime)
                         {
-                            continue;
+                            push_dp_edge(st, e.target, w, false,
+                                         edge_releases_task(*stage_tasks[s], v, e) ? (s * 3 + kPhaseInFlight)
+                                                                                   : (s * 3 + kPhaseWait));
                         }
-                        const std::size_t next_st = e.target * k + next_s;
-                        adj[st].push_back(DpTransEdge{next_st, false, w});
-                        rev_adj[next_st].push_back(st);
-                        if (!active[next_st])
+                        else if (s + 1 < k)
                         {
-                            active[next_st] = 1;
-                            q.push(next_st);
+                            const bool df_hop = (s >= hop_is_dataflow.size()) ? true : (hop_is_dataflow[s] != 0);
+                            const bool reader_releases = edge_releases_task(*stage_tasks[s + 1], v, e);
+                            if (!df_hop)
+                            {
+                                if (reader_releases)
+                                {
+                                    push_dp_edge(st, e.target, w, false, (s + 1) * 3 + kPhaseInFlight);
+                                }
+                                else
+                                {
+                                    push_dp_edge(st, e.target, w, false, s * 3 + kPhaseWait);
+                                }
+                            }
+                            else
+                            {
+                                const bool has_commit =
+                                    s < commit_transitions.size() && commit_transitions[s].has_value();
+                                const bool overwritten =
+                                    has_commit ? (e.transition_id >= 0 &&
+                                                  static_cast<std::size_t>(e.transition_id) == *commit_transitions[s])
+                                               : edge_completes_task(*stage_tasks[s], v, e);
+                                if (reader_releases && !overwritten)
+                                {
+                                    push_dp_edge(st, e.target, w, false, (s + 1) * 3 + kPhaseInFlight);
+                                    push_dp_edge(st, e.target, w, false, s * 3 + kPhaseWait);
+                                }
+                                else if (!overwritten)
+                                {
+                                    push_dp_edge(st, e.target, w, false, s * 3 + kPhaseWait);
+                                }
+                            }
                         }
                     }
                 }
             }
-            return solve_exact_window_dp(total_states, start_states, adj, rev_adj, active, maximize);
+            std::vector<char> ignore_wait_dead;
+            if (chain.semantics == tdg::ChainSemantics::DataAge && maximize)
+            {
+                ignore_wait_dead.assign(total_states, 0);
+                for (std::size_t st = 0; st < total_states; ++st)
+                {
+                    if (active[st] && ((st % num_modes) % 3) == kPhaseWait)
+                    {
+                        ignore_wait_dead[st] = 1;
+                    }
+                }
+            }
+            return solve_exact_window_dp(total_states, start_states, adj, rev_adj, active, maximize, ignore_wait_dead);
         };
 
         bool infinite_proven = false;
@@ -2890,15 +3317,17 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport &report)
             const auto unit_w = [](std::size_t, const Edge &) { return 1.0; };
             const auto w_dwell_max = [](std::size_t, const Edge &e) { return e.dwell_max; };
             const auto w_dwell_min = [](std::size_t, const Edge &e) { return e.dwell_min; };
-            const WindowEvalResult max_res =
-                evaluate_window_lp(stage_tasks, release_states, unit_w, w_dwell_max, w_dwell_min, true, true, true,
-                                   true, /*compute_branch_min=*/false);
+            const WindowEvalResult max_res = evaluate_window_lp(
+                stage_tasks, max_starts, unit_w, w_dwell_max, w_dwell_min, true, true, true, true,
+                /*compute_branch_min=*/false, /*stop_at_lb=*/-1.0, /*active_time_cap=*/-1, chain.semantics,
+                commit_transitions, reaction_wait_next, hop_is_dataflow);
             apply_lp_wcrt_fields(cm, max_res, graph_complete(), exact_, wcrt_lb_valid_, infinite_proven,
                                  upper_bound_complete);
 
-            const WindowEvalResult min_res =
-                evaluate_window_lp(stage_tasks, release_states, unit_w, w_dwell_max, w_dwell_min, false, false, false,
-                                   false);
+            const WindowEvalResult min_res = evaluate_window_lp(
+                stage_tasks, release_states, unit_w, w_dwell_max, w_dwell_min, false, false, false, false,
+                /*compute_branch_min=*/false, /*stop_at_lb=*/-1.0, /*active_time_cap=*/-1, chain.semantics,
+                commit_transitions, /*start_wait_next_release=*/false, hop_is_dataflow);
             if (!min_res.reachable || !min_res.has_upper_bound)
             {
                 cm.bcrt.infinite = true;
@@ -2936,7 +3365,7 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport &report)
             }
         }
 
-        if (chain_overlap && !infinite_proven && !cm.non_completion_certified)
+        if ((chain_overlap || register_commit_overlap) && !infinite_proven && !cm.non_completion_certified)
         {
             upper_bound_complete = false;
             cm.wcrt_exact = false;
@@ -2945,7 +3374,7 @@ void MetricsAnalyzer::compute_chain_timing(MetricsReport &report)
                 cm.wcrt_evidence == "bounded_interval")
             {
                 cm.wcrt_evidence = "undecided";
-                cm.undecided_reason = "multi_job_overlap";
+                cm.undecided_reason = chain_overlap ? "multi_job_overlap" : "register_commit_overlap";
             }
         }
 

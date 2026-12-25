@@ -38,7 +38,7 @@ long long lcm_ll(long long a, long long b)
     return (a / divisor) * b;
 }
 
-void add_hyperperiod_and_cores(const lower::LoweringTrace &trace, MetricsReport &report)
+void add_hyperperiod_and_cores(const petri::Net &net, const lower::LoweringTrace &trace, MetricsReport &report)
 {
     long long hyperperiod = 0;
     std::set<int> cores;
@@ -63,6 +63,15 @@ void add_hyperperiod_and_cores(const lower::LoweringTrace &trace, MetricsReport 
     {
         CoreMetrics cm;
         cm.core = core;
+        cm.capacity = std::max(1, net.parallelism_of_core(core));
+        cm.policy = tdg::to_string(trace.policy_for_core(core));
+        if (const lower::CoreTraceInfo *ci = trace.core_info(core))
+        {
+            cm.core_type = ci->type;
+            cm.speed = ci->speed;
+            cm.capacity = ci->capacity;
+            cm.policy = tdg::to_string(ci->policy);
+        }
         for (const auto &task : trace.tasks)
         {
             if (task.core != core || task.period <= 0)
@@ -73,6 +82,30 @@ void add_hyperperiod_and_cores(const lower::LoweringTrace &trace, MetricsReport 
             cm.util_max += static_cast<double>(task.wcet) / task.period;
         }
         report.cores.push_back(std::move(cm));
+    }
+}
+
+void merge_channel_metrics(std::vector<ChannelMetrics> &dst, const std::vector<ChannelMetrics> &src,
+                           bool replace_existing = false)
+{
+    for (const ChannelMetrics &ch : src)
+    {
+        auto it = std::find_if(dst.begin(), dst.end(), [&](const ChannelMetrics &existing) {
+            return existing.source == ch.source && existing.target == ch.target;
+        });
+        if (it == dst.end())
+        {
+            dst.push_back(ch);
+        }
+        else if (replace_existing)
+        {
+            *it = ch;
+        }
+        else
+        {
+            it->max_occupancy = std::max(it->max_occupancy, ch.max_occupancy);
+            it->overflow = it->overflow || ch.overflow;
+        }
     }
 }
 
@@ -167,6 +200,7 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
                                       cone_report.deadlock_states.end());
         merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
         merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
+        merge_channel_metrics(merged.channels, cone_report.channels);
 
         const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
                                      [&](const TaskMetrics &tm) { return tm.name == task_trace.name; });
@@ -186,11 +220,18 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
         max_rec_cost = std::max(max_rec_cost, tt.preemption_cost);
     }
     merged.recovery_cost = max_rec_cost;
-    add_hyperperiod_and_cores(system.trace, merged);
+    add_hyperperiod_and_cores(system.net, system.trace, merged);
 
     merged.deadlock_analysis_certified = !merged.truncated && !any_horizon_truncated;
     bool unschedulable = !merged.deadlock_states.empty();
     bool unknown = !merged.deadlock_analysis_certified;
+    for (const auto &ch : merged.channels)
+    {
+        if (ch.overflow)
+        {
+            unschedulable = true;
+        }
+    }
     for (const auto &tm : merged.tasks)
     {
         if (tm.local_deadlock || tm.non_completion_certified || (tm.has_deadline && tm.deadline_missed) ||
@@ -285,11 +326,22 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
     std::size_t cone_tasks_refined = 0;
     bool all_observed_exact = !stage1_stats.truncated && !any_horizon_truncated && !options.extrapolation;
 
+    std::set<std::string> stage1_overflow_tasks;
+    for (const auto &ch : merged.channels)
+    {
+        if (ch.overflow)
+        {
+            stage1_overflow_tasks.insert(ch.source);
+            stage1_overflow_tasks.insert(ch.target);
+        }
+    }
+    std::set<std::pair<std::string, std::string>> refined_channels;
+
     for (TaskMetrics &tm : merged.tasks)
     {
         const bool needs_exact_refinement =
             stage1_stats.truncated || any_horizon_truncated || tm.local_deadlock || tm.non_completion_certified ||
-            tm.wcrt.infinite || !tm.observed ||
+            tm.wcrt.infinite || !tm.observed || stage1_overflow_tasks.contains(tm.name) ||
             (tm.has_deadline && tm.verdict != DeadlineVerdict::Meets) ||
             (tm.has_max_response_jitter && tm.jitter_verdict != DeadlineVerdict::Meets) ||
             (tm.has_max_suspension_bound &&
@@ -369,6 +421,11 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
                                       cone_report.deadlock_states.end());
         merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
         merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
+        for (const ChannelMetrics &ch : cone_report.channels)
+        {
+            const bool first_exact = refined_channels.insert({ch.source, ch.target}).second;
+            merge_channel_metrics(merged.channels, std::vector<ChannelMetrics>{ch}, first_exact);
+        }
 
         const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
                                      [&](const TaskMetrics &m) { return m.name == tm.name; });
@@ -399,6 +456,13 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
     merged.deadlock_analysis_certified = !merged.truncated && !any_horizon_truncated;
     bool unschedulable = !merged.deadlock_states.empty();
     bool unknown = merged.truncated || any_horizon_truncated;
+    for (const auto &ch : merged.channels)
+    {
+        if (ch.overflow)
+        {
+            unschedulable = true;
+        }
+    }
     for (const auto &tm : merged.tasks)
     {
         if (tm.local_deadlock || tm.non_completion_certified || (tm.has_deadline && tm.deadline_missed) ||
@@ -885,9 +949,12 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
         {
             any_deadline_miss = true;
             const std::string evidence =
-                chain.wcrt_lb.infinite
+                chain.non_completion_certified
                     ? "the chain provably never completes"
-                    : "a certified worst-case end-to-end latency of at least " + std::to_string(chain.wcrt_lb.value);
+                    : (chain.wcrt_lb.infinite
+                           ? "the chain latency is provably unbounded"
+                           : "a certified worst-case end-to-end latency of at least " +
+                                 std::to_string(chain.wcrt_lb.value));
             diagnostics->add("R-ANA-002",
                              "chain '" + chain.id + "' misses its deadline " + std::to_string(chain.deadline) + ": " +
                                  evidence,
@@ -896,8 +963,22 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
         }
     }
 
-    const bool counterexample =
-        deadlock || any_local_deadlock || any_deadline_miss || any_jitter_violation || any_suspension_violation;
+    bool any_channel_overflow = false;
+    for (const auto &ch : report.channels)
+    {
+        if (ch.overflow)
+        {
+            any_channel_overflow = true;
+            diagnostics->add("R-ANA-007",
+                             "channel '" + ch.source + " -> " + ch.target + "' overflowed its buffer_size (" +
+                                 std::to_string(ch.buffer_size) + ")",
+                             "channel:" + ch.source + "->" + ch.target, std::nullopt,
+                             "increase buffer_size, slow the producer, or speed up the consumer");
+        }
+    }
+
+    const bool counterexample = deadlock || any_local_deadlock || any_deadline_miss || any_jitter_violation ||
+                                any_suspension_violation || any_channel_overflow;
     const bool truncated = max_states_truncated || horizon_truncated || !budget_reason.empty();
     if (truncated)
     {
