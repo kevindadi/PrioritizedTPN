@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@ struct PeriodicCycleLpResult
 {
     bool certified = false;
     double cycle_duration = 0.0;
+    double prior_service = 0.0;
     std::vector<double> prefix_durations;
     std::vector<double> cycle_durations;
 };
@@ -59,17 +61,22 @@ PathTimingResult solve_scg_window_lp(const petri::Net &net, const engine::ZoneGr
                                      const lower::LoweringTrace *trace, std::size_t start_compact_id,
                                      const std::vector<ScgPathStep> &steps, std::size_t window_start = 0,
                                      const std::vector<double> &step_weights = {}, bool solve_min = true,
-                                     bool solve_max = true);
+                                     bool solve_max = true,
+                                     std::span<const engine::SCVertex> compact_to_vertex = {});
 
 // Verifies whether `prefix_steps` followed by `cycle_steps` admits a concretely
 // repeatable positive-time periodic cycle from `initial_compact_id` (enforcing
 // exact point initial clocks, periodic fixed-point clock equality at the cycle
-// anchor, and an independent multi-unroll continuous replay check).
+// anchor, optional positive prior-service & zero-merge constraints, and an
+// independent multi-unroll continuous replay check).
 PeriodicCycleLpResult solve_scg_periodic_cycle_lp(const petri::Net &net, const engine::ZoneGraph &graph,
                                                   const lower::LoweringTrace *trace, std::size_t initial_compact_id,
                                                   const std::vector<ScgPathStep> &prefix_steps,
                                                   const std::vector<ScgPathStep> &cycle_steps,
-                                                  const std::vector<double> &cycle_weights = {});
+                                                  const std::vector<double> &cycle_weights = {},
+                                                  std::span<const engine::SCVertex> compact_to_vertex = {},
+                                                  const std::vector<std::size_t> &prior_active_indices = {},
+                                                  const std::vector<std::size_t> &zero_merge_indices = {});
 
 struct SuspensionEpisodeLpResult
 {
@@ -93,7 +100,8 @@ SuspensionEpisodeLpResult solve_scg_suspension_episode_lp(
     const petri::Net &net, const engine::ZoneGraph &graph, const lower::LoweringTrace *trace,
     std::size_t start_compact_id, const std::vector<ScgPathStep> &steps,
     const std::vector<std::size_t> &prior_active_indices, const std::vector<std::size_t> &episode_offcore_indices,
-    const std::vector<std::size_t> &zero_merge_indices, std::optional<double> threshold = std::nullopt);
+    const std::vector<std::size_t> &zero_merge_indices, std::optional<double> threshold = std::nullopt,
+    std::span<const engine::SCVertex> compact_to_vertex = {});
 
 // Independently replays `prefix_steps` followed by `unrolls` repetitions of
 // `cycle_steps` using concrete continuous clock valuations and step durations.
@@ -102,7 +110,8 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
                                   const std::vector<ScgPathStep> &prefix_steps,
                                   const std::vector<double> &prefix_durations,
                                   const std::vector<ScgPathStep> &cycle_steps,
-                                  const std::vector<double> &cycle_durations, std::size_t unrolls = 3);
+                                  const std::vector<double> &cycle_durations, std::size_t unrolls = 3,
+                                  std::span<const engine::SCVertex> compact_to_vertex = {});
 
 } // namespace ptpn::verify
 

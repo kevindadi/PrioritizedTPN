@@ -91,12 +91,14 @@ struct CapacityCheckResult
 
 /// Checks whether candidate `cores` passes per-core capacity/utilization pruning.
 [[nodiscard]] CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> &specs,
-                                                             const std::vector<int> &cores, std::size_t real_cores);
+                                                             const std::vector<int> &cores, std::size_t real_cores,
+                                                             int cores_per_cpu = 1);
 
 /// Uses HiGHS MILP to compute a load-balanced initial core assignment seed.
 [[nodiscard]] std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<TaskAllocSpec> &specs,
                                                                            std::size_t real_cores,
-                                                                           bool minimize_utilization);
+                                                                           bool minimize_utilization,
+                                                                           int cores_per_cpu = 1);
 
 /// Searches over `allowed_cores` domains using capacity pruning, MILP seeding,
 /// and exact P-TPN verification to find Pareto-optimal feasible core allocations.

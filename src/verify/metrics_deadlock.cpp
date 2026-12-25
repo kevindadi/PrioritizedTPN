@@ -231,6 +231,10 @@ std::vector<long long> tarjan_components(const std::vector<std::vector<std::size
             if (frame.next_edge < adjacency[v].size())
             {
                 const std::size_t w = adjacency[v][frame.next_edge++];
+                if (w >= n || !in_subgraph[w])
+                {
+                    continue;
+                }
                 if (index[w] < 0)
                 {
                     index[w] = lowlink[w] = next_index++;
@@ -304,9 +308,15 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport &report)
     std::optional<engine::StateClassExplorer> replay;
     if (periodic_certification_)
     {
+        const auto is_fixed_resume = [](tdg::SchedulePolicy p) {
+            return p == tdg::SchedulePolicy::Fixed || p == tdg::SchedulePolicy::FixedResume;
+        };
         const tdg::SchedulePolicy policy = trace_->policy;
-        if ((policy != tdg::SchedulePolicy::Fixed && policy != tdg::SchedulePolicy::FixedResume) ||
-            all_periodic.empty() ||
+        const bool all_core_policies_ok =
+            is_fixed_resume(policy) &&
+            std::all_of(trace_->core_policies.begin(), trace_->core_policies.end(),
+                        [&](const auto &kv) { return is_fixed_resume(kv.second); });
+        if (!all_core_policies_ok || all_periodic.empty() ||
             std::any_of(net_.transitions().begin(), net_.transitions().end(),
                         [](const auto &t) { return t.time_interval.left_open || t.time_interval.right_open; }))
         {
@@ -427,6 +437,10 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport &report)
             for (const Edge &e : out_edges_[v])
             {
                 if (!pending[e.target])
+                {
+                    continue;
+                }
+                if (edge_completes_task(task, v, e))
                 {
                     continue;
                 }

@@ -29,6 +29,19 @@ TimeValue time_max(const TimeValue &left, const TimeValue &right)
     return left.value >= right.value ? left : right;
 }
 
+TimeValue time_min(const TimeValue &left, const TimeValue &right)
+{
+    if (left.infinite)
+    {
+        return right;
+    }
+    if (right.infinite)
+    {
+        return left;
+    }
+    return left.value <= right.value ? left : right;
+}
+
 bool is_time_equal(const TimeValue &left, const TimeValue &right)
 {
     return !left.infinite && !right.infinite && left.value == right.value;
@@ -148,22 +161,36 @@ void MetricsAnalyzer::flatten_graph()
     out_edges_.assign(num_vertices_, {});
     discrete_of_.assign(num_vertices_, nullptr);
     scvertex_of_.assign(num_vertices_, 0);
+    graph_rev_adj_.clear();
+    graph_rev_built_ = false;
+    prefix_cache_.clear();
 
     for (std::size_t v = 0; v < num_vertices_; ++v)
     {
         const std::size_t sid = graph_.compact_vertex(v).id;
-        discrete_of_[sid] = &graph_.discrete(v);
-        scvertex_of_[sid] = v;
+        if (sid < num_vertices_)
+        {
+            discrete_of_[sid] = &graph_.discrete(v);
+            scvertex_of_[sid] = v;
+        }
     }
 
     for (std::size_t v = 0; v < num_vertices_; ++v)
     {
         const std::size_t sid = graph_.compact_vertex(v).id;
+        if (sid >= num_vertices_)
+        {
+            continue;
+        }
         const auto &edges = graph_.out_edges(v);
         out_edges_[sid].reserve(edges.size());
         for (const engine::OutEdgeRecord &rec : edges)
         {
             const std::size_t tid = graph_.compact_vertex(rec.target).id;
+            if (tid >= num_vertices_)
+            {
+                continue;
+            }
             Edge e;
             e.target = tid;
             e.transition_id = rec.weight.transition_id;
@@ -194,8 +221,12 @@ void MetricsAnalyzer::build_topology()
         topo.priority = src.priority;
         topo.wcet = src.wcet;
         topo.bcet = src.bcet;
+        topo.suspend_min = src.suspend_min;
         topo.period = src.period;
         topo.deadline = src.deadline;
+        topo.preemption_cost = src.preemption_cost;
+        topo.max_response_jitter = src.max_response_jitter;
+        topo.max_suspension = src.max_suspension;
         topo.locks = src.locks;
         for (const std::string &lock_name : src.locks)
         {
@@ -280,6 +311,13 @@ void MetricsAnalyzer::build_topology()
                 }
             }
         }
+        for (TransitionId tid : src.suspend_transitions)
+        {
+            if (tid.is_valid())
+            {
+                topo.suspend_transitions.push_back(tid.index());
+            }
+        }
         for (TransitionId tid : src.completion_transitions)
         {
             if (tid.is_valid())
@@ -291,6 +329,13 @@ void MetricsAnalyzer::build_topology()
         {
             if (!span.is_spin)
             {
+                for (const PlaceId rp : span.request_places)
+                {
+                    if (rp.is_valid())
+                    {
+                        topo.lock_request_places.push_back(rp.index());
+                    }
+                }
                 continue;
             }
             const std::size_t n = std::min(span.request_places.size(), span.acquire_transitions.size());
@@ -380,32 +425,43 @@ bool MetricsAnalyzer::edge_completes_task(const TaskTopology &task, std::size_t 
            discrete_of_[e.target]->marking[task.end_place] > discrete_of_[v]->marking[task.end_place];
 }
 
-bool MetricsAnalyzer::task_in_flight(const TaskTopology &task, std::size_t v) const
+int MetricsAnalyzer::count_task_in_flight(const TaskTopology &task, std::size_t v) const
 {
     const std::vector<int> &m = discrete_of_[v]->marking;
     if (task.entry_places.size() > 1)
     {
-        if (task_at_entry(task, v))
+        int entry_jobs = 0;
+        for (std::size_t ep : task.entry_places)
         {
-            return true;
-        }
-        for (std::size_t p : task.admitted_places)
-        {
-            if (p < m.size() && m[p] > 0)
+            if (ep < m.size())
             {
-                return true;
+                entry_jobs = std::max(entry_jobs, m[ep]);
             }
         }
-        return task.has_end && task.end_place < m.size() && m[task.end_place] > 0;
-    }
-    for (std::size_t p : task.all_places)
-    {
-        if (p < m.size() && m[p] > 0)
+        int admitted_jobs = 0;
+        for (std::size_t ap : task.admitted_places)
         {
-            return true;
+            if (ap < m.size())
+            {
+                admitted_jobs += m[ap];
+            }
+        }
+        return entry_jobs + admitted_jobs;
+    }
+    int sum = 0;
+    for (std::size_t p : task.in_flight_places)
+    {
+        if (p < m.size())
+        {
+            sum += m[p];
         }
     }
-    return false;
+    return sum;
+}
+
+bool MetricsAnalyzer::task_in_flight(const TaskTopology &task, std::size_t v) const
+{
+    return task_pending(task, v);
 }
 
 bool MetricsAnalyzer::task_pending(const TaskTopology &task, std::size_t v) const
@@ -611,10 +667,6 @@ void MetricsAnalyzer::compute_structural(MetricsReport &report)
         }
     }
 
-    if (!report.deadlock_analysis_certified)
-    {
-        return;
-    }
     if (graph_truncated_)
     {
         if (certified_deadlock_vertex_.has_value() && *certified_deadlock_vertex_ < graph_.num_vertices())
@@ -625,6 +677,10 @@ void MetricsAnalyzer::compute_structural(MetricsReport &report)
                 report.deadlock_states.push_back(sid);
             }
         }
+        return;
+    }
+    if (!report.deadlock_analysis_certified)
+    {
         return;
     }
 
@@ -678,20 +734,47 @@ void MetricsAnalyzer::compute_schedulability(MetricsReport &report)
             unschedulable = true;
             continue;
         }
-        if (!task.has_deadline)
+        if (task.has_deadline)
         {
-            continue;
+            switch (task.verdict)
+            {
+            case DeadlineVerdict::Misses:
+                unschedulable = true;
+                break;
+            case DeadlineVerdict::Unknown:
+                unknown = true;
+                break;
+            case DeadlineVerdict::Meets:
+                break;
+            }
         }
-        switch (task.verdict)
+        if (task.observed && task.has_max_response_jitter)
         {
-        case DeadlineVerdict::Misses:
-            unschedulable = true;
-            break;
-        case DeadlineVerdict::Unknown:
-            unknown = true;
-            break;
-        case DeadlineVerdict::Meets:
-            break;
+            switch (task.jitter_verdict)
+            {
+            case DeadlineVerdict::Misses:
+                unschedulable = true;
+                break;
+            case DeadlineVerdict::Unknown:
+                unknown = true;
+                break;
+            case DeadlineVerdict::Meets:
+                break;
+            }
+        }
+        if (task.observed && task.has_max_suspension_bound && task.suspension.evaluated)
+        {
+            switch (task.suspension.verdict)
+            {
+            case SuspensionVerdict::Violated:
+                unschedulable = true;
+                break;
+            case SuspensionVerdict::Undecided:
+                unknown = true;
+                break;
+            case SuspensionVerdict::Safe:
+                break;
+            }
         }
     }
     for (const auto &chain : report.chains)
@@ -745,13 +828,18 @@ void MetricsAnalyzer::compute_locks(MetricsReport &report)
         bool hold_inf = false;
         bool wait_inf = false;
 
+        const int init_tok = lock_place.index() < net_.initial_marking().size()
+                                 ? net_.initial_marking()[lock_place.index()]
+                                 : net_.place(lock_place).capacity;
+        const int held_baseline = std::max(1, init_tok);
         for (std::size_t v = 0; v < num_vertices_; ++v)
         {
             if (lock_place.index() >= discrete_of_[v]->marking.size())
             {
                 continue;
             }
-            const bool held = discrete_of_[v]->marking[lock_place.index()] == 0;
+            const int avail = discrete_of_[v]->marking[lock_place.index()];
+            const bool held = avail < held_baseline;
             if (!held)
             {
                 continue;
@@ -779,16 +867,38 @@ void MetricsAnalyzer::compute_locks(MetricsReport &report)
             }
 
             bool contended = false;
-            for (const TaskTopology &task : tasks_)
+            if (avail == 0)
             {
-                if (std::find(task.locks.begin(), task.locks.end(), lock_name) == task.locks.end())
+                const auto &m = discrete_of_[v]->marking;
+                for (const TaskTopology &task : tasks_)
                 {
-                    continue;
-                }
-                if (task_in_flight(task, v) && !task_active(task, v))
-                {
-                    contended = true;
-                    break;
+                    if (std::find(task.locks.begin(), task.locks.end(), lock_name) == task.locks.end())
+                    {
+                        continue;
+                    }
+                    bool at_req = false;
+                    for (const std::size_t rp : task.lock_request_places)
+                    {
+                        if (rp < m.size() && m[rp] > 0)
+                        {
+                            at_req = true;
+                            break;
+                        }
+                    }
+                    for (const std::size_t wp : task.spin_wait_places)
+                    {
+                        if (wp < m.size() && m[wp] > 0)
+                        {
+                            at_req = true;
+                            break;
+                        }
+                    }
+                    if (at_req || (task.lock_request_places.empty() && task.spin_wait_places.empty() &&
+                                   task_in_flight(task, v) && !task_active(task, v)))
+                    {
+                        contended = true;
+                        break;
+                    }
                 }
             }
             if (contended && !is_inf(state_dwell))
@@ -998,6 +1108,7 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
         bool any_observed = false;
         bool any_local_deadlock = false;
         bool any_non_completion = false;
+        bool any_jitter_miss = false;
         bool any_comp_lb = false;
         bool all_comp_ub = true;
         bool all_wcrt_exact = true;
@@ -1010,6 +1121,7 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
         TimeValue pooled_comp_lb;
         TimeValue pooled_comp_ub;
         TimeValue pooled_bcrt;
+        bool has_pooled_bcrt = false;
         TimeValue pooled_interference;
         TimeValue pooled_blocking;
         TimeValue pooled_initial_wait;
@@ -1024,6 +1136,7 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
             any_observed = any_observed || task.observed;
             any_local_deadlock = any_local_deadlock || task.local_deadlock;
             any_non_completion = any_non_completion || task.non_completion_certified;
+            any_jitter_miss = any_jitter_miss || (task.has_max_response_jitter && task.jitter_violated);
             if (!pooled_cert && task.non_completion_certificate)
             {
                 pooled_cert = task.non_completion_certificate;
@@ -1062,7 +1175,15 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
             {
                 pooled_reason = task.undecided_reason;
             }
-            pooled_bcrt = time_max(pooled_bcrt, task.bcrt);
+            if (!has_pooled_bcrt)
+            {
+                pooled_bcrt = task.bcrt;
+                has_pooled_bcrt = true;
+            }
+            else
+            {
+                pooled_bcrt = time_min(pooled_bcrt, task.bcrt);
+            }
             pooled_interference = time_max(pooled_interference, task.worst_interference);
             pooled_blocking = time_max(pooled_blocking, task.worst_blocking);
             pooled_initial_wait = time_max(pooled_initial_wait, task.worst_initial_wait);
@@ -1071,6 +1192,76 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
             {
                 pooled_trace = task.worst_case_trace;
             }
+        }
+
+        // Pool suspension metrics across symmetric orbit twins (Violated > Undecided > Safe).
+        bool any_susp_eval = false;
+        SuspensionMetrics pooled_susp;
+        bool any_susp_violated = false;
+        bool any_susp_undecided = false;
+        for (std::size_t member : members)
+        {
+            const SuspensionMetrics &sm = report.tasks[member].suspension;
+            if (!sm.evaluated)
+            {
+                continue;
+            }
+            if (!any_susp_eval)
+            {
+                pooled_susp = sm;
+                any_susp_eval = true;
+            }
+            else
+            {
+                if (sm.has_threshold)
+                {
+                    pooled_susp.threshold =
+                        pooled_susp.has_threshold ? std::min(pooled_susp.threshold, sm.threshold) : sm.threshold;
+                    pooled_susp.has_threshold = true;
+                }
+                pooled_susp.max_continuous_ub_infinite =
+                    pooled_susp.max_continuous_ub_infinite || sm.max_continuous_ub_infinite;
+                if (sm.has_max_continuous_ub)
+                {
+                    pooled_susp.max_continuous_ub = pooled_susp.has_max_continuous_ub
+                                                        ? std::max(pooled_susp.max_continuous_ub, sm.max_continuous_ub)
+                                                        : sm.max_continuous_ub;
+                    pooled_susp.has_max_continuous_ub = true;
+                }
+                if (sm.has_max_continuous_lb)
+                {
+                    pooled_susp.max_continuous_lb = pooled_susp.has_max_continuous_lb
+                                                        ? std::max(pooled_susp.max_continuous_lb, sm.max_continuous_lb)
+                                                        : sm.max_continuous_lb;
+                    pooled_susp.has_max_continuous_lb = true;
+                }
+                pooled_susp.ongoing_violation_found = pooled_susp.ongoing_violation_found || sm.ongoing_violation_found;
+                pooled_susp.permanent_suspension_certified =
+                    pooled_susp.permanent_suspension_certified || sm.permanent_suspension_certified;
+                pooled_susp.prefix_verified = pooled_susp.prefix_verified && sm.prefix_verified;
+                if (!pooled_susp.witness.has_value() && sm.witness.has_value())
+                {
+                    pooled_susp.witness = sm.witness;
+                }
+            }
+            if (sm.verdict == SuspensionVerdict::Violated)
+            {
+                any_susp_violated = true;
+                if (sm.witness.has_value())
+                {
+                    pooled_susp.witness = sm.witness;
+                }
+            }
+            else if (sm.verdict == SuspensionVerdict::Undecided)
+            {
+                any_susp_undecided = true;
+            }
+        }
+        if (any_susp_eval)
+        {
+            pooled_susp.verdict = any_susp_violated
+                                      ? SuspensionVerdict::Violated
+                                      : (any_susp_undecided ? SuspensionVerdict::Undecided : SuspensionVerdict::Safe);
         }
 
         for (std::size_t member : members)
@@ -1082,6 +1273,10 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
             task.max_preemptions = max_preemptions;
             task.local_deadlock = any_local_deadlock;
             task.local_deadlock_scc_size = max_scc;
+            if (any_susp_eval)
+            {
+                task.suspension = pooled_susp;
+            }
 
             if (!any_observed)
             {
@@ -1129,6 +1324,30 @@ void MetricsAnalyzer::apply_symmetry_groups(MetricsReport &report)
             {
                 task.jitter.value = std::max<long long>(0, pooled_wcrt.value - pooled_bcrt.value);
             }
+            if (task.has_max_response_jitter)
+            {
+                if (any_jitter_miss || any_non_completion || (wcrt_lb_valid_ && pooled_wcrt_lb.infinite))
+                {
+                    task.jitter_verdict = DeadlineVerdict::Misses;
+                }
+                else if (wcrt_lb_valid_ && !pooled_wcrt_lb.infinite && !pooled_bcrt.infinite &&
+                         task.wcrt_exact &&
+                         std::max<long long>(0, pooled_wcrt_lb.value - pooled_bcrt.value) > task.max_response_jitter)
+                {
+                    task.jitter_verdict = DeadlineVerdict::Misses;
+                }
+                else if (graph_complete() && task.has_completed_wcrt_ub && !pooled_wcrt.infinite &&
+                         !pooled_bcrt.infinite &&
+                         std::max<long long>(0, pooled_wcrt.value - pooled_bcrt.value) <= task.max_response_jitter)
+                {
+                    task.jitter_verdict = DeadlineVerdict::Meets;
+                }
+                else
+                {
+                    task.jitter_verdict = DeadlineVerdict::Unknown;
+                }
+                task.jitter_violated = (task.jitter_verdict == DeadlineVerdict::Misses);
+            }
             if (task.has_deadline)
             {
                 task.verdict = deadline_verdict_from_bounds(task, graph_complete(), wcrt_lb_valid_, any_non_completion,
@@ -1152,12 +1371,15 @@ MetricsReport MetricsAnalyzer::analyze()
     report.wcrt_lb_valid = wcrt_lb_valid_;
     report.horizon = horizon_;
     report.truncated = graph_truncated_;
-    report.deadlock_analysis_certified = !(horizon_.enabled && horizon_.truncated);
+    const bool horizon_truncated = horizon_.enabled && horizon_.truncated;
+    report.deadlock_analysis_certified = !graph_truncated_ && !horizon_truncated;
     report.exact = exact_ && report.deadlock_analysis_certified;
-    if (!report.deadlock_analysis_certified)
+    if (horizon_truncated)
     {
         report.wcrt_lb_valid = false;
     }
+    const bool saved_wcrt_lb_valid = wcrt_lb_valid_;
+    wcrt_lb_valid_ = report.wcrt_lb_valid;
     report.states = num_vertices_;
     std::size_t edge_count = 0;
     for (const auto &edges : out_edges_)
@@ -1196,9 +1418,19 @@ MetricsReport MetricsAnalyzer::analyze()
 
     compute_structural(report);
     compute_task_timing(report);
-    if (report.deadlock_analysis_certified && !graph_truncated_)
+    if (report.deadlock_analysis_certified && !graph_truncated_ && (wcrt_lb_valid_ || periodic_certification_))
     {
         compute_local_deadlocks(report);
+    }
+    report.time_unit = trace_ != nullptr ? trace_->time_unit : std::string{};
+    const auto susp_start = std::chrono::steady_clock::now();
+    compute_suspension_metrics(report);
+    const bool any_susp_eval = std::any_of(report.tasks.begin(), report.tasks.end(),
+                                           [](const TaskMetrics &tm) { return tm.suspension.evaluated; });
+    if (check_max_suspension_ || any_susp_eval)
+    {
+        report.path_lp_ms +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - susp_start).count();
     }
     apply_symmetry_groups(report);
     compute_chain_timing(report);
@@ -1246,13 +1478,7 @@ MetricsReport MetricsAnalyzer::analyze()
     }
     compute_locks(report);
     compute_utilisation(report);
-    const auto susp_start = std::chrono::steady_clock::now();
-    compute_suspension_metrics(report);
-    if (check_max_suspension_)
-    {
-        report.path_lp_ms +=
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - susp_start).count();
-    }
+    wcrt_lb_valid_ = saved_wcrt_lb_valid;
     return report;
 }
 

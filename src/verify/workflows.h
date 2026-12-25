@@ -35,6 +35,7 @@ struct AnalysisOptions
     engine::CanonicalizationMode canonicalization = engine::CanonicalizationMode::Equality;
     WorkflowReduction reduction = WorkflowReduction::None;
     petri::TieMode tie_mode = petri::TieMode::Fifo;
+    bool tie_mode_explicit = false;
 
     bool extrapolation = false;
     bool project_suspension_clocks = true;

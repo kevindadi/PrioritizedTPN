@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <spdlog/spdlog.h>
 #include <string>
 #include <unordered_map>
@@ -29,7 +30,7 @@ constexpr double kCapacityEpsilon = 1e-9;
 } // namespace
 
 CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> &specs, const std::vector<int> &cores,
-                                               std::size_t real_cores)
+                                               std::size_t real_cores, int cores_per_cpu)
 {
     CapacityCheckResult out;
     if (real_cores == 0 || specs.size() != cores.size())
@@ -37,6 +38,7 @@ CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> 
         return out;
     }
 
+    const double core_capacity = static_cast<double>(std::max(1, cores_per_cpu));
     std::vector<double> min_util_by_core(real_cores, 0.0);
     std::vector<double> max_util_by_core(real_cores, 0.0);
     std::vector<long long> load_by_core(real_cores, 0);
@@ -66,7 +68,7 @@ CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> 
     {
         out.max_utilization = std::max(out.max_utilization, max_util_by_core[c]);
         out.max_core_load = std::max(out.max_core_load, load_by_core[c]);
-        if (min_util_by_core[c] > 1.0 + kCapacityEpsilon)
+        if (min_util_by_core[c] > core_capacity + kCapacityEpsilon)
         {
             out.prunable = true;
         }
@@ -75,12 +77,14 @@ CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> 
 }
 
 std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<TaskAllocSpec> &specs,
-                                                             std::size_t real_cores, bool minimize_utilization)
+                                                             std::size_t real_cores, bool minimize_utilization,
+                                                             int cores_per_cpu)
 {
     if (specs.empty() || real_cores == 0)
     {
         return std::nullopt;
     }
+    const double core_capacity = static_cast<double>(std::max(1, cores_per_cpu));
 
     std::vector<std::vector<int>> var_of(specs.size());
     std::size_t next_col = 0;
@@ -160,7 +164,7 @@ std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<T
         }
         if (!util_cap_row.cols.empty())
         {
-            util_cap_row.upper = 1.0 + kCapacityEpsilon;
+            util_cap_row.upper = core_capacity + kCapacityEpsilon;
             milp.rows.push_back(std::move(util_cap_row));
         }
     }
@@ -195,22 +199,12 @@ namespace
 
 long long wcet_upper_of(const tdg::TaskSpec &task)
 {
-    long long total = 0;
-    for (const auto &segment : task.time)
-    {
-        total += segment.max;
-    }
-    return total;
+    return task.compute_wcet();
 }
 
 long long bcet_lower_of(const tdg::TaskSpec &task)
 {
-    long long total = 0;
-    for (const auto &segment : task.time)
-    {
-        total += segment.min;
-    }
-    return total;
+    return task.compute_bcet();
 }
 
 std::size_t saturating_product(std::size_t left, std::size_t right)
@@ -318,14 +312,17 @@ int rank_candidates(const CandidateSummary &left, const CandidateSummary &right,
 bool dominates(const CandidateSummary &left, const CandidateSummary &right)
 {
     const int by_time = compare_time(left.max_wcrt_infinite, left.max_wcrt, right.max_wcrt_infinite, right.max_wcrt);
+    const int by_util = (left.utilization_complete && right.utilization_complete)
+                            ? compare_utilization(left.max_utilization, right.max_utilization)
+                            : 0;
     const bool time_no_worse = by_time <= 0;
-    const bool utilization_no_worse = left.max_utilization <= right.max_utilization;
+    const bool utilization_no_worse = by_util <= 0;
     const bool load_no_worse = left.max_core_load <= right.max_core_load;
     if (!(time_no_worse && utilization_no_worse && load_no_worse))
     {
         return false;
     }
-    return by_time < 0 || left.max_utilization < right.max_utilization || left.max_core_load < right.max_core_load;
+    return by_time < 0 || by_util < 0 || left.max_core_load < right.max_core_load;
 }
 
 bool pareto_sort_less(const CandidateSummary &left, const CandidateSummary &right)
@@ -354,7 +351,8 @@ CandidateSummary evaluate_candidate(const tdg::Graph &graph, const std::vector<T
     }
     summary.utilization_complete = utilization_complete;
 
-    const CapacityCheckResult cap_check = check_capacity_lower_bound(specs, cores, real_cores);
+    const CapacityCheckResult cap_check =
+        check_capacity_lower_bound(specs, cores, real_cores, graph.platform.cores_per_cpu);
     if (cap_check.prunable)
     {
         summary.feasible = false;
@@ -456,6 +454,7 @@ CandidateSummary evaluate_candidate(const tdg::Graph &graph, const std::vector<T
         spdlog::debug("[ALLOC] candidate rejected by the supported class: {}", error.what());
         summary.feasible = false;
         summary.analysis_exact = false;
+        summary.max_wcrt_infinite = true;
     }
 
     return summary;
@@ -706,8 +705,11 @@ AllocationReport search_allocations(const tdg::Graph &graph, const AllocationOpt
         {
             const bool use_milp_util =
                 options.objective == AllocationObjective::MaxUtilization && report.utilization_complete;
-            std::vector<int> cores = compute_milp_seed_assignment(specs, real_cores, use_milp_util)
-                                         .value_or(seed_assignment(specs, real_cores));
+            std::vector<int> cores =
+                compute_milp_seed_assignment(specs, real_cores, use_milp_util, graph.platform.cores_per_cpu)
+                    .value_or(seed_assignment(specs, real_cores));
+            std::set<std::vector<int>> visited_assignments;
+            visited_assignments.insert(cores);
             CandidateSummary current =
                 evaluate_candidate(graph, specs, cores, options, real_cores, report.utilization_complete);
             ++report.evaluated;
@@ -735,13 +737,17 @@ AllocationReport search_allocations(const tdg::Graph &graph, const AllocationOpt
                         {
                             continue;
                         }
+                        std::vector<int> trial = cores;
+                        trial[task_index] = core;
+                        if (!visited_assignments.insert(trial).second)
+                        {
+                            continue;
+                        }
                         if (report.evaluated >= options.max_candidates)
                         {
                             budget_blocked = true;
                             break;
                         }
-                        std::vector<int> trial = cores;
-                        trial[task_index] = core;
                         CandidateSummary candidate =
                             evaluate_candidate(graph, specs, trial, options, real_cores, report.utilization_complete);
                         ++report.evaluated;
@@ -782,7 +788,15 @@ AllocationReport search_allocations(const tdg::Graph &graph, const AllocationOpt
     report.feasible_count = accumulator.feasible_count;
     report.best = accumulator.best;
 
-    std::sort(accumulator.pareto.begin(), accumulator.pareto.end(), pareto_sort_less);
+    std::sort(accumulator.pareto.begin(), accumulator.pareto.end(),
+              [&](const CandidateSummary &left, const CandidateSummary &right) {
+                  const int cmp = rank_candidates(left, right, options.objective);
+                  if (cmp != 0)
+                  {
+                      return cmp < 0;
+                  }
+                  return pareto_sort_less(left, right);
+              });
     if (accumulator.pareto.size() > kParetoLimit)
     {
         accumulator.pareto.resize(kParetoLimit);

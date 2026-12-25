@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace ptpn::verify
@@ -41,6 +42,10 @@ struct SolveResult
 
 // Solves a continuous LP or MILP via the bundled HiGHS solver (silent mode).
 SolveResult solve_linear_program(const LinearProgram &program);
+
+// Solves both minimization and maximization of `program` on a single reused
+// HiGHS model, warm-starting the second sense from the first optimal basis.
+std::pair<SolveResult, SolveResult> solve_linear_program_min_max(const LinearProgram &program);
 
 } // namespace ptpn::verify
 

@@ -92,6 +92,8 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
 
     std::vector<TaskMetrics> task_metrics;
     task_metrics.reserve(system.trace.tasks.size());
+    bool any_horizon_truncated = false;
+    std::size_t total_horizon_pruned = 0;
 
     for (const auto &task_trace : system.trace.tasks)
     {
@@ -111,7 +113,9 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
         cfg.extrapolation = options.extrapolation;
         cfg.project_suspension_clocks = options.project_suspension_clocks;
         cfg.completion_observation = false;
+        cfg.time_horizon = options.time_horizon;
         cfg.max_states = options.max_states;
+        cfg.budget = options.budget;
 
         engine::StateClassExplorer explorer(cone.net, cfg,
                                             passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
@@ -119,24 +123,48 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
         explorer.build(options.max_states);
 
         const auto &stats = explorer.statistics();
+        const bool cone_horizon_trunc = options.time_horizon.has_value() && stats.horizon_truncated;
+        any_horizon_truncated = any_horizon_truncated || cone_horizon_trunc;
+        total_horizon_pruned += stats.horizon_pruned_states;
         const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
-                                !options.extrapolation && !stats.truncated;
+                                !options.extrapolation && !stats.truncated && !cone_horizon_trunc;
         merged.exact = merged.exact && cone_exact;
         merged.truncated = merged.truncated || stats.truncated;
         merged.states += stats.total_states;
         merged.transitions += stats.total_transitions;
 
+        const bool cone_lb_valid =
+            options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation;
         MetricsAnalyzer analyzer(explorer.graph(), cone.net, explorer.initial_vertices(), &cone.trace, cone_exact,
-                                 /*wcrt_lb_valid=*/true);
+                                 cone_lb_valid);
         analyzer.set_completion_observation(explorer.observation_active());
         analyzer.set_exact_wcrt(options.completion_observation);
+        analyzer.set_lp_query_budget(options.lp_query_budget);
         analyzer.set_graph_truncated(stats.truncated);
+        analyzer.set_certified_deadlock_vertex(stats.certified_deadlock_vertex);
         analyzer.set_overflowed_places(stats.overflowed_places);
+        analyzer.set_suspension_clocks_projected(options.project_suspension_clocks);
+        analyzer.set_check_max_suspension(options.check_max_suspension);
+        analyzer.set_suspension_threshold(options.max_suspension_threshold);
+        analyzer.set_suspension_focus_task(options.max_suspension_task.empty() ? options.suspension_observer_task
+                                                                               : options.max_suspension_task);
+        analyzer.set_ablate_target_task(options.ablate_target_task);
+        if (options.time_horizon.has_value())
+        {
+            HorizonInfo hi;
+            hi.enabled = true;
+            hi.bound = *options.time_horizon;
+            hi.truncated = stats.horizon_truncated;
+            hi.pruned_states = stats.horizon_pruned_states;
+            analyzer.set_horizon_info(hi);
+        }
         MetricsReport cone_report = analyzer.analyze();
 
         merged.bounded = merged.bounded && cone_report.bounded;
         merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
                                       cone_report.overflow_places.end());
+        merged.deadlock_states.insert(merged.deadlock_states.end(), cone_report.deadlock_states.begin(),
+                                      cone_report.deadlock_states.end());
         merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
         merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
 
@@ -151,19 +179,32 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
     }
 
     merged.tasks = std::move(task_metrics);
+    merged.time_unit = system.trace.time_unit;
+    int max_rec_cost = options.recovery_cost;
+    for (const auto &tt : system.trace.tasks)
+    {
+        max_rec_cost = std::max(max_rec_cost, tt.preemption_cost);
+    }
+    merged.recovery_cost = max_rec_cost;
     add_hyperperiod_and_cores(system.trace, merged);
 
-    merged.deadlock_states.clear();
-    bool unschedulable = false;
-    bool unknown = merged.truncated;
+    merged.deadlock_analysis_certified = !merged.truncated && !any_horizon_truncated;
+    bool unschedulable = !merged.deadlock_states.empty();
+    bool unknown = !merged.deadlock_analysis_certified;
     for (const auto &tm : merged.tasks)
     {
-        if (tm.local_deadlock || (tm.has_deadline && tm.deadline_missed))
+        if (tm.local_deadlock || tm.non_completion_certified || (tm.has_deadline && tm.deadline_missed) ||
+            (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Misses) ||
+            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+             tm.suspension.verdict == SuspensionVerdict::Violated))
         {
             unschedulable = true;
             continue;
         }
-        if (tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown)
+        if ((tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown) ||
+            (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Unknown) ||
+            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+             tm.suspension.verdict == SuspensionVerdict::Undecided))
         {
             unknown = true;
         }
@@ -181,9 +222,18 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
         }
     }
 
+    if (options.time_horizon.has_value())
+    {
+        merged.horizon.enabled = true;
+        merged.horizon.bound = *options.time_horizon;
+        merged.horizon.truncated = any_horizon_truncated;
+        merged.horizon.pruned_states = total_horizon_pruned;
+    }
+
     out.report = std::move(merged);
     out.exact = out.report->exact;
     out.max_states_truncated = out.report->truncated;
+    out.horizon_truncated = any_horizon_truncated;
     out.exploration_ms = elapsed_ms(start);
     return true;
 }
@@ -201,6 +251,7 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
     stage1_cfg.project_suspension_clocks = options.project_suspension_clocks;
     stage1_cfg.reduction = engine::ReductionMode::UpperBound;
     stage1_cfg.extrapolation = options.extrapolation;
+    stage1_cfg.time_horizon = options.time_horizon;
     stage1_cfg.max_states = options.max_states;
     stage1_cfg.budget = options.budget;
 
@@ -209,6 +260,8 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
                                       passes::build_job_probes(system.net, system.trace));
     stage1.build(options.max_states);
     const auto &stage1_stats = stage1.statistics();
+    bool any_horizon_truncated = options.time_horizon.has_value() && stage1_stats.horizon_truncated;
+    std::size_t total_horizon_pruned = stage1_stats.horizon_pruned_states;
 
     MetricsAnalyzer stage1_analyzer(stage1.graph(), system.net, stage1.initial_vertices(), &system.trace,
                                     /*exact=*/false, /*wcrt_lb_valid=*/false);
@@ -217,15 +270,31 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
     stage1_analyzer.set_graph_truncated(stage1_stats.truncated);
     stage1_analyzer.set_certified_deadlock_vertex(stage1_stats.certified_deadlock_vertex);
     stage1_analyzer.set_overflowed_places(stage1_stats.overflowed_places);
+    stage1_analyzer.set_suspension_clocks_projected(options.project_suspension_clocks);
+    if (options.time_horizon.has_value())
+    {
+        HorizonInfo hi;
+        hi.enabled = true;
+        hi.bound = *options.time_horizon;
+        hi.truncated = stage1_stats.horizon_truncated;
+        hi.pruned_states = stage1_stats.horizon_pruned_states;
+        stage1_analyzer.set_horizon_info(hi);
+    }
     MetricsReport merged = stage1_analyzer.analyze();
 
     std::size_t cone_tasks_refined = 0;
-    bool all_observed_exact = !stage1_stats.truncated && !options.extrapolation;
+    bool all_observed_exact = !stage1_stats.truncated && !any_horizon_truncated && !options.extrapolation;
 
     for (TaskMetrics &tm : merged.tasks)
     {
         const bool needs_exact_refinement =
-            stage1_stats.truncated || (tm.has_deadline && tm.verdict != DeadlineVerdict::Meets);
+            stage1_stats.truncated || any_horizon_truncated || tm.local_deadlock || tm.non_completion_certified ||
+            tm.wcrt.infinite || !tm.observed ||
+            (tm.has_deadline && tm.verdict != DeadlineVerdict::Meets) ||
+            (tm.has_max_response_jitter && tm.jitter_verdict != DeadlineVerdict::Meets) ||
+            (tm.has_max_suspension_bound &&
+             (!tm.suspension.evaluated || tm.suspension.verdict != SuspensionVerdict::Safe)) ||
+            options.check_max_suspension;
         if (!needs_exact_refinement)
         {
             continue;
@@ -247,31 +316,57 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
         cone_cfg.project_suspension_clocks = options.project_suspension_clocks;
         cone_cfg.extrapolation = options.extrapolation;
         cone_cfg.completion_observation = false;
+        cone_cfg.time_horizon = options.time_horizon;
         cone_cfg.max_states = options.max_states;
+        cone_cfg.budget = options.budget;
 
         engine::StateClassExplorer cone_explorer(
             cone.net, cone_cfg, passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
             passes::build_job_probes(cone.net, cone.trace));
         cone_explorer.build(options.max_states);
         const auto &cone_stats = cone_explorer.statistics();
+        const bool cone_horizon_trunc = options.time_horizon.has_value() && cone_stats.horizon_truncated;
+        any_horizon_truncated = any_horizon_truncated || cone_horizon_trunc;
+        total_horizon_pruned += cone_stats.horizon_pruned_states;
         const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
-                                !options.extrapolation && !cone_stats.truncated;
+                                !options.extrapolation && !cone_stats.truncated && !cone_horizon_trunc;
 
         merged.truncated = merged.truncated || cone_stats.truncated;
         merged.states += cone_stats.total_states;
         merged.transitions += cone_stats.total_transitions;
 
+        const bool cone_lb_valid =
+            options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation;
         MetricsAnalyzer cone_analyzer(cone_explorer.graph(), cone.net, cone_explorer.initial_vertices(), &cone.trace,
-                                      cone_exact, /*wcrt_lb_valid=*/true);
+                                      cone_exact, cone_lb_valid);
         cone_analyzer.set_completion_observation(cone_explorer.observation_active());
         cone_analyzer.set_exact_wcrt(options.completion_observation);
+        cone_analyzer.set_lp_query_budget(options.lp_query_budget);
         cone_analyzer.set_graph_truncated(cone_stats.truncated);
+        cone_analyzer.set_certified_deadlock_vertex(cone_stats.certified_deadlock_vertex);
         cone_analyzer.set_overflowed_places(cone_stats.overflowed_places);
+        cone_analyzer.set_suspension_clocks_projected(options.project_suspension_clocks);
+        cone_analyzer.set_check_max_suspension(options.check_max_suspension);
+        cone_analyzer.set_suspension_threshold(options.max_suspension_threshold);
+        cone_analyzer.set_suspension_focus_task(options.max_suspension_task.empty() ? options.suspension_observer_task
+                                                                                    : options.max_suspension_task);
+        cone_analyzer.set_ablate_target_task(options.ablate_target_task);
+        if (options.time_horizon.has_value())
+        {
+            HorizonInfo hi;
+            hi.enabled = true;
+            hi.bound = *options.time_horizon;
+            hi.truncated = cone_stats.horizon_truncated;
+            hi.pruned_states = cone_stats.horizon_pruned_states;
+            cone_analyzer.set_horizon_info(hi);
+        }
         MetricsReport cone_report = cone_analyzer.analyze();
 
         merged.bounded = merged.bounded && cone_report.bounded;
         merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
                                       cone_report.overflow_places.end());
+        merged.deadlock_states.insert(merged.deadlock_states.end(), cone_report.deadlock_states.begin(),
+                                      cone_report.deadlock_states.end());
         merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
         merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
 
@@ -294,17 +389,30 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
         ++cone_tasks_refined;
     }
 
-    merged.deadlock_analysis_certified = !stage1_stats.truncated;
+    merged.time_unit = system.trace.time_unit;
+    int max_rec_cost = options.recovery_cost;
+    for (const auto &tt : system.trace.tasks)
+    {
+        max_rec_cost = std::max(max_rec_cost, tt.preemption_cost);
+    }
+    merged.recovery_cost = max_rec_cost;
+    merged.deadlock_analysis_certified = !merged.truncated && !any_horizon_truncated;
     bool unschedulable = !merged.deadlock_states.empty();
-    bool unknown = merged.truncated;
+    bool unknown = merged.truncated || any_horizon_truncated;
     for (const auto &tm : merged.tasks)
     {
-        if (tm.local_deadlock || (tm.has_deadline && tm.deadline_missed))
+        if (tm.local_deadlock || tm.non_completion_certified || (tm.has_deadline && tm.deadline_missed) ||
+            (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Misses) ||
+            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+             tm.suspension.verdict == SuspensionVerdict::Violated))
         {
             unschedulable = true;
             continue;
         }
-        if (tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown)
+        if ((tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown) ||
+            (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Unknown) ||
+            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+             tm.suspension.verdict == SuspensionVerdict::Undecided))
         {
             unknown = true;
         }
@@ -312,14 +420,24 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
     merged.schedulability = unschedulable ? Schedulability::Unschedulable
                                           : (unknown ? Schedulability::Unknown : Schedulability::Schedulable);
     merged.schedulable = merged.schedulability == Schedulability::Schedulable;
-    merged.exact = !merged.truncated && cone_tasks_refined == merged.tasks.size() &&
+    merged.exact = !merged.truncated && !any_horizon_truncated && cone_tasks_refined == merged.tasks.size() &&
                    options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation;
-    merged.wcrt_exact = all_observed_exact && cone_tasks_refined > 0;
-    merged.wcrt_lb_valid = cone_tasks_refined == merged.tasks.size();
+    merged.wcrt_exact =
+        all_observed_exact && cone_tasks_refined == merged.tasks.size() && !merged.truncated && !any_horizon_truncated;
+    merged.wcrt_lb_valid = cone_tasks_refined == merged.tasks.size() &&
+                           options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation;
+    if (options.time_horizon.has_value())
+    {
+        merged.horizon.enabled = true;
+        merged.horizon.bound = *options.time_horizon;
+        merged.horizon.truncated = any_horizon_truncated;
+        merged.horizon.pruned_states = total_horizon_pruned;
+    }
 
     out.report = std::move(merged);
     out.exact = out.report->exact;
     out.max_states_truncated = out.report->truncated;
+    out.horizon_truncated = any_horizon_truncated;
     out.exploration_ms = elapsed_ms(start);
     return true;
 }
@@ -345,6 +463,10 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             for (const TransitionId tid : tt.exec_transitions)
             {
                 if (!tid.is_valid() || tid.index() >= net.num_transitions())
+                {
+                    continue;
+                }
+                if (net.recovery_transition_of(tid.index()).has_value())
                 {
                     continue;
                 }
@@ -385,8 +507,8 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             {
                 if (result.report.has_value())
                 {
-                    record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated, false,
-                                                options.max_states);
+                    record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated,
+                                                result.horizon_truncated, options.max_states);
                 }
                 return Result<AnalysisWorkflowResult>::success(std::move(result));
             }
@@ -399,8 +521,8 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             {
                 if (result.report.has_value())
                 {
-                    record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated, false,
-                                                options.max_states);
+                    record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated,
+                                                result.horizon_truncated, options.max_states);
                 }
                 return Result<AnalysisWorkflowResult>::success(std::move(result));
             }
@@ -507,8 +629,10 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
         if (need_metrics)
         {
             const auto metrics_start = Clock::now();
+            const bool lb_valid = !upper_bound_merging && !options.extrapolation &&
+                                  options.canonicalization == engine::CanonicalizationMode::Equality;
             MetricsAnalyzer analyzer(explorer.graph(), net, explorer.initial_vertices(), trace_ptr, result.exact,
-                                     /*wcrt_lb_valid=*/!upper_bound_merging);
+                                     lb_valid);
             analyzer.set_completion_observation(explorer.observation_active(),
                                                 /*saturate=*/!focused_response);
             analyzer.set_exact_wcrt(options.completion_observation);
@@ -538,7 +662,16 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             }
 
             MetricsReport report = analyzer.analyze();
-            report.recovery_cost = options.recovery_cost;
+            int eff_rec_cost = options.recovery_cost;
+            if (eff_rec_cost <= 0 && has_trace)
+            {
+                eff_rec_cost = trace.default_preemption_cost;
+                for (const auto &tt : trace.tasks)
+                {
+                    eff_rec_cost = std::max(eff_rec_cost, tt.preemption_cost);
+                }
+            }
+            report.recovery_cost = eff_rec_cost;
             if (focused_response)
             {
                 const auto target = std::find_if(report.tasks.begin(), report.tasks.end(),
@@ -558,6 +691,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
                 report.deadlock_analysis_certified = false;
                 report.deadlock_states.clear();
                 report.schedulability = Schedulability::Unknown;
+                report.schedulable = false;
             }
 
             result.metrics_ms = elapsed_ms(metrics_start);
@@ -594,6 +728,13 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
 Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph &graph, const AnalysisOptions &options,
                                                      Diagnostics *diagnostics)
 {
+    petri::TieMode effective_tie = options.tie_mode;
+    if (!options.tie_mode_explicit && graph.platform.tie_mode.has_value())
+    {
+        effective_tie = (*graph.platform.tie_mode == tdg::TdgTieMode::Arbitrary) ? petri::TieMode::Arbitrary
+                                                                                 : petri::TieMode::Fifo;
+    }
+
     std::optional<tdg::Graph> projection;
     if (!options.priority_wcrt_task.empty() || !options.response_dominance_task.empty())
     {
@@ -602,7 +743,7 @@ Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph &graph, co
             const std::string option = options.response_dominance_task.empty() ? "priority-wcrt" : "response-dominance";
             if (!options.run_analysis || options.reduction != WorkflowReduction::None || options.extrapolation ||
                 options.time_horizon.has_value() || !options.completion_observation ||
-                options.tie_mode != petri::TieMode::Fifo ||
+                effective_tie != petri::TieMode::Fifo ||
                 options.canonicalization != engine::CanonicalizationMode::Equality)
             {
                 throw UnsupportedClassError("--" + option + " requires exact equality exploration with FIFO ties",
@@ -627,6 +768,11 @@ Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph &graph, co
     const auto lower_start = Clock::now();
     lower::LowerOptions lower_opts;
     lower_opts.tie_mode = options.tie_mode;
+    lower_opts.tie_mode_explicit = options.tie_mode_explicit;
+    if (options.recovery_cost > 0)
+    {
+        lower_opts.recovery_cost_override = options.recovery_cost;
+    }
     auto lowered = lower::try_lower_tdg(projection ? *projection : graph, lower_opts, diagnostics);
     if (!lowered)
     {
@@ -655,7 +801,7 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
         return;
     }
 
-    const bool deadlock = report.deadlock_analysis_certified && !report.deadlock_states.empty();
+    const bool deadlock = !report.deadlock_states.empty();
     if (deadlock)
     {
         diagnostics->add(
@@ -666,6 +812,8 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
 
     bool any_local_deadlock = false;
     bool any_deadline_miss = false;
+    bool any_jitter_violation = false;
+    bool any_suspension_violation = false;
     for (const auto &task : report.tasks)
     {
         if (report.deadlock_analysis_certified && task.local_deadlock)
@@ -709,6 +857,27 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
                              "task:" + task.name, std::nullopt,
                              "adjust priorities, cores, or periods so the task can meet its deadline");
         }
+        if (task.observed && task.has_max_response_jitter && task.jitter_verdict == DeadlineVerdict::Misses)
+        {
+            any_jitter_violation = true;
+            const std::string jstr =
+                task.jitter.infinite ? "unbounded" : std::to_string(task.jitter.value);
+            diagnostics->add("R-ANA-005",
+                             "task '" + task.name + "' exceeds max_response_jitter " +
+                                 std::to_string(task.max_response_jitter) + " (jitter " + jstr + ")",
+                             "task:" + task.name, std::nullopt,
+                             "reduce interference/blocking variance or relax max_response_jitter");
+        }
+        if (task.observed && task.has_max_suspension_bound && task.suspension.evaluated &&
+            task.suspension.verdict == SuspensionVerdict::Violated)
+        {
+            any_suspension_violation = true;
+            diagnostics->add("R-ANA-006",
+                             "task '" + task.name + "' exceeds max_suspension bound " +
+                                 std::to_string(task.suspension.threshold),
+                             "task:" + task.name, std::nullopt,
+                             "raise task priority, shorten higher-priority bursts, or relax max_suspension");
+        }
     }
     for (const auto &chain : report.chains)
     {
@@ -727,7 +896,8 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
         }
     }
 
-    const bool counterexample = deadlock || any_local_deadlock || any_deadline_miss;
+    const bool counterexample =
+        deadlock || any_local_deadlock || any_deadline_miss || any_jitter_violation || any_suspension_violation;
     const bool truncated = max_states_truncated || horizon_truncated || !budget_reason.empty();
     if (truncated)
     {

@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "common/ids.h"
@@ -13,6 +14,7 @@
 #include "engine/zone_graph.h"
 #include "lower/trace.h"
 #include "model/ptpn/net.h"
+#include "verify/path_witness_lp.h"
 
 namespace ptpn::verify
 {
@@ -239,6 +241,11 @@ struct TaskMetrics
     bool has_deadline = false;
     bool deadline_missed = false;
     DeadlineVerdict verdict = DeadlineVerdict::Unknown;
+    bool has_max_response_jitter = false;
+    int max_response_jitter = 0;
+    DeadlineVerdict jitter_verdict = DeadlineVerdict::Unknown;
+    bool jitter_violated = false;
+    bool has_max_suspension_bound = false;
     std::vector<std::string> worst_case_path;
     std::vector<WitnessStep> worst_case_trace;
     TimeValue slack;
@@ -372,6 +379,7 @@ struct MetricsReport
     std::size_t peak_kept_suspension_dims = 0;
     std::size_t states_with_projected_suspension = 0;
     int recovery_cost = 0;
+    std::string time_unit;
     bool truncated = false;
 
     HorizonInfo horizon;
@@ -463,16 +471,22 @@ class MetricsAnalyzer
         int priority = 0;
         int wcet = 0;
         int bcet = 0;
+        int suspend_min = 0;
         int period = 0;
         int deadline = 0;
+        int preemption_cost = 0;
+        std::optional<int> max_response_jitter;
+        std::optional<double> max_suspension;
         std::vector<std::string> locks;
         std::vector<std::size_t> lock_places;
+        std::vector<std::size_t> lock_request_places;
         std::vector<std::size_t> all_places;
         std::vector<std::size_t> in_flight_places;
         std::vector<std::size_t> admitted_places;
         std::vector<std::size_t> entry_places;
         std::vector<std::size_t> all_transitions;
         std::vector<std::size_t> exec_transitions;
+        std::vector<std::size_t> suspend_transitions;
         std::vector<std::size_t> recovery_transitions;
         std::vector<std::size_t> completion_transitions;
         std::vector<std::size_t> spin_wait_places;
@@ -490,7 +504,7 @@ class MetricsAnalyzer
         int transition_id = -1;
         int dwell_min = 0;
         int dwell_max = 0;
-        int observed_response = kInfTime;
+        int observed_response = -1;
     };
 
     struct CompletionObservation
@@ -552,10 +566,19 @@ class MetricsAnalyzer
     std::string ablate_target_task_;
     std::vector<engine::JobClockProbe> probes_;
 
+    struct CachedPrefix
+    {
+        std::size_t initial_id = 0;
+        std::vector<ScgPathStep> steps;
+    };
+
     std::size_t num_vertices_ = 0;
     std::vector<std::vector<Edge>> out_edges_;
     std::vector<const engine::DiscreteLayout *> discrete_of_;
     std::vector<std::size_t> scvertex_of_;
+    mutable std::vector<std::vector<std::size_t>> graph_rev_adj_;
+    mutable bool graph_rev_built_ = false;
+    mutable std::unordered_map<std::size_t, std::vector<CachedPrefix>> prefix_cache_;
     std::vector<TaskTopology> tasks_;
     std::vector<int> transition_task_;
     std::vector<bool> transition_is_exec_;
@@ -571,6 +594,7 @@ class MetricsAnalyzer
     [[nodiscard]] bool task_at_entry(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool edge_releases_task(const TaskTopology &task, std::size_t v, const Edge &e) const;
     [[nodiscard]] bool edge_completes_task(const TaskTopology &task, std::size_t v, const Edge &e) const;
+    [[nodiscard]] int count_task_in_flight(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_in_flight(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_pending(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_active(const TaskTopology &task, std::size_t v) const;
@@ -601,7 +625,9 @@ class MetricsAnalyzer
                                                       const std::function<int(std::size_t, const Edge &)> &ub_fn,
                                                       const std::function<int(std::size_t, const Edge &)> &lb_fn,
                                                       bool maximize, bool track_witness, bool verify_prefixes,
-                                                      bool certify_cycles) const;
+                                                      bool certify_cycles, bool compute_branch_min = false,
+                                                      double stop_at_lb = -1.0,
+                                                      long long active_time_cap = -1) const;
 };
 
 } // namespace ptpn::verify

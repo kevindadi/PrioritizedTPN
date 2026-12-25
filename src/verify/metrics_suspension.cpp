@@ -136,7 +136,9 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
         }
     }
 
-    if (!check_max_suspension_)
+    const bool any_model_susp_bound = std::any_of(
+        tasks_.begin(), tasks_.end(), [](const TaskTopology &topo) { return topo.max_suspension.has_value(); });
+    if (!check_max_suspension_ && !any_model_susp_bound)
     {
         return;
     }
@@ -172,18 +174,38 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
 
     for (TaskMetrics &tm : report.tasks)
     {
-        if (!suspension_focus_task_.empty() && tm.name != suspension_focus_task_)
+        const auto topo_it = topo_by_name.find(tm.name);
+        const std::optional<double> model_threshold =
+            (topo_it != topo_by_name.end()) ? topo_it->second->max_suspension : std::nullopt;
+        if (check_max_suspension_)
+        {
+            if (!suspension_focus_task_.empty() && tm.name != suspension_focus_task_)
+            {
+                if (!model_threshold.has_value())
+                {
+                    continue;
+                }
+            }
+        }
+        else if (!model_threshold.has_value())
         {
             continue;
         }
 
+        const bool cli_applies_to_task =
+            check_max_suspension_ && (suspension_focus_task_.empty() || tm.name == suspension_focus_task_);
+        const std::optional<double> effective_threshold =
+            (cli_applies_to_task && suspension_threshold_.has_value())
+                ? (model_threshold.has_value() ? std::optional<double>(std::min(*suspension_threshold_, *model_threshold))
+                                               : suspension_threshold_)
+                : model_threshold;
+
         SuspensionMetrics &sm = tm.suspension;
         sm.evaluated = true;
-        sm.has_threshold = suspension_threshold_.has_value();
-        sm.threshold = suspension_threshold_.value_or(0.0);
+        sm.has_threshold = effective_threshold.has_value();
+        sm.threshold = effective_threshold.value_or(0.0);
         sm.prefix_verified = true;
 
-        const auto topo_it = topo_by_name.find(tm.name);
         if (topo_it == topo_by_name.end() || !tm.observed || !has_zones)
         {
             sm.verdict = SuspensionVerdict::Undecided;
@@ -310,7 +332,8 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                 const bool cur_off = engine::contains(cur_dl->suspended, t);
                 const bool cur_on = engine::contains(cur_dl->priority_enabled, t);
 
-                if (cur_off && !cur.prior_active.empty() && has_positive_prior_service(cur_dl, graph_, scvertex_of_[cur.v], t))
+                if (cur_off && !cur.seen_prev_suspended && !cur.prior_active.empty() &&
+                    has_positive_prior_service(cur_dl, graph_, scvertex_of_[cur.v], t))
                 {
                     auto &bucket = prefixes_by_entry[cur.v];
                     if (bucket.size() < kMaxSuspPrefixes)
@@ -332,18 +355,22 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                 for (const Edge &e : out_edges_[cur.v])
                 {
                     const bool fired_self = (e.transition_id == static_cast<int>(t));
+                    const engine::DiscreteLayout *nxt_dl = discrete_of_[e.target];
+                    const bool still_enabled = !fired_self && engine::contains(nxt_dl->struct_enabled, t);
+                    bool reset_on_preempt = false;
+                    if (still_enabled && trace_ != nullptr && net_.transition(TransitionId{t}).suspendable &&
+                        !engine::contains(nxt_dl->priority_enabled, t))
+                    {
+                        reset_on_preempt =
+                            trace_->policy_for_core(net_.transition(TransitionId{t}).core) ==
+                            tdg::SchedulePolicy::FixedRestart;
+                    }
                     std::vector<std::size_t> next_prior = cur.prior_active;
-                    if (fired_self)
+                    if (!still_enabled || reset_on_preempt)
                     {
                         next_prior.clear();
                     }
-                    else if (cur_on && !is_inf(e.dwell_max) && e.dwell_max > 0 &&
-                             engine::contains(discrete_of_[e.target]->struct_enabled, t))
-                    {
-                        next_prior.push_back(cur.steps.size());
-                    }
-                    else if (cur_on && is_inf(e.dwell_max) &&
-                             engine::contains(discrete_of_[e.target]->struct_enabled, t))
+                    else if (cur_on && (is_inf(e.dwell_max) || e.dwell_max > 0))
                     {
                         next_prior.push_back(cur.steps.size());
                     }
@@ -352,17 +379,26 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                     const bool has_prior = !next_prior.empty();
                     if (++visit_count[{e.target, has_prior}] > kMaxSuspPrefixes)
                     {
+                        prefix_limit_hit = true;
                         continue;
                     }
-                    // Also prevent simple vertex cycles inside a single prefix search.
-                    bool on_pref = (e.target == cur.initial_id);
-                    for (const ScgPathStep &prev_st : cur.steps)
+                    // Prevent simple (vertex, has_prior) cycles inside a single prefix search without
+                    // marking normal periodic graph back-edges as prefix truncation.
+                    bool on_pref = (e.target == cur.initial_id && !has_prior);
+                    if (!on_pref)
                     {
-                        if (prev_st.target_compact_id == e.target)
+                        bool seen_on_path = false;
+                        for (std::size_t si = 0; si < cur.steps.size(); ++si)
                         {
-                            on_pref = true;
-                            break;
+                            const bool step_had_prior =
+                                !cur.prior_active.empty() && cur.prior_active.front() <= si;
+                            if (cur.steps[si].target_compact_id == e.target && step_had_prior == has_prior)
+                            {
+                                seen_on_path = true;
+                                break;
+                            }
                         }
+                        on_pref = seen_on_path;
                     }
                     if (on_pref)
                     {
@@ -471,7 +507,7 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                         ++sm.lp_queries_used;
                         const SuspensionEpisodeLpResult lp = solve_scg_suspension_episode_lp(
                             net_, graph_, trace_, pref.initial_id, full_steps, pref.prior_active_indices, off_abs, zm_abs,
-                            sm.has_threshold ? std::optional<double>(sm.threshold) : std::nullopt);
+                            sm.has_threshold ? std::optional<double>(sm.threshold) : std::nullopt, scvertex_of_);
                         if (!lp.feasible)
                         {
                             continue;
@@ -531,6 +567,78 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                     }
                 };
 
+                auto check_offcore_cycle = [&](std::size_t cyc_rel_start) {
+                    bool cycle_pos_ub = false;
+                    std::vector<ScgPathStep> cycle_steps;
+                    for (std::size_t r = cyc_rel_start; r < ep_steps.size(); ++r)
+                    {
+                        cycle_steps.push_back(ep_steps[r]);
+                        for (const Edge &ce : out_edges_[ep_steps[r].source_compact_id])
+                        {
+                            if (ce.target == ep_steps[r].target_compact_id &&
+                                ce.transition_id == static_cast<int>(ep_steps[r].transition_id) &&
+                                (is_inf(ce.dwell_max) || ce.dwell_max > 0))
+                            {
+                                cycle_pos_ub = true;
+                            }
+                        }
+                    }
+                    if (!cycle_pos_ub || cycle_steps.empty())
+                    {
+                        return;
+                    }
+                    bool cycle_certified = false;
+                    for (const SuspPrefixCandidate &pref : prefixes)
+                    {
+                        if (sm.lp_queries_used >= lp_query_budget_)
+                        {
+                            budget_exhausted = true;
+                            sm.prefix_verified = false;
+                            break;
+                        }
+                        std::vector<ScgPathStep> pre_cyc = pref.steps;
+                        const std::size_t pre_base = pre_cyc.size();
+                        pre_cyc.insert(pre_cyc.end(), ep_steps.begin(),
+                                       ep_steps.begin() + static_cast<std::ptrdiff_t>(cyc_rel_start));
+                        std::vector<std::size_t> zm_abs;
+                        zm_abs.reserve(zero_merge_rel.size());
+                        for (const std::size_t r : zero_merge_rel)
+                        {
+                            zm_abs.push_back(pre_base + r);
+                        }
+                        ++sm.lp_queries_used;
+                        const PeriodicCycleLpResult cyc_res = solve_scg_periodic_cycle_lp(
+                            net_, graph_, trace_, pref.initial_id, pre_cyc, cycle_steps, {}, scvertex_of_,
+                            pref.prior_active_indices, zm_abs);
+                        if (cyc_res.certified)
+                        {
+                            sm.permanent_suspension_certified = true;
+                            sm.max_continuous_ub_infinite = true;
+                            sm.attainment = "unbounded";
+                            sm.ongoing_violation_found = true;
+                            SuspensionEpisodeWitness w;
+                            w.ongoing = true;
+                            w.permanent = true;
+                            w.unbounded = true;
+                            w.duration = std::numeric_limits<double>::infinity();
+                            w.prior_service = cyc_res.prior_service;
+                            w.attainment = "unbounded";
+                            w.segment_transition = trans_name(net_, t);
+                            w.steps = make_witness_steps(net_, pre_cyc, cyc_res.prefix_durations);
+                            auto cyc_w = make_witness_steps(net_, cycle_steps, cyc_res.cycle_durations);
+                            w.steps.insert(w.steps.end(), cyc_w.begin(), cyc_w.end());
+                            sm.witness = std::move(w);
+                            cycle_certified = true;
+                            break;
+                        }
+                    }
+                    if (!cycle_certified)
+                    {
+                        has_unverified_cycle = true;
+                        sm.max_continuous_ub_infinite = true;
+                    }
+                };
+
                 std::function<void(std::size_t, std::size_t)> dfs_ep = [&](std::size_t v, std::size_t merge_depth) {
                     if (budget_exhausted || sm.permanent_suspension_certified)
                     {
@@ -575,27 +683,82 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                             // Normal resumption at e.target.
                             evaluate_leaf(/*ongoing=*/false, merge_depth);
 
-                            // Check if nxt allows zero-duration scheduling re-preemption (merged episode).
-                            if (merge_depth < kMaxZeroMergesPerEpisode && !budget_exhausted &&
-                                !sm.permanent_suspension_certified)
+                            // Check if nxt allows single- or multi-hop zero-duration scheduling
+                            // re-preemption (merged episode), including zero-merge chains closing an
+                            // off-core permanent suspension cycle.
+                            if (!budget_exhausted && !sm.permanent_suspension_certified)
                             {
-                                for (const Edge &e2 : out_edges_[e.target])
-                                {
-                                    if (e2.dwell_min == 0 && e2.transition_id != static_cast<int>(t) &&
-                                        engine::contains(discrete_of_[e2.target]->suspended, t) &&
-                                        stack_pos.find(e2.target) == stack_pos.end())
-                                    {
-                                        const std::size_t zm_idx = ep_steps.size();
-                                        ep_steps.push_back(ScgPathStep{e.target, e2.target,
-                                                                       static_cast<std::size_t>(e2.transition_id)});
-                                        zero_merge_rel.push_back(zm_idx);
-                                        stack_pos[e2.target] = ep_steps.size();
-                                        dfs_ep(e2.target, merge_depth + 1);
-                                        stack_pos.erase(e2.target);
-                                        zero_merge_rel.pop_back();
-                                        ep_steps.pop_back();
-                                    }
-                                }
+                                std::unordered_set<std::size_t> zero_vis;
+                                std::function<void(std::size_t, std::size_t)> dfs_zero_merge =
+                                    [&](std::size_t z_cur, std::size_t z_depth) {
+                                        if (budget_exhausted || sm.permanent_suspension_certified)
+                                        {
+                                            return;
+                                        }
+                                        for (const Edge &e2 : out_edges_[z_cur])
+                                        {
+                                            if (budget_exhausted || sm.permanent_suspension_certified)
+                                            {
+                                                break;
+                                            }
+                                            if (e2.dwell_min != 0 || e2.transition_id == static_cast<int>(t))
+                                            {
+                                                continue;
+                                            }
+                                            const engine::DiscreteLayout *z_dl = discrete_of_[e2.target];
+                                            if (engine::contains(z_dl->suspended, t))
+                                            {
+                                                const auto cyc_it = stack_pos.find(e2.target);
+                                                if (cyc_it != stack_pos.end())
+                                                {
+                                                    const std::size_t zm_idx = ep_steps.size();
+                                                    ep_steps.push_back(ScgPathStep{
+                                                        z_cur, e2.target, static_cast<std::size_t>(e2.transition_id)});
+                                                    zero_merge_rel.push_back(zm_idx);
+                                                    check_offcore_cycle(cyc_it->second);
+                                                    zero_merge_rel.pop_back();
+                                                    ep_steps.pop_back();
+                                                    continue;
+                                                }
+                                                if (z_depth >= kMaxZeroMergesPerEpisode)
+                                                {
+                                                    sm.prefix_verified = false;
+                                                    continue;
+                                                }
+                                                const std::size_t zm_idx = ep_steps.size();
+                                                ep_steps.push_back(ScgPathStep{
+                                                    z_cur, e2.target, static_cast<std::size_t>(e2.transition_id)});
+                                                zero_merge_rel.push_back(zm_idx);
+                                                stack_pos[e2.target] = ep_steps.size();
+                                                dfs_ep(e2.target, z_depth + 1);
+                                                stack_pos.erase(e2.target);
+                                                zero_merge_rel.pop_back();
+                                                ep_steps.pop_back();
+                                            }
+                                            else if (engine::contains(z_dl->priority_enabled, t))
+                                            {
+                                                if (z_depth >= kMaxZeroMergesPerEpisode)
+                                                {
+                                                    sm.prefix_verified = false;
+                                                    continue;
+                                                }
+                                                if (!zero_vis.insert(e2.target).second)
+                                                {
+                                                    continue;
+                                                }
+                                                const std::size_t zm_idx = ep_steps.size();
+                                                ep_steps.push_back(ScgPathStep{
+                                                    z_cur, e2.target, static_cast<std::size_t>(e2.transition_id)});
+                                                zero_merge_rel.push_back(zm_idx);
+                                                dfs_zero_merge(e2.target, z_depth + 1);
+                                                zero_merge_rel.pop_back();
+                                                ep_steps.pop_back();
+                                                zero_vis.erase(e2.target);
+                                            }
+                                        }
+                                    };
+                                zero_vis.insert(e.target);
+                                dfs_zero_merge(e.target, merge_depth);
                             }
                             offcore_rel.pop_back();
                             ep_steps.pop_back();
@@ -607,66 +770,7 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                             const auto cyc_it = stack_pos.find(e.target);
                             if (cyc_it != stack_pos.end())
                             {
-                                // Off-core cycle detected: check positive-time repeatability.
-                                const std::size_t cyc_rel_start = cyc_it->second;
-                                bool cycle_pos_ub = false;
-                                std::vector<ScgPathStep> cycle_steps;
-                                for (std::size_t r = cyc_rel_start; r < ep_steps.size(); ++r)
-                                {
-                                    cycle_steps.push_back(ep_steps[r]);
-                                    for (const Edge &ce : out_edges_[ep_steps[r].source_compact_id])
-                                    {
-                                        if (ce.target == ep_steps[r].target_compact_id &&
-                                            ce.transition_id == static_cast<int>(ep_steps[r].transition_id) &&
-                                            (is_inf(ce.dwell_max) || ce.dwell_max > 0))
-                                        {
-                                            cycle_pos_ub = true;
-                                        }
-                                    }
-                                }
-                                if (cycle_pos_ub && !cycle_steps.empty())
-                                {
-                                    bool cycle_certified = false;
-                                    for (const SuspPrefixCandidate &pref : prefixes)
-                                    {
-                                        if (sm.lp_queries_used >= lp_query_budget_)
-                                        {
-                                            budget_exhausted = true;
-                                            sm.prefix_verified = false;
-                                            break;
-                                        }
-                                        std::vector<ScgPathStep> pre_cyc = pref.steps;
-                                        pre_cyc.insert(pre_cyc.end(), ep_steps.begin(),
-                                                       ep_steps.begin() + static_cast<std::ptrdiff_t>(cyc_rel_start));
-                                        ++sm.lp_queries_used;
-                                        const PeriodicCycleLpResult cyc_res = solve_scg_periodic_cycle_lp(
-                                            net_, graph_, trace_, pref.initial_id, pre_cyc, cycle_steps);
-                                        if (cyc_res.certified)
-                                        {
-                                            sm.permanent_suspension_certified = true;
-                                            sm.max_continuous_ub_infinite = true;
-                                            sm.attainment = "unbounded";
-                                            sm.ongoing_violation_found = true;
-                                            SuspensionEpisodeWitness w;
-                                            w.ongoing = true;
-                                            w.permanent = true;
-                                            w.unbounded = true;
-                                            w.duration = std::numeric_limits<double>::infinity();
-                                            w.prior_service = 1.0;
-                                            w.attainment = "unbounded";
-                                            w.segment_transition = trans_name(net_, t);
-                                            w.steps = make_witness_steps(net_, pre_cyc, cyc_res.prefix_durations);
-                                            sm.witness = std::move(w);
-                                            cycle_certified = true;
-                                            break;
-                                        }
-                                    }
-                                    if (!cycle_certified)
-                                    {
-                                        has_unverified_cycle = true;
-                                        sm.max_continuous_ub_infinite = true;
-                                    }
-                                }
+                                check_offcore_cycle(cyc_it->second);
                                 offcore_rel.pop_back();
                                 ep_steps.pop_back();
                                 continue;
