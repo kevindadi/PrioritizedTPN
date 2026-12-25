@@ -7,15 +7,16 @@
 namespace ptpn::tdg
 {
 
-/// Concurrency control mechanism for a shared lock resource.
+/// Concurrency control mechanism for a shared resource.
 enum class LockKind
 {
     Mutex,
     Spin,
+    Semaphore,
     Unknown
 };
 
-/// Infers lock kind from legacy naming conventions (`mutex*` vs `spin*`).
+/// Infers resource kind from legacy naming conventions (`mutex*`, `spin*`, `sem*`).
 inline LockKind lock_kind_from_name(std::string_view lock_name) noexcept
 {
     if (lock_name.starts_with("mutex"))
@@ -26,7 +27,46 @@ inline LockKind lock_kind_from_name(std::string_view lock_name) noexcept
     {
         return LockKind::Spin;
     }
+    if (lock_name.starts_with("sem"))
+    {
+        return LockKind::Semaphore;
+    }
     return LockKind::Unknown;
+}
+
+/// Job-arrival overrun policy when a new release arrives while a prior job is pending.
+enum class OverrunPolicy
+{
+    Drop,
+    Queue,
+    Abort,
+    Unknown
+};
+
+/// Equal-priority tie-breaking mode specified at the TDG configuration level.
+enum class TdgTieMode
+{
+    Fifo,
+    Arbitrary,
+    Unknown
+};
+
+/// Parses an overrun policy identifier (`"drop"`, `"queue"`, `"abort"`).
+OverrunPolicy parse_overrun_policy(std::string_view policy);
+
+/// Formats an `OverrunPolicy` into its canonical JSON/CLI identifier.
+std::string to_string(OverrunPolicy policy);
+
+/// Parses a TDG tie-mode identifier (`"fifo"`, `"arbitrary"`).
+TdgTieMode parse_tdg_tie_mode(std::string_view mode);
+
+/// Formats a `TdgTieMode` into its canonical JSON/CLI identifier.
+std::string to_string(TdgTieMode mode);
+
+/// Returns true if `unit` is a supported time-unit metadata string.
+inline bool is_valid_time_unit(std::string_view unit) noexcept
+{
+    return unit == "ns" || unit == "us" || unit == "ms" || unit == "s" || unit == "cycles" || unit == "ticks";
 }
 
 /// Supported per-system or per-core real-time scheduling and locking policies.

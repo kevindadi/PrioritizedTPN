@@ -1,6 +1,7 @@
 #include "model/tdg/validate.h"
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <set>
 #include <string>
@@ -59,6 +60,64 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
             "config:task_place_capacity", "set configuration.task_place_capacity to 1 (one in-flight job per task)");
     }
 
+    if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Unknown)
+    {
+        add_error("E-VAL-034", "Unknown overrun_policy: '" + graph.platform.raw_overrun_policy + "'",
+                  "config:overrun_policy", "use 'drop', 'queue', or 'abort'");
+    }
+    if (graph.platform.queue_depth.has_value() && *graph.platform.queue_depth < 1)
+    {
+        add_error("E-VAL-001", "queue_depth must be >= 1, got " + std::to_string(*graph.platform.queue_depth),
+                  "config:queue_depth", "set configuration.queue_depth to a positive integer");
+    }
+    if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Drop)
+    {
+        if (graph.platform.queue_depth.has_value() && *graph.platform.queue_depth > 1)
+        {
+            add_error("E-VAL-001",
+                      "overrun_policy 'drop' conflicts with queue_depth = " +
+                          std::to_string(*graph.platform.queue_depth),
+                      "config:overrun_policy", "use overrun_policy 'queue' for queue_depth > 1, or set queue_depth=1");
+        }
+        if (graph.platform.task_place_capacity > 1)
+        {
+            add_error("E-VAL-001",
+                      "overrun_policy 'drop' conflicts with task_place_capacity = " +
+                          std::to_string(graph.platform.task_place_capacity),
+                      "config:overrun_policy", "use overrun_policy 'queue' for capacity > 1");
+        }
+    }
+    if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Queue &&
+        graph.platform.queue_depth.has_value() && *graph.platform.queue_depth == 1)
+    {
+        add_error("E-VAL-001", "overrun_policy 'queue' requires queue_depth >= 2 (got 1)", "config:queue_depth",
+                  "set queue_depth >= 2 or use overrun_policy 'drop'");
+    }
+    if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Abort &&
+        graph.platform.queue_depth.has_value() && *graph.platform.queue_depth > 1)
+    {
+        add_error("E-VAL-001",
+                  "overrun_policy 'abort' conflicts with queue_depth = " +
+                      std::to_string(*graph.platform.queue_depth),
+                  "config:overrun_policy", "remove queue_depth or use overrun_policy 'queue'");
+    }
+    if (graph.platform.preemption_cost < 0)
+    {
+        add_error("E-VAL-016",
+                  "preemption_cost must be >= 0, got " + std::to_string(graph.platform.preemption_cost),
+                  "config:preemption_cost", "set configuration.preemption_cost to a non-negative integer");
+    }
+    if (graph.platform.tie_mode.has_value() && *graph.platform.tie_mode == TdgTieMode::Unknown)
+    {
+        add_error("E-VAL-034", "Unknown tie_mode: '" + graph.platform.raw_tie_mode + "'", "config:tie_mode",
+                  "use 'fifo' or 'arbitrary'");
+    }
+    if (!graph.platform.time_unit.empty() && !is_valid_time_unit(graph.platform.time_unit))
+    {
+        add_error("E-VAL-034", "Unknown time_unit: '" + graph.platform.time_unit + "'", "config:time_unit",
+                  "use one of: ns, us, ms, s, cycles, ticks");
+    }
+
     if (graph.platform.num_cpus < 1)
     {
         add_error("E-VAL-002", "num_cpus must be >= 1, got " + std::to_string(graph.platform.num_cpus),
@@ -102,18 +161,61 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
     }
 
     std::set<std::string> defined_locks(graph.shared_locks.begin(), graph.shared_locks.end());
+    std::set<std::string> seen_resource_ids;
     for (const ResourceSpec &res : graph.resources)
     {
-        if (!res.id.empty())
+        if (res.id.empty())
         {
-            defined_locks.insert(res.id);
+            add_error("E-VAL-014", "Resource entry has empty id", "config:resources",
+                      "give every resource a unique non-empty id");
+            continue;
         }
+        if (!seen_resource_ids.insert(res.id).second)
+        {
+            add_error("E-VAL-014", "Duplicate resource declaration: '" + res.id + "'", "lock:" + res.id,
+                      "declare each resource id once");
+            continue;
+        }
+        defined_locks.insert(res.id);
         if (res.kind == LockKind::Unknown)
         {
             add_error("E-VAL-014",
                       "Resource '" + res.id + "' has unknown lock kind '" + res.raw_kind +
-                          "': expected 'mutex' or 'spin'",
-                      "lock:" + res.id, "set resource kind to 'mutex' or 'spin'");
+                          "': expected 'mutex', 'spin', or 'semaphore'",
+                      "lock:" + res.id, "set resource kind to 'mutex', 'spin', or 'semaphore'");
+        }
+        if (res.capacity < 1)
+        {
+            add_error("E-VAL-014",
+                      "Resource '" + res.id + "' has invalid capacity " + std::to_string(res.capacity) +
+                          " (must be >= 1)",
+                      "lock:" + res.id, "set resource capacity to a positive integer");
+        }
+        else
+        {
+            if ((res.kind == LockKind::Mutex || res.kind == LockKind::Spin) && res.capacity != 1)
+            {
+                add_error("E-VAL-014",
+                          "Resource '" + res.id + "' is a mutex/spinlock and must have capacity 1 (got " +
+                              std::to_string(res.capacity) + ")",
+                          "lock:" + res.id, "set kind to 'semaphore' for capacity > 1, or set capacity to 1");
+            }
+            if (res.initial_tokens.has_value())
+            {
+                if (*res.initial_tokens < 0 || *res.initial_tokens > res.capacity)
+                {
+                    add_error("E-VAL-014",
+                              "Resource '" + res.id + "' has initial_tokens " + std::to_string(*res.initial_tokens) +
+                                  " outside [0, " + std::to_string(res.capacity) + "]",
+                              "lock:" + res.id, "set initial_tokens within [0, capacity]");
+                }
+                else if ((res.kind == LockKind::Mutex || res.kind == LockKind::Spin) && *res.initial_tokens != 1)
+                {
+                    add_error("E-VAL-014",
+                              "Resource '" + res.id + "' is a mutex/spinlock and must start unlocked (initial_tokens=1)",
+                              "lock:" + res.id, "set initial_tokens to 1 or use kind='semaphore'");
+                }
+            }
         }
     }
     std::set<std::string> node_ids;
@@ -145,6 +247,61 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                 add_error("E-VAL-007",
                           "Invalid deadline for node " + id + ": " + std::to_string(task->deadline) + " (must be >= 0)",
                           "task:" + id, "set deadline to a non-negative value or remove the field");
+            }
+            if (task->preemption_cost.has_value() && *task->preemption_cost < 0)
+            {
+                add_error("E-VAL-016",
+                          "Invalid preemption_cost for node " + id + ": " + std::to_string(*task->preemption_cost) +
+                              " (must be >= 0)",
+                          "task:" + id, "set preemption_cost to a non-negative integer");
+            }
+            if (task->max_response_jitter.has_value() && *task->max_response_jitter < 0)
+            {
+                add_error("E-VAL-007",
+                          "Invalid max_response_jitter for node " + id + ": " +
+                              std::to_string(*task->max_response_jitter) + " (must be >= 0)",
+                          "task:" + id, "set max_response_jitter to a non-negative integer");
+            }
+            if (task->max_suspension.has_value() &&
+                (!std::isfinite(*task->max_suspension) || *task->max_suspension < 0.0))
+            {
+                add_error("E-VAL-007", "Invalid max_suspension for node " + id + " (must be finite and >= 0)",
+                          "task:" + id, "set max_suspension to a finite non-negative number");
+            }
+            if (task->overrun_policy.has_value() && *task->overrun_policy == OverrunPolicy::Unknown)
+            {
+                add_error("E-VAL-034",
+                          "Unknown overrun_policy for node " + id + ": '" + task->raw_overrun_policy + "'",
+                          "task:" + id, "use 'drop', 'queue', or 'abort'");
+            }
+            if (task->queue_depth.has_value() && *task->queue_depth < 1)
+            {
+                add_error("E-VAL-001",
+                          "Invalid queue_depth for node " + id + ": " + std::to_string(*task->queue_depth) +
+                              " (must be >= 1)",
+                          "task:" + id, "set queue_depth to a positive integer");
+            }
+            if (task->overrun_policy.has_value() && *task->overrun_policy == OverrunPolicy::Drop &&
+                task->queue_depth.has_value() && *task->queue_depth > 1)
+            {
+                add_error("E-VAL-001",
+                          "Node " + id + " overrun_policy 'drop' conflicts with queue_depth = " +
+                              std::to_string(*task->queue_depth),
+                          "task:" + id, "use overrun_policy 'queue' for queue_depth > 1");
+            }
+            if (task->overrun_policy.has_value() && *task->overrun_policy == OverrunPolicy::Queue &&
+                task->queue_depth.has_value() && *task->queue_depth == 1)
+            {
+                add_error("E-VAL-001", "Node " + id + " overrun_policy 'queue' requires queue_depth >= 2 (got 1)",
+                          "task:" + id, "set queue_depth >= 2 or use overrun_policy 'drop'");
+            }
+            if (task->overrun_policy.has_value() && *task->overrun_policy == OverrunPolicy::Abort &&
+                task->queue_depth.has_value() && *task->queue_depth > 1)
+            {
+                add_error("E-VAL-001",
+                          "Node " + id + " overrun_policy 'abort' conflicts with queue_depth = " +
+                              std::to_string(*task->queue_depth),
+                          "task:" + id, "remove queue_depth or use overrun_policy 'queue'");
             }
 
             if (task->has_allowed_cores)
@@ -201,40 +358,126 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                 {
                     add_error("E-VAL-014",
                               "Node " + id + " uses invalid lock prefix '" + lock +
-                                  "': must start with 'mutex' or 'spin'",
+                                  "': must start with 'mutex', 'spin', or 'sem', or declare kind in resources",
                               "lock:" + lock,
-                              "rename the lock to start with 'mutex' or 'spin', or declare kind in resources");
+                              "rename the lock or declare kind in configuration.resources");
                 }
             }
 
-            const int expected_count = expected_time_segment_count(task->locks.size());
-            const int actual_count = static_cast<int>(task->time.size());
-            const bool is_pending = (task->wcet.kind == "pending" && task->time.empty());
-            if (is_pending)
+            if (task->uses_explicit_segments())
             {
-                if (!allow_pending_time)
+                if (!task->time.empty() || !task->locks.empty())
                 {
                     add_error("E-VAL-015",
-                              "Node " + id + " has pending timing (wcet_kind='pending' with empty time; expected " +
-                                  std::to_string(expected_count) + " interval(s))",
-                              "task:" + id, "fill time with 2*lock_count+1 [min, max] intervals and update wcet_kind");
+                              "Node " + id + " mixes explicit 'segments' with legacy 'time'/'locks'", "task:" + id,
+                              "use either 'segments' or legacy 'time'+'locks', not both");
+                }
+                std::set<std::string> held_locks;
+                for (std::size_t si = 0; si < task->segments.size(); ++si)
+                {
+                    const TaskSegment &step = task->segments[si];
+                    if (step.kind == SegmentKind::Unknown)
+                    {
+                        add_error("E-VAL-015",
+                                  "Node " + id + " segment #" + std::to_string(si) + " has unknown kind '" +
+                                      step.raw_kind + "'",
+                                  "task:" + id, "use 'compute', 'suspend', 'acquire', or 'release'");
+                    }
+                    else if (step.kind == SegmentKind::Compute || step.kind == SegmentKind::Suspend)
+                    {
+                        if (step.min < 0 || step.min > step.max)
+                        {
+                            add_error("E-VAL-016",
+                                      "Invalid time interval for node " + id + " segment #" + std::to_string(si) +
+                                          ": [" + std::to_string(step.min) + ", " + std::to_string(step.max) + "]",
+                                      "task:" + id, "ensure 0 <= min <= max");
+                        }
+                        if (step.kind == SegmentKind::Suspend)
+                        {
+                            for (const std::string &lk : held_locks)
+                            {
+                                if (graph.lock_kind_of(lk) == LockKind::Spin)
+                                {
+                                    add_error("E-VAL-015",
+                                              "Node " + id + " cannot self-suspend while holding spinlock '" + lk + "'",
+                                              "task:" + id, "release the spinlock before a suspend segment");
+                                }
+                            }
+                        }
+                    }
+                    else if (step.kind == SegmentKind::Acquire)
+                    {
+                        if (!defined_locks.contains(step.lock))
+                        {
+                            add_error("E-VAL-013", "Node " + id + " acquires undefined lock: " + step.lock,
+                                      "lock:" + step.lock, "declare the lock in configuration.resources/shared_locks");
+                        }
+                        if (graph.lock_kind_of(step.lock) == LockKind::Unknown)
+                        {
+                            add_error("E-VAL-014",
+                                      "Node " + id + " acquires lock '" + step.lock + "' with unknown kind",
+                                      "lock:" + step.lock, "declare kind in configuration.resources");
+                        }
+                        if (!held_locks.insert(step.lock).second)
+                        {
+                            add_error("E-VAL-015",
+                                      "Node " + id + " re-acquires lock '" + step.lock + "' while already holding it",
+                                      "task:" + id, "release '" + step.lock + "' before acquiring it again");
+                        }
+                    }
+                    else if (step.kind == SegmentKind::Release)
+                    {
+                        if (!defined_locks.contains(step.lock))
+                        {
+                            add_error("E-VAL-013", "Node " + id + " releases undefined lock: " + step.lock,
+                                      "lock:" + step.lock, "declare the lock in configuration.resources/shared_locks");
+                        }
+                        if (held_locks.erase(step.lock) == 0)
+                        {
+                            add_error("E-VAL-015",
+                                      "Node " + id + " releases lock '" + step.lock + "' without holding it",
+                                      "task:" + id, "acquire '" + step.lock + "' before releasing it");
+                        }
+                    }
+                }
+                if (!held_locks.empty())
+                {
+                    add_error("E-VAL-015",
+                              "Node " + id + " finishes without releasing held lock '" + *held_locks.begin() + "'",
+                              "task:" + id, "add matching release segment(s) before task completion");
                 }
             }
-            else if (actual_count != expected_count)
+            else
             {
-                add_error("E-VAL-015",
-                          "Node " + id + " has " + std::to_string(task->locks.size()) + " lock(s) but " +
-                              std::to_string(actual_count) + " time interval(s) (expected " +
-                              std::to_string(expected_count) + ")",
-                          "task:" + id, "provide 2*lock_count+1 time intervals (pre/CS/post per lock)");
-            }
-
-            for (const TimeSegment &seg : task->time)
-            {
-                if (seg.min < 0 || seg.min > seg.max)
+                const int expected_count = expected_time_segment_count(task->locks.size());
+                const int actual_count = static_cast<int>(task->time.size());
+                const bool is_pending = (task->wcet.kind == "pending" && task->time.empty());
+                if (is_pending)
                 {
-                    add_error("E-VAL-016", "Invalid time interval for node " + id + ": " + format_segment(seg),
-                              "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+                    if (!allow_pending_time)
+                    {
+                        add_error("E-VAL-015",
+                                  "Node " + id + " has pending timing (wcet_kind='pending' with empty time; expected " +
+                                      std::to_string(expected_count) + " interval(s))",
+                                  "task:" + id, "fill time with 2*lock_count+1 [min, max] intervals and update wcet_kind");
+                    }
+                }
+                else if (actual_count != expected_count)
+                {
+                    add_error("E-VAL-015",
+                              "Node " + id + " has " + std::to_string(task->locks.size()) + " lock(s) but " +
+                                  std::to_string(actual_count) + " time interval(s) (expected " +
+                                  std::to_string(expected_count) + ")",
+                              "task:" + id, "provide 2*lock_count+1 time intervals (pre/CS/post per lock)");
+                }
+
+                for (const TimeSegment &seg : task->time)
+                {
+                    if (seg.min < 0 || seg.min > seg.max)
+                    {
+                        add_error("E-VAL-016", "Invalid time interval for node " + id + ": " + format_segment(seg),
+                                  "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+                    }
                 }
             }
             continue;
@@ -258,8 +501,9 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
             if (graph.lock_kind_of(lock) == LockKind::Unknown)
             {
                 add_error("E-VAL-014",
-                          "Node " + id + " uses invalid lock prefix '" + lock + "': must start with 'mutex' or 'spin'",
-                          "lock:" + lock, "rename the lock to start with 'mutex' or 'spin'");
+                          "Node " + id + " uses invalid lock prefix '" + lock +
+                              "': must start with 'mutex', 'spin', or 'sem', or declare kind in resources",
+                          "lock:" + lock, "rename the lock or declare kind in configuration.resources");
             }
         }
 
@@ -355,6 +599,7 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
         }
     }
 
+    std::set<std::string> periodic_tasks_seen;
     for (const PeriodicBinding &periodic : graph.periodic_bindings)
     {
         if (!node_ids.contains(periodic.task))
@@ -367,6 +612,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
         {
             add_error("E-VAL-026", "Periodic task must reference a task node: " + periodic.task,
                       "task:" + periodic.task, "reference a node with type 'task'");
+            continue;
+        }
+        if (!periodic_tasks_seen.insert(periodic.task).second)
+        {
+            add_error("E-VAL-027", "Duplicate periodic binding for task: " + periodic.task, "task:" + periodic.task,
+                      "keep at most one periodic/sporadic release binding per task");
             continue;
         }
         if (periodic.period <= 0)
@@ -436,7 +687,7 @@ std::vector<PendingMeasurement> collect_pending_measurements(const Graph &graph)
     for (const Node &node : graph.nodes())
     {
         const auto *task = as_task(node);
-        if (task == nullptr || task->wcet.kind != "pending" || !task->time.empty())
+        if (task == nullptr || task->wcet.kind != "pending" || !task->time.empty() || !task->segments.empty())
         {
             continue;
         }

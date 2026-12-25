@@ -19,6 +19,10 @@ struct LowerOptions
     std::optional<tdg::SchedulePolicy> policy_override;
     /// Equal-priority tie-breaking mode stored on the resulting petri::Net.
     petri::TieMode tie_mode = petri::TieMode::Fifo;
+    /// When true, `tie_mode` overrides any `configuration.tie_mode` in the TDG.
+    bool tie_mode_explicit = false;
+    /// Optional global preemption/recovery cost override (> 0 overrides TDG preemption_cost).
+    std::optional<int> recovery_cost_override;
     /// When true, runs Net::verify_structure() after lowering completes.
     bool verify_structure = true;
 };

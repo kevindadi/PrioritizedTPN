@@ -18,7 +18,7 @@ namespace ptpn::tdg
 {
 
 /// Closed execution-time interval `[min, max]` for one task segment, with an
-/// optional segment-level preemption override.
+/// optional segment-level preemption/priority override.
 struct TimeSegment
 {
     int min = 0;
@@ -27,6 +27,30 @@ struct TimeSegment
     std::optional<int> priority;
 
     auto operator<=>(const TimeSegment &) const = default;
+};
+
+/// Step kind inside an explicit `TaskSpec::segments` sequence.
+enum class SegmentKind
+{
+    Compute,
+    Suspend,
+    Acquire,
+    Release,
+    Unknown
+};
+
+/// One explicit execution, self-suspension, or lock acquire/release step inside a task.
+struct TaskSegment
+{
+    SegmentKind kind = SegmentKind::Compute;
+    std::string raw_kind;
+    int min = 0;
+    int max = 0;
+    std::optional<bool> preemptible;
+    std::optional<int> priority;
+    std::string lock;
+
+    auto operator<=>(const TaskSegment &) const = default;
 };
 
 /// Input trigger semantics when a task has multiple incoming precedence edges.
@@ -43,12 +67,14 @@ enum class EdgeKind
     Branch
 };
 
-/// Explicit resource declaration distinguishing suspendable mutexes from spinlocks.
+/// Explicit resource declaration distinguishing mutexes, spinlocks, and counting semaphores.
 struct ResourceSpec
 {
     std::string id;
     LockKind kind = LockKind::Mutex;
     std::string raw_kind;
+    int capacity = 1;
+    std::optional<int> initial_tokens;
 };
 
 /// End-to-end task sequence tracked for aggregate latency and deadline verification.
@@ -70,8 +96,9 @@ struct WcetProvenance
     auto operator<=>(const WcetProvenance &) const = default;
 };
 
-/// Task node specification in a TDG. A task with `k` locks must declare `2*k + 1`
-/// execution segments (pre-CS, CS, post-CS) unless its WCET kind is `"pending"`.
+/// Task node specification in a TDG. Either declares legacy nested-LIFO `locks`
+/// with `2*k + 1` intervals in `time`, or an explicit ordered `segments` list
+/// supporting sequential/non-nested locks and off-CPU self-suspension segments.
 struct TaskSpec
 {
     std::string id;
@@ -79,7 +106,7 @@ struct TaskSpec
     bool has_core = false;
     int priority = 100;
     bool has_priority = false;
-    // Absolute deadline; 0 means unspecified (defaults to period when periodic).
+    // Relative deadline (from job release); 0 means unspecified (defaults to period when periodic).
     int deadline = 0;
     bool has_deadline = false;
     // Explicit allowed_cores domain; empty when omitted (effective domain {core}).
@@ -89,7 +116,27 @@ struct TaskSpec
     JoinPolicy join_policy = JoinPolicy::Or;
     std::vector<TimeSegment> time;
     std::vector<std::string> locks;
+    std::vector<TaskSegment> segments;
+    std::optional<int> preemption_cost;
+    std::optional<int> max_response_jitter;
+    std::optional<double> max_suspension;
+    std::optional<OverrunPolicy> overrun_policy;
+    std::string raw_overrun_policy;
+    std::optional<int> queue_depth;
     WcetProvenance wcet;
+
+    [[nodiscard]] bool uses_explicit_segments() const noexcept
+    {
+        return !segments.empty();
+    }
+
+    [[nodiscard]] long long compute_bcet() const noexcept;
+    [[nodiscard]] long long compute_wcet() const noexcept;
+    [[nodiscard]] long long suspend_min() const noexcept;
+    [[nodiscard]] long long suspend_max() const noexcept;
+    [[nodiscard]] std::size_t compute_segment_count() const noexcept;
+    [[nodiscard]] bool has_suspend_segments() const noexcept;
+    [[nodiscard]] std::vector<std::string> used_locks() const;
 };
 
 /// Control synchronization vertex (`fork`, `join`, or `empty` buffer).
@@ -165,12 +212,21 @@ struct EdgeSpec
     }
 };
 
-/// Target hardware and Petri-net place saturation configuration.
+/// Target hardware, overrun/queueing, CRPD, tie-breaking, and time-unit configuration.
 struct PlatformConfig
 {
     int num_cpus = 1;
     int cores_per_cpu = 1;
     int task_place_capacity = 1;
+    bool has_task_place_capacity = false;
+    OverrunPolicy overrun_policy = OverrunPolicy::Drop;
+    bool has_overrun_policy = false;
+    std::string raw_overrun_policy;
+    std::optional<int> queue_depth;
+    int preemption_cost = 0;
+    std::optional<TdgTieMode> tie_mode;
+    std::string raw_tie_mode;
+    std::string time_unit;
 };
 
 [[nodiscard]] inline const std::string &node_id(const Node &node) noexcept
@@ -248,6 +304,11 @@ class Graph
     [[nodiscard]] std::vector<const TaskSpec *> tasks() const;
     [[nodiscard]] int period_of(std::string_view task_id) const noexcept;
     [[nodiscard]] LockKind lock_kind_of(std::string_view lock_name) const noexcept;
+    [[nodiscard]] int lock_capacity_of(std::string_view lock_name) const noexcept;
+    [[nodiscard]] int lock_initial_tokens_of(std::string_view lock_name) const noexcept;
+    [[nodiscard]] int effective_place_capacity(const TaskSpec &task) const noexcept;
+    [[nodiscard]] OverrunPolicy effective_overrun_policy(const TaskSpec &task) const noexcept;
+    [[nodiscard]] int effective_preemption_cost(const TaskSpec &task) const noexcept;
     [[nodiscard]] SchedulePolicy policy_for_core(int core) const noexcept;
     [[nodiscard]] std::vector<int> effective_allowed_cores(const TaskSpec &task) const;
     [[nodiscard]] std::set<std::string> collect_all_locks() const;

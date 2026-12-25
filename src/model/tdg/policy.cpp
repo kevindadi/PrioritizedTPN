@@ -84,4 +84,64 @@ std::string to_string(SchedulePolicy policy)
     }
 }
 
+OverrunPolicy parse_overrun_policy(std::string_view policy)
+{
+    if (policy == "drop" || policy == "skip")
+    {
+        return OverrunPolicy::Drop;
+    }
+    if (policy == "queue")
+    {
+        return OverrunPolicy::Queue;
+    }
+    if (policy == "abort" || policy == "kill")
+    {
+        return OverrunPolicy::Abort;
+    }
+    return OverrunPolicy::Unknown;
+}
+
+std::string to_string(OverrunPolicy policy)
+{
+    switch (policy)
+    {
+    case OverrunPolicy::Drop:
+        return "drop";
+    case OverrunPolicy::Queue:
+        return "queue";
+    case OverrunPolicy::Abort:
+        return "abort";
+    case OverrunPolicy::Unknown:
+    default:
+        return "unknown";
+    }
+}
+
+TdgTieMode parse_tdg_tie_mode(std::string_view mode)
+{
+    if (mode == "fifo")
+    {
+        return TdgTieMode::Fifo;
+    }
+    if (mode == "arbitrary")
+    {
+        return TdgTieMode::Arbitrary;
+    }
+    return TdgTieMode::Unknown;
+}
+
+std::string to_string(TdgTieMode mode)
+{
+    switch (mode)
+    {
+    case TdgTieMode::Fifo:
+        return "fifo";
+    case TdgTieMode::Arbitrary:
+        return "arbitrary";
+    case TdgTieMode::Unknown:
+    default:
+        return "unknown";
+    }
+}
+
 } // namespace ptpn::tdg

@@ -22,6 +22,7 @@ struct LockSpanTrace
 {
     std::string lock_name;
     bool is_spin = false;
+    bool is_semaphore = false;
     PlaceId lock_place = kInvalidPlace;
     std::vector<PlaceId> request_places;
     std::vector<TransitionId> acquire_transitions;
@@ -37,8 +38,12 @@ struct TaskTrace
     int priority = 0;
     int wcet = 0;
     int bcet = 0;
+    int suspend_min = 0;
     int period = 0;
     int deadline = 0;
+    int preemption_cost = 0;
+    std::optional<int> max_response_jitter;
+    std::optional<double> max_suspension;
     std::vector<std::string> locks;
 
     /// Primary entry place (first element of `entry_places`).
@@ -67,6 +72,8 @@ struct TaskTrace
     std::vector<TransitionId> all_transitions;
     // Timed execution segments (for utilization, busy-time, LLF rate, interference).
     std::vector<TransitionId> exec_transitions;
+    // Off-CPU self-suspension / I/O wait transitions (core == kControlCore).
+    std::vector<TransitionId> suspend_transitions;
     // Transitions whose firing moves a job into exit_place.
     std::vector<TransitionId> completion_transitions;
 
@@ -88,6 +95,8 @@ struct LoweringTrace
 {
     tdg::SchedulePolicy policy = tdg::SchedulePolicy::Fixed;
     std::unordered_map<int, tdg::SchedulePolicy> core_policies;
+    std::string time_unit;
+    int default_preemption_cost = 0;
     std::vector<TaskTrace> tasks;
     std::unordered_map<std::string, TaskId> task_by_name;
     std::vector<PlaceId> cpu_places;

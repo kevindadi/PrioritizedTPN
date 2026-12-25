@@ -5,6 +5,117 @@
 namespace ptpn::tdg
 {
 
+long long TaskSpec::compute_bcet() const noexcept
+{
+    long long total = 0;
+    if (uses_explicit_segments())
+    {
+        for (const TaskSegment &seg : segments)
+        {
+            if (seg.kind == SegmentKind::Compute)
+            {
+                total += seg.min;
+            }
+        }
+        return total;
+    }
+    for (const TimeSegment &seg : time)
+    {
+        total += seg.min;
+    }
+    return total;
+}
+
+long long TaskSpec::compute_wcet() const noexcept
+{
+    long long total = 0;
+    if (uses_explicit_segments())
+    {
+        for (const TaskSegment &seg : segments)
+        {
+            if (seg.kind == SegmentKind::Compute)
+            {
+                total += seg.max;
+            }
+        }
+        return total;
+    }
+    for (const TimeSegment &seg : time)
+    {
+        total += seg.max;
+    }
+    return total;
+}
+
+long long TaskSpec::suspend_min() const noexcept
+{
+    long long total = 0;
+    for (const TaskSegment &seg : segments)
+    {
+        if (seg.kind == SegmentKind::Suspend)
+        {
+            total += seg.min;
+        }
+    }
+    return total;
+}
+
+long long TaskSpec::suspend_max() const noexcept
+{
+    long long total = 0;
+    for (const TaskSegment &seg : segments)
+    {
+        if (seg.kind == SegmentKind::Suspend)
+        {
+            total += seg.max;
+        }
+    }
+    return total;
+}
+
+std::size_t TaskSpec::compute_segment_count() const noexcept
+{
+    if (!uses_explicit_segments())
+    {
+        return time.size();
+    }
+    std::size_t count = 0;
+    for (const TaskSegment &seg : segments)
+    {
+        if (seg.kind == SegmentKind::Compute)
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool TaskSpec::has_suspend_segments() const noexcept
+{
+    return std::any_of(segments.begin(), segments.end(),
+                       [](const TaskSegment &seg) { return seg.kind == SegmentKind::Suspend; });
+}
+
+std::vector<std::string> TaskSpec::used_locks() const
+{
+    if (!uses_explicit_segments())
+    {
+        return locks;
+    }
+    std::vector<std::string> out;
+    for (const TaskSegment &seg : segments)
+    {
+        if ((seg.kind == SegmentKind::Acquire || seg.kind == SegmentKind::Release) && !seg.lock.empty())
+        {
+            if (std::find(out.begin(), out.end(), seg.lock) == out.end())
+            {
+                out.push_back(seg.lock);
+            }
+        }
+    }
+    return out;
+}
+
 void Graph::add_node(Node node)
 {
     const std::size_t idx = nodes_.size();
@@ -103,6 +214,105 @@ LockKind Graph::lock_kind_of(std::string_view lock_name) const noexcept
     return lock_kind_from_name(lock_name);
 }
 
+int Graph::lock_capacity_of(std::string_view lock_name) const noexcept
+{
+    for (const ResourceSpec &res : resources)
+    {
+        if (res.id == lock_name)
+        {
+            return std::max(1, res.capacity);
+        }
+    }
+    return 1;
+}
+
+int Graph::lock_initial_tokens_of(std::string_view lock_name) const noexcept
+{
+    for (const ResourceSpec &res : resources)
+    {
+        if (res.id == lock_name)
+        {
+            const int cap = std::max(1, res.capacity);
+            const int init = res.initial_tokens.value_or(cap);
+            return std::clamp(init, 0, cap);
+        }
+    }
+    return 1;
+}
+
+OverrunPolicy Graph::effective_overrun_policy(const TaskSpec &task) const noexcept
+{
+    if (task.overrun_policy.has_value())
+    {
+        return *task.overrun_policy;
+    }
+    if (task.queue_depth.has_value())
+    {
+        return *task.queue_depth > 1 ? OverrunPolicy::Queue : OverrunPolicy::Drop;
+    }
+    if (platform.has_overrun_policy)
+    {
+        return platform.overrun_policy;
+    }
+    if (platform.queue_depth.has_value())
+    {
+        return *platform.queue_depth > 1 ? OverrunPolicy::Queue : OverrunPolicy::Drop;
+    }
+    if (platform.task_place_capacity > 1)
+    {
+        return OverrunPolicy::Queue;
+    }
+    return OverrunPolicy::Drop;
+}
+
+int Graph::effective_place_capacity(const TaskSpec &task) const noexcept
+{
+    if (task.overrun_policy.has_value())
+    {
+        if (*task.overrun_policy == OverrunPolicy::Drop)
+        {
+            return 1;
+        }
+        if (*task.overrun_policy == OverrunPolicy::Queue)
+        {
+            if (task.queue_depth.has_value())
+            {
+                return std::max(1, *task.queue_depth);
+            }
+            return std::max(2, platform.queue_depth.value_or(platform.task_place_capacity));
+        }
+    }
+    if (task.queue_depth.has_value())
+    {
+        return std::max(1, *task.queue_depth);
+    }
+    if (platform.has_overrun_policy)
+    {
+        if (platform.overrun_policy == OverrunPolicy::Drop)
+        {
+            return 1;
+        }
+        if (platform.overrun_policy == OverrunPolicy::Queue)
+        {
+            return std::max(1, platform.queue_depth.value_or(std::max(2, platform.task_place_capacity)));
+        }
+    }
+    if (platform.queue_depth.has_value())
+    {
+        return std::max(1, *platform.queue_depth);
+    }
+    return std::max(1, platform.task_place_capacity);
+}
+
+int Graph::effective_preemption_cost(const TaskSpec &task) const noexcept
+{
+    if (task.preemption_cost.has_value())
+    {
+        return std::max(0, *task.preemption_cost);
+    }
+    return std::max(0, platform.preemption_cost);
+}
+
 SchedulePolicy Graph::policy_for_core(int core) const noexcept
 {
     const auto it = core_policies.find(core);
@@ -132,7 +342,8 @@ std::set<std::string> Graph::collect_all_locks() const
     {
         if (const auto *task = as_task(node))
         {
-            locks.insert(task->locks.begin(), task->locks.end());
+            const auto used = task->used_locks();
+            locks.insert(used.begin(), used.end());
         }
     }
     return locks;
