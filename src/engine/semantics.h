@@ -52,6 +52,7 @@ struct PolicyContext
     const TransitionSet *running = nullptr;
     std::span<const JobClockProbe> probes{};
     const StateClass *source_state = nullptr;
+    std::size_t fired_transition = NO_TRANSITION;
 };
 
 std::vector<PolicyBranch> combine_core_choices(const TransitionSet &control,
@@ -70,6 +71,14 @@ class ISchedulerRule
     virtual bool admissible(const PolicyContext &context, std::size_t transition) const;
 
     virtual PreemptionMode preemption_mode() const = 0;
+
+    /// Returns true if `transition` resets its execution clock to 0 upon preemption.
+    /// Defaults to `preemption_mode() == PreemptionMode::Restart`; heterogeneous
+    /// multi-core rules override this to consult the transition's core policy.
+    [[nodiscard]] virtual bool resets_on_preemption(const petri::Net & /*net*/, std::size_t /*transition*/) const
+    {
+        return preemption_mode() == PreemptionMode::Restart;
+    }
 
     [[nodiscard]] petri::TieMode tie_mode() const noexcept
     {
@@ -117,6 +126,7 @@ class ISchedulerRule
     void ensure_admission_index(const petri::Net &net, std::span<const JobClockProbe> probes) const;
 
     mutable const petri::Net *admission_net_ = nullptr;
+    mutable std::size_t admission_net_transitions_ = 0;
     mutable const JobClockProbe *admission_probes_ptr_ = nullptr;
     mutable std::size_t admission_probes_size_ = 0;
     mutable std::vector<int> admission_task_;

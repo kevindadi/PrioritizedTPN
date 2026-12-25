@@ -24,16 +24,27 @@ void hash_combine(std::size_t &seed, std::size_t value) noexcept
     seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
 }
 
+int safe_negate_lower(int d0i) noexcept
+{
+    if (d0i == INF_TIME)
+    {
+        return std::numeric_limits<int>::min();
+    }
+    if (d0i == std::numeric_limits<int>::min())
+    {
+        return INF_TIME;
+    }
+    return -d0i;
+}
+
 DBM all_clock_zeros(std::size_t clock_count)
 {
-    DBM zone(clock_count);
-    for (std::size_t i = 1; i < clock_count; ++i)
+    if (clock_count == 0)
     {
-        zone.set_constraint(0, i, 0);
-        zone.set_constraint(i, 0, 0);
+        return DBM(0);
     }
-    zone.minimize();
-    return zone;
+    std::vector<int> raw(clock_count * clock_count, 0);
+    return DBM::from_raw(clock_count, raw.data(), {}, /*canonical=*/true);
 }
 
 bool apply_branch_constraints(StateClass &state, const std::vector<BranchConstraint> &constraints)
@@ -363,9 +374,10 @@ int StateClassExplorer::laxity_reset_value(std::size_t task) const
         throw std::invalid_argument("laxity clock references an unknown task ordinal");
     }
     const long long value = static_cast<long long>(probes_[task].wcet) - probes_[task].deadline;
-    if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())
+    if (value <= std::numeric_limits<int>::min() || value >= INF_TIME)
     {
-        throw std::invalid_argument("laxity initial value does not fit in int for task '" + probes_[task].name + "'");
+        throw std::invalid_argument("laxity initial value does not fit in bounded int for task '" + probes_[task].name +
+                                    "'");
     }
     return static_cast<int>(value);
 }
@@ -422,21 +434,21 @@ int StateClassExplorer::observe_completion(const StateClass &elapsed, std::size_
         const int release = elapsed.release_index(ordinal);
         if (release <= 0)
         {
-            return INF_TIME;
+            return -1;
         }
         DBM fired = elapsed.zone;
         const int exec_idx = elapsed.exec_index(transition);
         if (exec_idx <= 0)
         {
-            return INF_TIME;
+            return -1;
         }
         if (!fired.tighten(0, static_cast<std::size_t>(exec_idx), -effective_earliest(transition)))
         {
-            return INF_TIME;
+            return -1;
         }
         return fired.get_constraint(static_cast<std::size_t>(release), 0);
     }
-    return INF_TIME;
+    return -1;
 }
 
 bool StateClassExplorer::resource_budget_exhausted()
@@ -473,7 +485,13 @@ bool StateClassExplorer::resource_budget_exhausted()
 
 void StateClassExplorer::recompute_sets(StateClass &state, const TransitionSet &active) const
 {
-    state.struct_enabled = structural_enabled(net_, state.marking);
+    recompute_sets(state, structural_enabled(net_, state.marking), active);
+}
+
+void StateClassExplorer::recompute_sets(StateClass &state, const TransitionSet &struct_enabled,
+                                        const TransitionSet &active) const
+{
+    state.struct_enabled = struct_enabled;
     state.priority_enabled = active;
     std::sort(state.priority_enabled.begin(), state.priority_enabled.end());
 
@@ -500,10 +518,15 @@ void StateClassExplorer::build_layout(StateClass &state) const
 
 DBM StateClassExplorer::build_initial_zone(const StateClass &state) const
 {
-    bool has_laxity = false;
-    for (const ClockVar &var : state.clock_vars)
+    const std::size_t n = state.clock_vars.size();
+    if (n == 0)
     {
-        if (var.kind == ClockKind::Laxity)
+        return DBM(0);
+    }
+    bool has_laxity = false;
+    for (std::size_t i = 1; i < n; ++i)
+    {
+        if (state.clock_vars[i].kind == ClockKind::Laxity)
         {
             has_laxity = true;
             break;
@@ -511,19 +534,24 @@ DBM StateClassExplorer::build_initial_zone(const StateClass &state) const
     }
     if (!has_laxity)
     {
-        return all_clock_zeros(state.clock_vars.size());
+        return all_clock_zeros(n);
     }
 
-    DBM zone(state.clock_vars.size());
-    for (std::size_t index = 1; index < state.clock_vars.size(); ++index)
+    std::vector<int> chi(n, 0);
+    for (std::size_t index = 1; index < n; ++index)
     {
         const ClockVar &var = state.clock_vars[index];
-        const int chi = (var.kind == ClockKind::Laxity) ? laxity_reset_value(var.task) : 0;
-        zone.set_constraint(0, index, -chi);
-        zone.set_constraint(index, 0, chi);
+        chi[index] = (var.kind == ClockKind::Laxity) ? laxity_reset_value(var.task) : 0;
     }
-    zone.minimize();
-    return zone;
+    std::vector<int> raw(n * n, 0);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            raw[i * n + j] = detail::add_bound_exact(chi[i], -chi[j]);
+        }
+    }
+    return DBM::from_raw(n, raw.data(), {}, /*canonical=*/true);
 }
 
 StateClass StateClassExplorer::compute_initial_class()
@@ -640,21 +668,36 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
         }
     }
 
+    // Relaxing D[i, j] = INF_TIME for running i and non-running j preserves canonical
+    // form on a canonical DBM, so subsequent finite upper bounds can be enforced via
+    // incremental O(N^2) tighten() instead of O(N^3) Floyd-Warshall minimize().
+    if (!out.zone.is_canonical())
+    {
+        out.zone.minimize();
+        if (!out.zone.is_canonical())
+        {
+            return out;
+        }
+    }
+    std::vector<int> relaxed = out.zone.raw_matrix();
     for (std::size_t i = 1; i < n; ++i)
     {
         if (!running[i])
         {
             continue;
         }
+        const std::size_t row = i * n;
         for (std::size_t j = 0; j < n; ++j)
         {
             if (j != i && !running[j])
             {
-                out.zone.set_constraint(i, j, INF_TIME);
+                relaxed[row + j] = INF_TIME;
             }
         }
     }
+    out.zone = DBM::from_raw(n, relaxed.data(), out.zone.frozen_clocks(), /*canonical=*/true);
 
+    bool consistent = true;
     for (const std::size_t t : out.priority_enabled)
     {
         if (!out.has_exec_clock(t))
@@ -667,17 +710,16 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
             continue;
         }
         const std::size_t idx = static_cast<std::size_t>(out.exec_index(t));
-        const int current = out.zone.get_constraint(idx, 0);
-        if (current == INF_TIME || upper < current)
+        if (!out.zone.tighten(idx, 0, upper))
         {
-            out.zone.set_constraint(idx, 0, upper);
+            consistent = false;
+            break;
         }
     }
 
-    out.zone.minimize();
-
-    if (observation_active() && !firing_rule_->uses_release_clocks())
+    if (consistent && observation_active() && !firing_rule_->uses_release_clocks())
     {
+        std::vector<int> abs_mat = out.zone.raw_matrix();
         bool abstracted = false;
         for (std::size_t ordinal = 0; ordinal < out.release_clock_of_task.size(); ++ordinal)
         {
@@ -692,27 +734,30 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
                 continue;
             }
             const std::size_t cidx = static_cast<std::size_t>(idx);
-            const int sup = out.zone.get_constraint(cidx, 0);
+            const int sup = abs_mat[cidx * n];
             if (sup != INF_TIME && sup < cap)
             {
                 continue;
             }
-            out.zone.set_constraint(cidx, 0, INF_TIME);
-            out.zone.set_constraint(0, cidx, -cap);
+            // Sound over-approximation: relax upper bound to INF and decouple cidx
+            // without tightening its lower bound above existing values in [0, cap).
+            const int kept_neg_low = std::max(-cap, abs_mat[cidx]);
+            abs_mat[cidx * n] = INF_TIME;
+            abs_mat[cidx] = kept_neg_low;
             for (std::size_t j = 1; j < n; ++j)
             {
                 if (j == cidx)
                 {
                     continue;
                 }
-                out.zone.set_constraint(cidx, j, INF_TIME);
-                out.zone.set_constraint(j, cidx, INF_TIME);
+                abs_mat[cidx * n + j] = INF_TIME;
+                abs_mat[j * n + cidx] = detail::add_bound_exact(abs_mat[j * n], kept_neg_low);
             }
             abstracted = true;
         }
         if (abstracted)
         {
-            out.zone.minimize();
+            out.zone = DBM::from_raw(n, abs_mat.data(), out.zone.frozen_clocks(), /*canonical=*/true);
         }
     }
     return out;
@@ -737,11 +782,33 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
                                               std::size_t fired_transition) const
 {
     const std::size_t n = successor.clock_vars.size();
-    DBM zone(n);
+    if (n == 0)
+    {
+        successor.zone = DBM(0);
+        return;
+    }
 
-    const bool restart_mode = firing_rule_->preemption_mode() == PreemptionMode::Restart;
+    const auto completes_task = [&](std::size_t task_ordinal) -> bool {
+        if (task_ordinal >= probes_.size())
+        {
+            return false;
+        }
+        const auto &probe = probes_[task_ordinal];
+        if (!probe.completion_transitions.empty())
+        {
+            return std::any_of(probe.completion_transitions.begin(), probe.completion_transitions.end(),
+                               [&](TransitionId cid) { return cid.is_valid() && cid.index() == fired_transition; });
+        }
+        if (probe.exit_place.is_valid() && probe.exit_place.index() < successor.marking.size() &&
+            probe.exit_place.index() < source.marking.size())
+        {
+            return successor.marking[probe.exit_place.index()] > source.marking[probe.exit_place.index()];
+        }
+        return false;
+    };
 
     std::vector<int> source_index(n, -1);
+    std::vector<int> reset_val(n, 0);
     source_index[0] = 0;
     for (std::size_t i = 1; i < n; ++i)
     {
@@ -749,17 +816,28 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
         const std::size_t t = var.transition;
         if (var.kind == ClockKind::Release)
         {
-            source_index[i] = source.release_index(var.task);
+            if (!completes_task(var.task))
+            {
+                source_index[i] = source.release_index(var.task);
+            }
         }
         else if (var.kind == ClockKind::Laxity)
         {
-            source_index[i] = source.laxity_index(var.task);
+            if (!completes_task(var.task))
+            {
+                source_index[i] = source.laxity_index(var.task);
+            }
+            if (source_index[i] < 0)
+            {
+                reset_val[i] = laxity_reset_value(var.task);
+            }
         }
         else if (var.kind == ClockKind::Execution)
         {
             if (t != fired_transition && source.has_exec_clock(t))
             {
-                const bool preempted_restart = restart_mode && net_.transition(TransitionId{t}).suspendable &&
+                const bool preempted_restart = firing_rule_->resets_on_preemption(net_, t) &&
+                                               net_.transition(TransitionId{t}).suspendable &&
                                                !contains(successor.priority_enabled, t);
                 if (!preempted_restart)
                 {
@@ -776,51 +854,59 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
         }
     }
 
+    // Projection of canonical `fired` onto kept clocks plus constant-initialized
+    // clocks `x_i = reset_val[i]` yields an exact canonical DBM directly in O(N^2).
+    const std::size_t src_dim = fired.size();
+    const int *src_mat = fired.raw_matrix().data();
+    std::vector<int> mat(n * n, INF_TIME);
     for (std::size_t i = 0; i < n; ++i)
     {
-        if (source_index[i] < 0)
+        const std::size_t row = i * n;
+        if (source_index[i] >= 0)
         {
-            continue;
-        }
-        for (std::size_t j = 0; j < n; ++j)
-        {
-            if (source_index[j] < 0)
+            const std::size_t si = static_cast<std::size_t>(source_index[i]);
+            const int si0 = src_mat[si * src_dim];
+            for (std::size_t j = 0; j < n; ++j)
             {
-                continue;
+                if (source_index[j] >= 0)
+                {
+                    mat[row + j] = src_mat[si * src_dim + static_cast<std::size_t>(source_index[j])];
+                }
+                else
+                {
+                    mat[row + j] = detail::add_bound_exact(si0, -reset_val[j]);
+                }
             }
-            zone.set_constraint(i, j,
-                                fired.get_constraint(static_cast<std::size_t>(source_index[i]),
-                                                     static_cast<std::size_t>(source_index[j])));
         }
+        else
+        {
+            const int ci = reset_val[i];
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                if (source_index[j] >= 0)
+                {
+                    const int s0j = src_mat[static_cast<std::size_t>(source_index[j])];
+                    mat[row + j] = detail::add_bound_exact(ci, s0j);
+                }
+                else
+                {
+                    mat[row + j] = detail::add_bound_exact(ci, -reset_val[j]);
+                }
+            }
+        }
+        mat[row + i] = 0;
     }
 
-    for (std::size_t i = 1; i < n; ++i)
-    {
-        if (source_index[i] < 0)
-        {
-            if (successor.clock_vars[i].kind == ClockKind::Laxity)
-            {
-                const int chi = laxity_reset_value(successor.clock_vars[i].task);
-                zone.set_constraint(0, i, -chi);
-                zone.set_constraint(i, 0, chi);
-            }
-            else
-            {
-                zone.set_constraint(0, i, 0);
-                zone.set_constraint(i, 0, 0);
-            }
-        }
-    }
-
-    zone.minimize();
-    successor.zone = std::move(zone);
+    successor.zone = DBM::from_raw(n, mat.data(), {}, /*canonical=*/true);
 }
 
 void StateClassExplorer::force_completed_transitions(StateClass &state) const
 {
+    bool moved_any = false;
     for (const std::size_t candidate : state.struct_enabled)
     {
-        if (!net_.transition(TransitionId{candidate}).suspendable || contains(state.priority_enabled, candidate))
+        if (!net_.transition(TransitionId{candidate}).suspendable || contains(state.priority_enabled, candidate) ||
+            contains(state.recovery_pending, candidate))
         {
             continue;
         }
@@ -842,6 +928,57 @@ void StateClassExplorer::force_completed_transitions(StateClass &state) const
         state.priority_enabled.push_back(candidate);
         std::sort(state.priority_enabled.begin(), state.priority_enabled.end());
         std::erase(state.suspended, candidate);
+        moved_any = true;
+
+        // Drop any orphaned suspension clock for `candidate` to keep layout & zone consistent.
+        const int susp_idx = state.susp_index(candidate);
+        if (susp_idx > 0)
+        {
+            const std::size_t sidx = static_cast<std::size_t>(susp_idx);
+            state.zone.remove_clock(sidx);
+            state.clock_vars.erase(state.clock_vars.begin() + static_cast<std::ptrdiff_t>(sidx));
+            state.exec_clock_of_transition.assign(net_.num_transitions(), -1);
+            state.susp_clock_of_transition.assign(net_.num_transitions(), -1);
+            if (!state.release_clock_of_task.empty())
+            {
+                state.release_clock_of_task.assign(probes_.size(), -1);
+            }
+            if (!state.laxity_clock_of_task.empty())
+            {
+                state.laxity_clock_of_task.assign(probes_.size(), -1);
+            }
+            for (std::size_t ci = 1; ci < state.clock_vars.size(); ++ci)
+            {
+                const ClockVar &cv = state.clock_vars[ci];
+                if (cv.kind == ClockKind::Execution)
+                {
+                    state.exec_clock_of_transition[cv.transition] = static_cast<int>(ci);
+                }
+                else if (cv.kind == ClockKind::Suspension)
+                {
+                    state.susp_clock_of_transition[cv.transition] = static_cast<int>(ci);
+                }
+                else if (cv.kind == ClockKind::Release && cv.task < state.release_clock_of_task.size())
+                {
+                    state.release_clock_of_task[cv.task] = static_cast<int>(ci);
+                }
+                else if (cv.kind == ClockKind::Laxity && cv.task < state.laxity_clock_of_task.size())
+                {
+                    state.laxity_clock_of_task[cv.task] = static_cast<int>(ci);
+                }
+            }
+        }
+    }
+    if (moved_any && state.observer_phase == 2 && !config_.suspension_observer_transitions.empty())
+    {
+        for (const std::size_t obs_t : config_.suspension_observer_transitions)
+        {
+            if (contains(state.priority_enabled, obs_t))
+            {
+                state.observer_phase = 1;
+                break;
+            }
+        }
     }
 }
 
@@ -861,7 +998,22 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         return result;
     }
 
+    overflow_scratch_.clear();
     const petri::Marking marking = net_.fire(elapsed.marking, TransitionId{t}, &overflow_scratch_);
+    if (!overflow_scratch_.empty())
+    {
+        if (overflow_flags_.size() < net_.num_places())
+        {
+            overflow_flags_.resize(net_.num_places(), 0);
+        }
+        for (const PlaceId pid : overflow_scratch_)
+        {
+            if (pid.is_valid() && pid.index() < overflow_flags_.size())
+            {
+                overflow_flags_[pid.index()] = 1;
+            }
+        }
+    }
     const TransitionSet struct_enabled = structural_enabled(net_, marking);
 
     TransitionSet base_recovery_pending;
@@ -888,7 +1040,7 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         }
         const std::size_t uidx = static_cast<std::size_t>(elapsed.exec_index(u));
         const int u_max = fired.get_constraint(uidx, 0);
-        const int u_min = -fired.get_constraint(0, uidx);
+        const int u_min = safe_negate_lower(fired.get_constraint(0, uidx));
         const int cap = effective_latest(u);
         const bool at_exact_completion = (cap != INF_TIME && u_max == cap && u_min == cap);
         if (u_max > 0 && !at_exact_completion)
@@ -905,23 +1057,33 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         {
             continuing_running.push_back(u);
         }
+        else if (const std::optional<std::size_t> rec_target = net_.transition(TransitionId{u}).recovery_for;
+                 rec_target.has_value() && contains(struct_enabled, *rec_target))
+        {
+            // Keep FIFO running stickiness for a recovery transition still in progress
+            // and for the target transition immediately resuming once recovery completes.
+            continuing_running.push_back(*rec_target);
+        }
     }
+    std::sort(continuing_running.begin(), continuing_running.end());
+    continuing_running.erase(std::unique(continuing_running.begin(), continuing_running.end()),
+                             continuing_running.end());
 
     StateClass prepared;
     prepared.marking = marking;
     if (firing_rule_->uses_job_clocks() || !probes_.empty())
     {
-        recompute_sets(prepared, struct_enabled);
+        recompute_sets(prepared, struct_enabled, struct_enabled);
         if (firing_rule_->uses_job_clocks())
         {
             build_layout(prepared);
             build_successor_zone(prepared, fired, elapsed, t);
         }
     }
-    const PolicyContext context{net_, &prepared, &continuing_running, probes_, &elapsed};
+    const PolicyContext context{net_, &prepared, &continuing_running, probes_, &elapsed, t};
     const std::vector<PolicyBranch> branches = firing_rule_->branches(struct_enabled, net_, context);
 
-    const int h_lower = -elapsed.zone.get_constraint(0, idx);
+    const int h_lower = safe_negate_lower(elapsed.zone.get_constraint(0, idx));
     const int firing_instant = std::max(lower, h_lower);
 
     result.reserve(branches.size());
@@ -929,7 +1091,7 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     {
         StateClass successor;
         successor.marking = marking;
-        recompute_sets(successor, branch.active);
+        recompute_sets(successor, struct_enabled, branch.active);
 
         if (!base_recovery_pending.empty() || !just_preempted_recoverable.empty())
         {
@@ -1091,12 +1253,36 @@ void StateClassExplorer::record_task_overlap(std::span<const int> marking)
         {
             continue;
         }
+        const JobClockProbe &probe = probes_[ordinal];
         int in_flight = 0;
-        for (const PlaceId p : probes_[ordinal].in_flight_places)
+        if (probe.entry_places.size() > 1)
         {
-            if (p.is_valid() && p.index() < marking.size())
+            int max_entry = 0;
+            for (const PlaceId ep : probe.entry_places)
             {
-                in_flight += marking[p.index()];
+                if (ep.is_valid() && ep.index() < marking.size())
+                {
+                    max_entry = std::max(max_entry, marking[ep.index()]);
+                }
+            }
+            int admitted_sum = 0;
+            for (const PlaceId ap : probe.admitted_places)
+            {
+                if (ap.is_valid() && ap.index() < marking.size())
+                {
+                    admitted_sum += marking[ap.index()];
+                }
+            }
+            in_flight = max_entry + admitted_sum;
+        }
+        else
+        {
+            for (const PlaceId p : probe.in_flight_places)
+            {
+                if (p.is_valid() && p.index() < marking.size())
+                {
+                    in_flight += marking[p.index()];
+                }
             }
         }
         if (in_flight > 1)
@@ -1128,7 +1314,7 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
                                                  int observed_response) const
 {
     if (!config_.stop_on_miss || config_.canonicalization != CanonicalizationMode::Equality ||
-        config_.reduction != ReductionMode::None || config_.extrapolation)
+        config_.reduction != ReductionMode::None || config_.extrapolation || static_cast<bool>(canonicalizer_))
     {
         return false;
     }
@@ -1167,6 +1353,10 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
                 continue;
             }
             const int cap = observation_cap(ordinal);
+            if (observed_response < 0)
+            {
+                continue;
+            }
             if (observed_response == INF_TIME)
             {
                 if (cap != INF_TIME)
@@ -1183,6 +1373,12 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
         return false;
     }
 
+    if (firing_rule_->uses_job_clocks())
+    {
+        // Greedy fixed-priority replay does not enforce EDF/FIFO/LLF branch constraints.
+        return false;
+    }
+
     for (std::size_t ordinal = 0; ordinal < probes_.size(); ++ordinal)
     {
         const JobClockProbe &probe = probes_[ordinal];
@@ -1190,24 +1386,25 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
         {
             continue;
         }
-        bool completes = false;
-        if (!probe.completion_transitions.empty())
-        {
-            for (const TransitionId tid : probe.completion_transitions)
+        const auto step_completes_probe = [&](std::size_t fired_t, std::span<const int> prev_m,
+                                              std::span<const int> next_m) -> bool {
+            if (!probe.completion_transitions.empty())
             {
-                if (tid.index() == transition)
+                for (const TransitionId tid : probe.completion_transitions)
                 {
-                    completes = true;
-                    break;
+                    if (tid.index() == fired_t)
+                    {
+                        return true;
+                    }
                 }
+                return false;
             }
-        }
-        else if (probe.exit_place.is_valid() && probe.exit_place.index() < target_marking.size() &&
-                 probe.exit_place.index() < source.marking.size())
-        {
-            completes = target_marking[probe.exit_place.index()] > source.marking[probe.exit_place.index()];
-        }
-        if (!completes)
+            return probe.exit_place.is_valid() && probe.exit_place.index() < next_m.size() &&
+                   probe.exit_place.index() < prev_m.size() &&
+                   next_m[probe.exit_place.index()] > prev_m[probe.exit_place.index()];
+        };
+
+        if (!step_completes_probe(transition, source.marking, target_marking))
         {
             continue;
         }
@@ -1256,7 +1453,6 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
             release_start.push_back(0);
         }
         bool feasible = true;
-        const bool restart_mode = firing_rule_->preemption_mode() == PreemptionMode::Restart;
         for (std::size_t step = 0; step < chain_transitions.size(); ++step)
         {
             const SCVertex v = chain_vertices[step];
@@ -1295,31 +1491,33 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
                 clocks[act] += delta;
             }
             clocks[fired_t] = 0;
-            const auto &next_m = (step + 1 < chain_vertices.size())
-                                     ? graph_.discrete(chain_vertices[step + 1]).marking
-                                     : std::vector<int>(target_marking.begin(), target_marking.end());
-            const TransitionSet next_struct = structural_enabled(net_, next_m);
-            for (std::size_t u = 0; u < nt; ++u)
+
+            const bool is_last_step = (step + 1 >= chain_vertices.size());
+            const std::span<const int> next_m =
+                is_last_step ? target_marking : std::span<const int>(graph_.discrete(chain_vertices[step + 1]).marking);
+            if (!is_last_step)
             {
-                if (u != fired_t && !contains(next_struct, u))
-                {
-                    clocks[u] = 0;
-                }
-            }
-            if (restart_mode && step + 1 < chain_vertices.size())
-            {
-                const auto &next_act = graph_.discrete(chain_vertices[step + 1]).priority_enabled;
+                const auto &next_disc = graph_.discrete(chain_vertices[step + 1]);
                 for (std::size_t u = 0; u < nt; ++u)
                 {
-                    if (net_.transition(TransitionId{u}).suspendable && !contains(next_act, u))
+                    if (u != fired_t && !contains(next_disc.struct_enabled, u))
+                    {
+                        clocks[u] = 0;
+                    }
+                    else if (firing_rule_->resets_on_preemption(net_, u) &&
+                             net_.transition(TransitionId{u}).suspendable && !contains(next_disc.priority_enabled, u))
                     {
                         clocks[u] = 0;
                     }
                 }
-            }
-            if (step + 1 < chain_vertices.size() && !is_probe_ready(disc.marking) && is_probe_ready(next_m))
-            {
-                release_start.push_back(elapsed_total);
+                if (step_completes_probe(fired_t, disc.marking, next_m) && !release_start.empty())
+                {
+                    release_start.erase(release_start.begin());
+                }
+                if (!is_probe_ready(disc.marking) && is_probe_ready(next_m))
+                {
+                    release_start.push_back(elapsed_total);
+                }
             }
         }
         if (feasible && !release_start.empty())
@@ -1354,18 +1552,23 @@ bool StateClassExplorer::find_match(const StateClass &state, std::uint32_t layou
     const auto &raw = state.zone.raw_matrix();
     const int *cand_ptr = raw.data();
     const std::size_t total = raw.size();
+    const auto &cand_frozen = state.zone.frozen_clocks();
 
-    if (config_.reduction == ReductionMode::UpperBound)
+    if (config_.reduction == ReductionMode::UpperBound || config_.canonicalization != CanonicalizationMode::Equality)
     {
-        const std::uint32_t ma_id = graph_.layouts().get(layout_id).marking_active_id;
-        const auto it = vertices_by_marking_and_active_.find(ma_id);
-        if (it == vertices_by_marking_and_active_.end())
+        const auto it = vertices_by_layout_.find(layout_id);
+        if (it == vertices_by_layout_.end())
         {
             return false;
         }
         for (const SCVertex candidate : it->second)
         {
-            if (graph_.layout_id(candidate) != layout_id || graph_.zone_dim(candidate) != dim)
+            if (graph_.zone_dim(candidate) != dim)
+            {
+                continue;
+            }
+            const auto *ef = graph_.frozen_clocks(candidate);
+            if (ef == nullptr ? !cand_frozen.empty() : *ef != cand_frozen)
             {
                 continue;
             }
@@ -1378,53 +1581,29 @@ bool StateClassExplorer::find_match(const StateClass &state, std::uint32_t layou
         return false;
     }
 
-    if (config_.canonicalization == CanonicalizationMode::Equality)
-    {
-        const auto it = vertices_by_hash_.find(zone_hash);
-        if (it == vertices_by_hash_.end())
-        {
-            return false;
-        }
-        const std::size_t byte_len = total * sizeof(int);
-        const auto &cand_frozen = state.zone.frozen_clocks();
-        for (const SCVertex candidate : it->second)
-        {
-            if (graph_.layout_id(candidate) != layout_id || graph_.zone_dim(candidate) != dim)
-            {
-                continue;
-            }
-            if (byte_len > 0 && std::memcmp(cand_ptr, graph_.zone_data(candidate), byte_len) != 0)
-            {
-                continue;
-            }
-            const auto *ef = graph_.frozen_clocks(candidate);
-            if (ef == nullptr ? !cand_frozen.empty() : *ef != cand_frozen)
-            {
-                continue;
-            }
-            match = candidate;
-            return true;
-        }
-        return false;
-    }
-
-    const std::uint32_t m_id = graph_.layouts().get(layout_id).marking_id;
-    const auto it = vertices_by_marking_.find(m_id);
-    if (it == vertices_by_marking_.end())
+    const auto it = vertices_by_hash_.find(zone_hash);
+    if (it == vertices_by_hash_.end())
     {
         return false;
     }
+    const std::size_t byte_len = total * sizeof(int);
     for (const SCVertex candidate : it->second)
     {
         if (graph_.layout_id(candidate) != layout_id || graph_.zone_dim(candidate) != dim)
         {
             continue;
         }
-        if (total == 0 || detail::zone_included_in(cand_ptr, graph_.zone_data(candidate), total))
+        if (byte_len > 0 && std::memcmp(cand_ptr, graph_.zone_data(candidate), byte_len) != 0)
         {
-            match = candidate;
-            return true;
+            continue;
         }
+        const auto *ef = graph_.frozen_clocks(candidate);
+        if (ef == nullptr ? !cand_frozen.empty() : *ef != cand_frozen)
+        {
+            continue;
+        }
+        match = candidate;
+        return true;
     }
     return false;
 }
@@ -1435,30 +1614,21 @@ SCVertex StateClassExplorer::add_state(StateClass state, std::optional<std::uint
     state.id = next_id_++;
     record_task_overlap(state.marking);
     const std::uint32_t lid = known_layout_id.value_or(graph_.layouts().intern(state));
-    const auto &layout = graph_.layouts().get(lid);
-    const std::uint32_t m_id = layout.marking_id;
-    const std::uint32_t ma_id = layout.marking_active_id;
 
-    if (config_.reduction == ReductionMode::UpperBound)
+    if (config_.reduction == ReductionMode::UpperBound || config_.canonicalization != CanonicalizationMode::Equality)
     {
         const SCVertex v = graph_.add_compact_vertex(state.id, lid, state.zone);
-        vertices_by_marking_and_active_[ma_id].push_back(v);
+        vertices_by_layout_[lid].push_back(v);
         return v;
     }
-    if (config_.canonicalization == CanonicalizationMode::Equality)
-    {
-        const std::size_t hash = known_zone_hash.value_or(hash_state_with_layout(lid, state.zone));
-        const SCVertex v = graph_.add_compact_vertex(state.id, lid, state.zone);
-        vertices_by_hash_[hash].push_back(v);
-        if (config_.response_dominance_task != NO_TASK &&
-            graph_.discrete(v).release_index(config_.response_dominance_task) > 0)
-        {
-            vertices_by_marking_and_active_[ma_id].push_back(v);
-        }
-        return v;
-    }
+    const std::size_t hash = known_zone_hash.value_or(hash_state_with_layout(lid, state.zone));
     const SCVertex v = graph_.add_compact_vertex(state.id, lid, state.zone);
-    vertices_by_marking_[m_id].push_back(v);
+    vertices_by_hash_[hash].push_back(v);
+    if (config_.response_dominance_task != NO_TASK &&
+        graph_.discrete(v).release_index(config_.response_dominance_task) > 0)
+    {
+        vertices_by_layout_[lid].push_back(v);
+    }
     return v;
 }
 
@@ -1473,9 +1643,8 @@ bool StateClassExplorer::response_dominated(const StateClass &state, std::uint32
     {
         return false;
     }
-    const std::uint32_t ma_id = graph_.layouts().get(layout_id).marking_active_id;
-    const auto bucket = vertices_by_marking_and_active_.find(ma_id);
-    if (bucket == vertices_by_marking_and_active_.end())
+    const auto bucket = vertices_by_layout_.find(layout_id);
+    if (bucket == vertices_by_layout_.end())
     {
         return false;
     }
@@ -1489,7 +1658,7 @@ bool StateClassExplorer::response_dominated(const StateClass &state, std::uint32
 
     for (const SCVertex v : bucket->second)
     {
-        if (graph_.layout_id(v) != layout_id || graph_.zone_dim(v) != dim)
+        if (graph_.zone_dim(v) != dim)
         {
             continue;
         }
@@ -1519,9 +1688,10 @@ bool StateClassExplorer::response_dominated(const StateClass &state, std::uint32
     return false;
 }
 
-std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vertex(SCVertex u, std::size_t max_states)
+StateClassExplorer::ExpandResult StateClassExplorer::expand_vertex(SCVertex u, std::size_t max_states)
 {
-    std::vector<ExpansionRecord> records;
+    ExpandResult out;
+    auto &records = out.records;
 
     struct EntryBounds
     {
@@ -1537,7 +1707,8 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
         const StateClass current = graph_.vertex(u);
         if (!response_focus_reachable(current))
         {
-            return records;
+            out.pruned_by_dominance = true;
+            return out;
         }
         elapsed = time_elapse(current);
         enabled.assign(current.priority_enabled.begin(), current.priority_enabled.end());
@@ -1548,7 +1719,8 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
             if (hcidx > 0)
             {
                 const std::size_t cidx = static_cast<std::size_t>(hcidx);
-                entry_bounds[k] = {true, -current.zone.get_constraint(0, cidx), current.zone.get_constraint(cidx, 0)};
+                entry_bounds[k] = {true, safe_negate_lower(current.zone.get_constraint(0, cidx)),
+                                   current.zone.get_constraint(cidx, 0)};
             }
         }
     }
@@ -1562,7 +1734,7 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
         }
 
         const std::size_t hidx = static_cast<std::size_t>(elapsed.exec_index(t));
-        const int h_low = -elapsed.zone.get_constraint(0, hidx);
+        const int h_low = safe_negate_lower(elapsed.zone.get_constraint(0, hidx));
         const int h_high = elapsed.zone.get_constraint(hidx, 0);
         const int up = effective_latest(t);
         const int fire_min = std::max({0, effective_earliest(t), h_low});
@@ -1578,8 +1750,16 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
         {
             const int entry_low = entry_bounds[k].low;
             const int entry_high = entry_bounds[k].high;
-            dwell_min = std::max(0, fire_min - entry_high);
-            dwell_max = (fire_max == INF_TIME || entry_low == INF_TIME) ? INF_TIME : std::max(0, fire_max - entry_low);
+            dwell_min = (entry_high == INF_TIME) ? 0 : std::max(0, fire_min - entry_high);
+            if (fire_max == INF_TIME || entry_low == std::numeric_limits<int>::min())
+            {
+                dwell_max = INF_TIME;
+            }
+            else
+            {
+                const long long diff = static_cast<long long>(fire_max) - static_cast<long long>(entry_low);
+                dwell_max = diff >= INF_TIME ? INF_TIME : static_cast<int>(std::max<long long>(0, diff));
+            }
         }
         FiringEdge edge(static_cast<int>(t), fire_min, fire_max);
         edge.dwell_min = dwell_min;
@@ -1627,7 +1807,7 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
                 {
                     stats_.stopped_on_miss = true;
                     stats_.truncated = true;
-                    return records;
+                    return out;
                 }
                 continue;
             }
@@ -1635,6 +1815,7 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
             if (response_dominated(successor, lid))
             {
                 ++stats_.response_dominated;
+                out.pruned_by_dominance = true;
                 continue;
             }
 
@@ -1660,17 +1841,19 @@ std::vector<StateClassExplorer::ExpansionRecord> StateClassExplorer::expand_vert
             {
                 stats_.stopped_on_miss = true;
                 stats_.truncated = true;
-                return records;
+                return out;
             }
         }
     }
-    return records;
+    return out;
 }
 
 std::size_t StateClassExplorer::build(std::size_t max_states)
 {
+    const std::size_t effective_max_states = std::min(max_states, config_.max_states);
     if (config_.response_dominance_task != NO_TASK &&
         (!observation_active() || config_.saturate_observation || firing_rule_->uses_job_clocks() ||
+         firing_rule_->preemption_mode() != PreemptionMode::Resume ||
          config_.canonicalization != CanonicalizationMode::Equality || config_.reduction != ReductionMode::None ||
          config_.time_horizon.has_value() || config_.extrapolation || static_cast<bool>(canonicalizer_)))
     {
@@ -1692,12 +1875,12 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
     }
 
     graph_.clear();
-    vertices_by_marking_.clear();
+    vertices_by_layout_.clear();
     vertices_by_hash_.clear();
-    vertices_by_marking_and_active_.clear();
     merge_targets_.clear();
     task_overlapped_.clear();
     overflow_scratch_.clear();
+    overflow_flags_.assign(net_.num_places(), 0);
     bfs_parent_vertex_.clear();
     bfs_parent_transition_.clear();
     stats_ = Statistics{};
@@ -1717,11 +1900,11 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
     initial_vertices_.reserve(initial_states.size());
     for (StateClass &initial : initial_states)
     {
-        canonicalize_state(initial);
         if (config_.extrapolation)
         {
             initial.zone.extrapolate(extrapolation_k_);
         }
+        canonicalize_state(initial);
         if (static_cast<bool>(canonicalizer_))
         {
             const std::uint32_t lid = graph_.layouts().intern(initial);
@@ -1735,6 +1918,11 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
                 stats_.dedup_hits++;
                 continue;
             }
+            if (stats_.total_states >= effective_max_states)
+            {
+                stats_.truncated = true;
+                break;
+            }
             const SCVertex v = add_state(std::move(initial), lid, zhash);
             if (bfs_parent_vertex_.size() <= v)
             {
@@ -1745,6 +1933,11 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
             initial_vertices_.push_back(v);
             stats_.total_states++;
             continue;
+        }
+        if (stats_.total_states >= effective_max_states)
+        {
+            stats_.truncated = true;
+            break;
         }
         const SCVertex v = add_state(std::move(initial));
         if (bfs_parent_vertex_.size() <= v)
@@ -1769,25 +1962,20 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
             std::vector<SCVertex> next_frontier;
             for (const SCVertex u : frontier)
             {
-                if (stats_.total_states >= max_states)
-                {
-                    stats_.truncated = true;
-                    break;
-                }
                 if (resource_budget_exhausted())
                 {
                     break;
                 }
-                const std::vector<ExpansionRecord> expanded = expand_vertex(u, max_states);
+                const ExpandResult expanded = expand_vertex(u, effective_max_states);
                 if (config_.stop_on_miss && !stats_.stopped_on_miss && !stats_.truncated &&
-                    graph_.out_edges(u).empty() && has_work_remaining(u))
+                    !expanded.pruned_by_dominance && graph_.out_edges(u).empty() && has_work_remaining(u))
                 {
                     stats_.certified_deadlock_vertex = u;
                     stats_.stopped_on_miss = true;
                     stats_.truncated = true;
                     break;
                 }
-                for (const ExpansionRecord &record : expanded)
+                for (const ExpansionRecord &record : expanded.records)
                 {
                     if (record.is_new)
                     {
@@ -1838,15 +2026,6 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
             {
                 continue;
             }
-            if (stats_.total_states >= max_states)
-            {
-                stats_.truncated = true;
-                break;
-            }
-            if (resource_budget_exhausted())
-            {
-                break;
-            }
             settled[u_index] = 1;
             if (entry.time > static_cast<long long>(horizon))
             {
@@ -1854,7 +2033,20 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
                 stats_.horizon_truncated = true;
                 continue;
             }
-            for (const ExpansionRecord &record : expand_vertex(entry.vertex, max_states))
+            if (resource_budget_exhausted())
+            {
+                break;
+            }
+            const ExpandResult expanded = expand_vertex(entry.vertex, effective_max_states);
+            if (config_.stop_on_miss && !stats_.stopped_on_miss && !stats_.truncated && !expanded.pruned_by_dominance &&
+                graph_.out_edges(entry.vertex).empty() && has_work_remaining(entry.vertex))
+            {
+                stats_.certified_deadlock_vertex = entry.vertex;
+                stats_.stopped_on_miss = true;
+                stats_.truncated = true;
+                break;
+            }
+            for (const ExpansionRecord &record : expanded.records)
             {
                 const std::size_t target_index = record.target;
                 if (min_time.size() <= target_index)
@@ -1869,19 +2061,19 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
                     queue.push({candidate, record.target});
                 }
             }
-            if (stats_.truncated)
+            if (stats_.stopped_on_miss || stats_.truncated)
             {
                 break;
             }
         }
     }
 
-    if (!overflow_scratch_.empty())
+    for (std::size_t p = 0; p < overflow_flags_.size(); ++p)
     {
-        std::sort(overflow_scratch_.begin(), overflow_scratch_.end());
-        overflow_scratch_.erase(std::unique(overflow_scratch_.begin(), overflow_scratch_.end()),
-                                overflow_scratch_.end());
-        stats_.overflowed_places = std::move(overflow_scratch_);
+        if (overflow_flags_[p] != 0)
+        {
+            stats_.overflowed_places.push_back(PlaceId{p});
+        }
     }
 
     const std::string horizon_label =

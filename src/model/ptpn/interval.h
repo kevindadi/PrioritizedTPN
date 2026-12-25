@@ -32,12 +32,24 @@ struct TimeInterval
         {
             throw std::invalid_argument("latest time must be >= earliest time");
         }
+        if (!has_non_empty_integer_domain())
+        {
+            throw std::invalid_argument("time interval has an empty integer domain");
+        }
     }
 
     /// Smallest integer time satisfying the lower bound.
     [[nodiscard]] constexpr int effective_earliest() const noexcept
     {
-        return left_open ? earliest + 1 : earliest;
+        if (earliest >= kInfTime)
+        {
+            return kInfTime;
+        }
+        if (left_open)
+        {
+            return earliest >= kInfTime - 1 ? kInfTime : earliest + 1;
+        }
+        return earliest;
     }
 
     /// Largest integer time satisfying the upper bound (`kInfTime` if unbounded).
@@ -53,6 +65,10 @@ struct TimeInterval
     /// Returns true when at least one integer valuation lies inside the interval.
     [[nodiscard]] constexpr bool has_non_empty_integer_domain() const noexcept
     {
+        if (left_open && earliest >= kInfTime - 1)
+        {
+            return false;
+        }
         return effective_latest() == kInfTime || effective_earliest() <= effective_latest();
     }
 

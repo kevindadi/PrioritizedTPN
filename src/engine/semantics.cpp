@@ -37,7 +37,8 @@ bool ISchedulerRule::admissible(const PolicyContext & /*context*/, std::size_t /
 
 void ISchedulerRule::ensure_admission_index(const petri::Net &net, std::span<const JobClockProbe> probes) const
 {
-    if (admission_net_ == &net && admission_probes_ptr_ == probes.data() && admission_probes_size_ == probes.size())
+    if (admission_net_ == &net && admission_net_transitions_ == net.num_transitions() &&
+        admission_probes_ptr_ == probes.data() && admission_probes_size_ == probes.size())
     {
         return;
     }
@@ -53,6 +54,7 @@ void ISchedulerRule::ensure_admission_index(const petri::Net &net, std::span<con
         }
     }
     admission_net_ = &net;
+    admission_net_transitions_ = net.num_transitions();
     admission_probes_ptr_ = probes.data();
     admission_probes_size_ = probes.size();
 }
@@ -74,7 +76,12 @@ std::optional<bool> ISchedulerRule::job_admitted(const PolicyContext &context, s
         return std::nullopt;
     }
     const JobClockProbe &probe = context.probes[static_cast<std::size_t>(ordinal)];
-    if (!probe.entry_place.is_valid() || probe.entry_place.index() >= context.state->marking.size())
+    const bool has_valid_entry =
+        (probe.entry_place.is_valid() && probe.entry_place.index() < context.state->marking.size()) ||
+        std::any_of(probe.entry_places.begin(), probe.entry_places.end(), [&](PlaceId ep) {
+            return ep.is_valid() && ep.index() < context.state->marking.size();
+        });
+    if (!has_valid_entry && probe.admitted_places.empty())
     {
         return std::nullopt;
     }
@@ -82,10 +89,11 @@ std::optional<bool> ISchedulerRule::job_admitted(const PolicyContext &context, s
     {
         return true;
     }
-    if (context.source_state != nullptr && transition < context.net.num_transitions())
+    if (context.source_state != nullptr && transition != context.fired_transition &&
+        transition < context.net.num_transitions())
     {
         const int idx = context.source_state->exec_index(transition);
-        if (idx > 0 && -context.source_state->zone.get_constraint(0, static_cast<std::size_t>(idx)) > 0)
+        if (idx > 0 && context.source_state->zone.get_constraint(0, static_cast<std::size_t>(idx)) < 0)
         {
             return true;
         }
@@ -175,41 +183,71 @@ TransitionSet structural_enabled(const petri::Net &net, std::span<const int> mar
 std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled, const petri::Net &net,
                                              const ISchedulerRule &rule, const PolicyContext &context)
 {
-    std::map<int, std::vector<std::size_t>> per_core;
+    struct ScoredTransition
+    {
+        std::size_t t = 0;
+        int prio = 0;
+    };
+    struct CoreGroup
+    {
+        int core = kControlCore;
+        std::vector<ScoredTransition> items;
+    };
+
+    std::vector<CoreGroup> per_core;
+    per_core.reserve(8);
     for (const std::size_t t : struct_enabled)
     {
         if (!rule.admissible(context, t))
         {
             continue;
         }
-        per_core[net.transition(TransitionId{t}).core].push_back(t);
+        const int core = net.transition(TransitionId{t}).core;
+        const int prio = rule.effective_priority(context, t);
+        auto it = std::find_if(per_core.begin(), per_core.end(), [&](const CoreGroup &g) { return g.core == core; });
+        if (it == per_core.end())
+        {
+            per_core.push_back(CoreGroup{core, {ScoredTransition{t, prio}}});
+        }
+        else
+        {
+            it->items.push_back(ScoredTransition{t, prio});
+        }
     }
+    std::sort(per_core.begin(), per_core.end(),
+              [](const CoreGroup &a, const CoreGroup &b) { return a.core < b.core; });
+
+    const bool non_preemptive_rule = rule.preemption_mode() == PreemptionMode::NonPreemptive;
 
     std::vector<TransitionSet> branches(1);
-    for (auto &[core, group] : per_core)
+    for (CoreGroup &cg : per_core)
     {
-        std::vector<std::size_t> sorted = group;
-        std::sort(sorted.begin(), sorted.end(), [&](std::size_t a, std::size_t b) {
-            const int pa = rule.effective_priority(context, a);
-            const int pb = rule.effective_priority(context, b);
-            if (pa != pb)
+        const int core = cg.core;
+        auto &sorted = cg.items;
+        std::sort(sorted.begin(), sorted.end(), [](const ScoredTransition &a, const ScoredTransition &b) {
+            if (a.prio != b.prio)
             {
-                return pa > pb;
+                return a.prio > b.prio;
             }
-            return a < b;
+            return a.t < b.t;
         });
 
         std::vector<TransitionSet> choices;
         const int capacity = net.parallelism_of_core(core);
         if (capacity <= 0)
         {
-            const int max_priority = rule.effective_priority(context, sorted.front());
+            const int max_priority = sorted.front().prio;
             TransitionSet top;
-            for (const std::size_t t : sorted)
+            top.reserve(sorted.size());
+            for (const ScoredTransition &st : sorted)
             {
-                if (rule.effective_priority(context, t) == max_priority)
+                if (st.prio == max_priority)
                 {
-                    top.push_back(t);
+                    top.push_back(st.t);
+                }
+                else
+                {
+                    break;
                 }
             }
             choices.push_back(std::move(top));
@@ -219,29 +257,53 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
             TransitionSet locked_keep;
             std::size_t spin_occupied_slots = 0;
 
-            // 1. Non-suspendable Core-Lock Law (T_NS): a running non-suspendable
-            //    transition retains its core slot until it fires.
+            // 1. Non-suspendable Core-Lock Law (T_NS) & NonPreemptive policy:
+            //    a running non-suspendable transition (or any running transition under
+            //    PreemptionMode::NonPreemptive) retains its core slot until it fires.
             if (context.running != nullptr)
             {
-                for (const std::size_t t : sorted)
+                for (const ScoredTransition &st : sorted)
                 {
-                    if (contains(*context.running, t) && !net.transition(TransitionId{t}).suspendable)
+                    if (contains(*context.running, st.t) &&
+                        (non_preemptive_rule || !net.transition(TransitionId{st.t}).suspendable))
                     {
-                        locked_keep.push_back(t);
+                        locked_keep.push_back(st.t);
                     }
                 }
             }
 
-            // 2. Multicore RTOS SpinLock busy-occupancy (zero Zeno self-loops):
-            //    a task waiting at a spinlock request place holds its core busy while
-            //    spinning for a remote lock holder, and takes the core immediately
-            //    via its spin-acquire transition once the lock becomes free.
+            // 2. Multicore RTOS SpinLock busy-occupancy & non-preemption across spinlock spans:
+            //    - Any enabled same-core transition consuming a marked spinlock hold place stays
+            //      non-preemptible across internal CS segment boundaries.
+            //    - A task waiting at a spinlock request place holds its core busy while spinning
+            //      for a remote lock holder, and acquires immediately once the lock becomes free.
             if (context.state != nullptr && !context.probes.empty())
             {
                 const auto &marking = context.state->marking;
                 for (const JobClockProbe &probe : context.probes)
                 {
-                    if (probe.core != core || probe.spin_wait_places.empty())
+                    if (probe.core != core)
+                    {
+                        continue;
+                    }
+                    if (!probe.spin_hold_places.empty())
+                    {
+                        for (const PlaceId hp : probe.spin_hold_places)
+                        {
+                            if (!hp.is_valid() || hp.index() >= marking.size() || marking[hp.index()] <= 0)
+                            {
+                                continue;
+                            }
+                            for (const ScoredTransition &st : sorted)
+                            {
+                                if (net.pre_weight(hp, TransitionId{st.t}) > 0)
+                                {
+                                    locked_keep.push_back(st.t);
+                                }
+                            }
+                        }
+                    }
+                    if (probe.spin_wait_places.empty())
                     {
                         continue;
                     }
@@ -261,13 +323,13 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
                     bool acq_enabled = false;
                     for (const TransitionId acq : probe.spin_acquire_transitions)
                     {
-                        if (std::find(sorted.begin(), sorted.end(), acq.index()) != sorted.end())
+                        const auto found = std::find_if(sorted.begin(), sorted.end(), [&](const ScoredTransition &st) {
+                            return st.t == acq.index();
+                        });
+                        if (found != sorted.end())
                         {
                             acq_enabled = true;
-                            if (!contains(locked_keep, acq.index()))
-                            {
-                                locked_keep.push_back(acq.index());
-                            }
+                            locked_keep.push_back(acq.index());
                         }
                     }
                     if (!acq_enabled)
@@ -279,46 +341,39 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
 
             std::sort(locked_keep.begin(), locked_keep.end());
             locked_keep.erase(std::unique(locked_keep.begin(), locked_keep.end()), locked_keep.end());
+            const std::size_t cap_sz = static_cast<std::size_t>(capacity);
+            if (locked_keep.size() > cap_sz)
+            {
+                // Preserve highest-priority order if locked_keep exceeds core parallelism.
+                TransitionSet capped;
+                capped.reserve(cap_sz);
+                for (const ScoredTransition &st : sorted)
+                {
+                    if (contains(locked_keep, st.t))
+                    {
+                        capped.push_back(st.t);
+                        if (capped.size() == cap_sz)
+                        {
+                            break;
+                        }
+                    }
+                }
+                std::sort(capped.begin(), capped.end());
+                locked_keep = std::move(capped);
+            }
 
             const std::size_t effective_capacity = static_cast<std::size_t>(capacity) > spin_occupied_slots
                                                        ? static_cast<std::size_t>(capacity) - spin_occupied_slots
                                                        : 0;
 
             TransitionSet keep = locked_keep;
-            if (keep.size() < effective_capacity && context.running != nullptr &&
-                rule.tie_mode() == petri::TieMode::Fifo)
-            {
-                int max_remaining_priority = std::numeric_limits<int>::min();
-                bool has_remaining = false;
-                for (const std::size_t t : sorted)
-                {
-                    if (!contains(keep, t))
-                    {
-                        max_remaining_priority = std::max(max_remaining_priority, rule.effective_priority(context, t));
-                        has_remaining = true;
-                    }
-                }
-                if (has_remaining)
-                {
-                    for (const std::size_t t : sorted)
-                    {
-                        if (!contains(keep, t) && contains(*context.running, t) &&
-                            rule.effective_priority(context, t) == max_remaining_priority)
-                        {
-                            keep.push_back(t);
-                        }
-                    }
-                    std::sort(keep.begin(), keep.end());
-                }
-            }
-
-            std::vector<std::size_t> candidates;
+            std::vector<ScoredTransition> candidates;
             candidates.reserve(sorted.size() - std::min(sorted.size(), keep.size()));
-            for (const std::size_t t : sorted)
+            for (const ScoredTransition &st : sorted)
             {
-                if (!contains(keep, t))
+                if (!contains(keep, st.t))
                 {
-                    candidates.push_back(t);
+                    candidates.push_back(st);
                 }
             }
 
@@ -330,23 +385,32 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
             }
             else if (candidates.size() <= free_slots)
             {
-                fills.push_back(candidates);
+                TransitionSet all_cands;
+                all_cands.reserve(candidates.size());
+                for (const ScoredTransition &st : candidates)
+                {
+                    all_cands.push_back(st.t);
+                }
+                fills.push_back(std::move(all_cands));
             }
             else
             {
-                const int cutoff = rule.effective_priority(context, candidates[free_slots - 1]);
+                const int cutoff = candidates[free_slots - 1].prio;
                 TransitionSet mandatory;
                 std::vector<std::size_t> tied;
-                for (const std::size_t t : candidates)
+                for (const ScoredTransition &st : candidates)
                 {
-                    const int priority = rule.effective_priority(context, t);
-                    if (priority > cutoff)
+                    if (st.prio > cutoff)
                     {
-                        mandatory.push_back(t);
+                        mandatory.push_back(st.t);
                     }
-                    else if (priority == cutoff)
+                    else if (st.prio == cutoff)
                     {
-                        tied.push_back(t);
+                        tied.push_back(st.t);
+                    }
+                    else
+                    {
+                        break;
                     }
                 }
                 const std::size_t need = free_slots - mandatory.size();
@@ -354,10 +418,20 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
                 std::vector<TransitionSet> tie_choices;
                 if (rule.tie_mode() == petri::TieMode::Fifo)
                 {
+                    // Three-tier FIFO tie preference at cutoff priority:
+                    //   1. Currently running transitions (works for both single-core and multi-core)
+                    //   2. Already-admitted jobs (past entry_place or positive prior progress)
+                    //   3. Queued/newly arrived jobs
+                    std::vector<std::size_t> running_cutoff;
                     std::vector<std::size_t> admitted_cutoff;
                     std::vector<std::size_t> other_cutoff;
                     for (const std::size_t t : tied)
                     {
+                        if (context.running != nullptr && contains(*context.running, t))
+                        {
+                            running_cutoff.push_back(t);
+                            continue;
+                        }
                         const std::optional<bool> admitted = rule.job_admitted(context, t);
                         if (admitted.has_value() && *admitted)
                         {
@@ -368,18 +442,33 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
                             other_cutoff.push_back(t);
                         }
                     }
-                    if (admitted_cutoff.size() >= need)
+                    if (running_cutoff.size() >= need)
                     {
-                        enumerate_combinations(admitted_cutoff, need, 0, current, tie_choices);
+                        enumerate_combinations(running_cutoff, need, 0, current, tie_choices);
+                    }
+                    else if (running_cutoff.size() + admitted_cutoff.size() >= need)
+                    {
+                        const std::size_t rest = need - running_cutoff.size();
+                        std::vector<TransitionSet> extra;
+                        enumerate_combinations(admitted_cutoff, rest, 0, current, extra);
+                        for (TransitionSet &subset : extra)
+                        {
+                            TransitionSet choice = running_cutoff;
+                            choice.insert(choice.end(), subset.begin(), subset.end());
+                            std::sort(choice.begin(), choice.end());
+                            tie_choices.push_back(std::move(choice));
+                        }
                     }
                     else
                     {
-                        const std::size_t rest = need - admitted_cutoff.size();
+                        TransitionSet fixed = running_cutoff;
+                        fixed.insert(fixed.end(), admitted_cutoff.begin(), admitted_cutoff.end());
+                        const std::size_t rest = need - fixed.size();
                         std::vector<TransitionSet> extra;
                         enumerate_combinations(other_cutoff, rest, 0, current, extra);
                         for (TransitionSet &subset : extra)
                         {
-                            TransitionSet choice = admitted_cutoff;
+                            TransitionSet choice = fixed;
                             choice.insert(choice.end(), subset.begin(), subset.end());
                             std::sort(choice.begin(), choice.end());
                             tie_choices.push_back(std::move(choice));

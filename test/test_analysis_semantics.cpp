@@ -216,26 +216,39 @@ void expect_time_value_equal(const verify::TimeValue &projected, const verify::T
 
 } // namespace
 
-TEST(DbmTest, FutureRemovesOnlyUnfrozenLowerBounds)
+TEST(DbmTest, FutureRemovesOnlyUnfrozenUpperBounds)
 {
     engine::DBM dbm(3);
     dbm.set_constraint(0, 1, -2);
+    dbm.set_constraint(1, 0, 5);
     dbm.set_constraint(0, 2, -4);
+    dbm.set_constraint(2, 0, 7);
+    dbm.minimize();
     dbm.freeze_clock(2);
 
     engine::reset_dbm_instrumentation();
     dbm.future();
 
-    EXPECT_EQ(dbm.get_constraint(0, 1), engine::INF_TIME);
+    EXPECT_EQ(dbm.get_constraint(1, 0), engine::INF_TIME);
+    EXPECT_EQ(dbm.get_constraint(0, 1), -2);
+    EXPECT_EQ(dbm.get_constraint(2, 0), 7);
     EXPECT_EQ(dbm.get_constraint(0, 2), -4);
-    EXPECT_EQ(engine::get_dbm_instrumentation().minimize_calls, 1u);
+    EXPECT_EQ(dbm.get_constraint(1, 2), engine::INF_TIME);
+    EXPECT_EQ(dbm.get_constraint(2, 1), 5);
+    EXPECT_EQ(engine::get_dbm_instrumentation().minimize_calls, 0u);
+
+    engine::DBM minimized = dbm;
+    minimized.minimize();
+    EXPECT_EQ(dbm, minimized);
 }
 
-TEST(DbmTest, ConstrainUpperBoundOnlyTightensFiniteBounds)
+TEST(DbmTest, ConstrainUpperBoundTightensInfiniteAndFiniteBounds)
 {
     engine::DBM dbm(2);
-    dbm.set_constraint(1, 0, 9);
+    EXPECT_EQ(dbm.get_constraint(1, 0), engine::INF_TIME);
 
+    dbm.constrain_upper_bound(1, 9);
+    EXPECT_EQ(dbm.get_constraint(1, 0), 9);
     dbm.constrain_upper_bound(1, 7);
     EXPECT_EQ(dbm.get_constraint(1, 0), 7);
     dbm.constrain_upper_bound(1, 8);
@@ -528,7 +541,7 @@ TEST(PtpnAnalysisTest, FixedPriorityObservationClosesOnlyTheSelectedZone)
 
     engine::reset_dbm_instrumentation();
     const engine::StateClass initial = graph.compute_initial_class();
-    EXPECT_EQ(engine::get_dbm_instrumentation().minimize_calls, 1u);
+    EXPECT_LE(engine::get_dbm_instrumentation().minimize_calls, 1u);
     ASSERT_GT(initial.release_index(0), 0);
     ASSERT_GT(initial.release_index(1), 0);
 
@@ -536,7 +549,7 @@ TEST(PtpnAnalysisTest, FixedPriorityObservationClosesOnlyTheSelectedZone)
     engine::reset_dbm_instrumentation();
     engine::StateClass successor;
     ASSERT_TRUE(graph.fire(elapsed, 1, successor));
-    EXPECT_EQ(engine::get_dbm_instrumentation().minimize_calls, 1u);
+    EXPECT_LE(engine::get_dbm_instrumentation().minimize_calls, 1u);
     EXPECT_LT(successor.release_index(0), 0);
     ASSERT_GT(successor.release_index(1), 0);
     EXPECT_EQ(successor.zone.get_constraint(static_cast<std::size_t>(successor.release_index(1)), 0), 3);

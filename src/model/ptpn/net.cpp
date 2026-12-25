@@ -87,9 +87,17 @@ TransitionId Net::add_recovery_transition(std::string name, std::size_t target_t
     {
         throw std::out_of_range("Invalid target transition index for recovery transition");
     }
-    if (delta <= 0)
+    if (transitions_[target_transition].recovery_for.has_value())
     {
-        throw std::invalid_argument("Recovery cost delta must be positive");
+        throw std::invalid_argument("Cannot attach a recovery transition to another recovery transition");
+    }
+    if (recovery_by_target_.contains(target_transition))
+    {
+        throw std::invalid_argument("Target transition already has a recovery transition");
+    }
+    if (delta <= 0 || delta == kInfTime)
+    {
+        throw std::invalid_argument("Recovery cost delta must be finite and positive");
     }
     const std::size_t rec_idx = transitions_.size();
     transitions_.push_back(
@@ -298,6 +306,10 @@ bool Net::is_enabled(std::span<const int> marking, TransitionId transition) cons
 
 Marking Net::fire(std::span<const int> marking, TransitionId transition, std::vector<PlaceId> *non_sat_overflows) const
 {
+    if (transition.index() >= transitions_.size())
+    {
+        throw std::out_of_range("Invalid transition index");
+    }
     if (!transitions_[transition.index()].recovery_for.has_value() && !is_enabled(marking, transition))
     {
         throw std::runtime_error("Transition is not enabled");
@@ -422,8 +434,44 @@ PlaceId NetBuilder::add_place(std::string name, int capacity, bool saturate, int
 TransitionId NetBuilder::add_transition(std::string name, const TimeInterval &interval, int priority, int core,
                                         bool suspendable)
 {
-    transitions_.push_back(Transition{std::move(name), interval, priority, core, suspendable});
+    transitions_.push_back(Transition{std::move(name), interval, priority, core, suspendable, std::nullopt});
     return TransitionId{transitions_.size() - 1};
+}
+
+TransitionId NetBuilder::add_recovery_transition(std::string name, std::size_t target_transition, int delta,
+                                                 int priority, int core)
+{
+    if (target_transition >= transitions_.size())
+    {
+        throw std::out_of_range("Invalid target transition index for recovery transition");
+    }
+    if (transitions_[target_transition].recovery_for.has_value())
+    {
+        throw std::invalid_argument("Cannot attach a recovery transition to another recovery transition");
+    }
+    if (recovery_by_target_.contains(target_transition))
+    {
+        throw std::invalid_argument("Target transition already has a recovery transition");
+    }
+    if (delta <= 0 || delta == kInfTime)
+    {
+        throw std::invalid_argument("Recovery cost delta must be finite and positive");
+    }
+    const std::size_t rec_idx = transitions_.size();
+    transitions_.push_back(
+        Transition{std::move(name), TimeInterval(delta, delta), priority, core, true, target_transition});
+    recovery_by_target_[target_transition] = rec_idx;
+    return TransitionId{rec_idx};
+}
+
+std::optional<std::size_t> NetBuilder::recovery_transition_of(std::size_t target_transition) const noexcept
+{
+    const auto it = recovery_by_target_.find(target_transition);
+    if (it == recovery_by_target_.end())
+    {
+        return std::nullopt;
+    }
+    return it->second;
 }
 
 void NetBuilder::add_pre_arc(PlaceId place, TransitionId transition, int weight)
@@ -477,6 +525,7 @@ Net NetBuilder::build()
     net.raw_pre_.resize(net.transitions_.size());
     net.raw_post_.resize(net.transitions_.size());
     net.core_parallelism_ = std::move(core_parallelism_);
+    net.recovery_by_target_ = std::move(recovery_by_target_);
     net.tie_mode_ = tie_mode_;
     net.set_arcs(pre_arcs_, post_arcs_);
     return net;

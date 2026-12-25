@@ -70,6 +70,10 @@ inline void relax_row_scalar(int *row_i, int ik, const int *row_k, std::size_t n
 /// Relaxes row `i` against pivot row `k`: `row_i[j] = min(row_i[j], ik + row_k[j])`.
 inline void relax_row(int *row_i, int ik, const int *row_k, std::size_t n) noexcept
 {
+    if (ik == INF_TIME)
+    {
+        return;
+    }
 #if defined(__AVX2__)
     constexpr int kMinInt = std::numeric_limits<int>::min();
     if (ik == kMinInt)

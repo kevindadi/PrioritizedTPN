@@ -79,6 +79,7 @@ struct JobClockProbe
     std::vector<TransitionId> exec_transitions;
     std::vector<TransitionId> completion_transitions;
     std::vector<PlaceId> spin_wait_places;
+    std::vector<PlaceId> spin_hold_places;
     std::vector<TransitionId> spin_acquire_transitions;
 };
 
@@ -93,7 +94,7 @@ struct FiringEdge
     int firing_max = 0;
     int dwell_min = 0;
     int dwell_max = 0;
-    int observed_response = INF_TIME;
+    int observed_response = -1;
 
     FiringEdge() = default;
 

@@ -210,13 +210,13 @@ class StateClassExplorer
     mutable std::vector<int> execution_task_of_transition_;
     mutable bool execution_task_valid_ = false;
     mutable std::vector<PlaceId> overflow_scratch_;
+    mutable std::vector<char> overflow_flags_;
     std::vector<char> response_upstream_places_;
     std::vector<SCVertex> bfs_parent_vertex_;
     std::vector<std::size_t> bfs_parent_transition_;
 
-    ankerl::unordered_dense::map<std::uint32_t, std::vector<SCVertex>> vertices_by_marking_;
+    ankerl::unordered_dense::map<std::uint32_t, std::vector<SCVertex>> vertices_by_layout_;
     ankerl::unordered_dense::map<std::size_t, std::vector<SCVertex>> vertices_by_hash_;
-    ankerl::unordered_dense::map<std::uint32_t, std::vector<SCVertex>> vertices_by_marking_and_active_;
     ankerl::unordered_dense::set<SCVertex> merge_targets_;
 
     [[nodiscard]] int effective_earliest(std::size_t transition) const;
@@ -232,6 +232,7 @@ class StateClassExplorer
     [[nodiscard]] int laxity_reset_value(std::size_t task) const;
 
     void recompute_sets(StateClass &state, const TransitionSet &active) const;
+    void recompute_sets(StateClass &state, const TransitionSet &struct_enabled, const TransitionSet &active) const;
     void build_layout(StateClass &state) const;
     [[nodiscard]] DBM build_initial_zone(const StateClass &state) const;
     void build_successor_zone(StateClass &successor, const DBM &fired, const StateClass &source,
@@ -256,7 +257,12 @@ class StateClassExplorer
         FiringEdge edge;
         bool is_new;
     };
-    std::vector<ExpansionRecord> expand_vertex(SCVertex source, std::size_t max_states);
+    struct ExpandResult
+    {
+        std::vector<ExpansionRecord> records;
+        bool pruned_by_dominance = false;
+    };
+    ExpandResult expand_vertex(SCVertex source, std::size_t max_states);
 };
 
 } // namespace ptpn::engine

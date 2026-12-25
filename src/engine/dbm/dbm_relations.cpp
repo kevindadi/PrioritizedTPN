@@ -1,6 +1,7 @@
 #include "engine/dbm/dbm.h"
 
 #include <algorithm>
+#include <iterator>
 #include <stdexcept>
 
 #include "engine/dbm/clock_state.h"
@@ -21,6 +22,17 @@ DBM DBM::intersection(const DBM &other) const
     {
         result.matrix_[idx] = std::min(matrix_[idx], other.matrix_[idx]);
     }
+    if (frozen_clocks_ == other.frozen_clocks_)
+    {
+        result.frozen_clocks_ = frozen_clocks_;
+    }
+    else
+    {
+        result.frozen_clocks_.reserve(frozen_clocks_.size() + other.frozen_clocks_.size());
+        std::set_union(frozen_clocks_.begin(), frozen_clocks_.end(), other.frozen_clocks_.begin(),
+                       other.frozen_clocks_.end(), std::back_inserter(result.frozen_clocks_));
+    }
+    result.canonical_ = false;
     result.minimize();
     return result;
 }
@@ -30,6 +42,14 @@ void DBM::extrapolate(int k)
     if (clock_count_ == 0 || k < 0)
     {
         return;
+    }
+    if (!canonical_)
+    {
+        minimize();
+        if (!canonical_)
+        {
+            return;
+        }
     }
     bool changed = false;
     for (std::size_t i = 0; i < clock_count_; ++i)
@@ -70,23 +90,11 @@ void DBM::extrapolate(int k)
 
 bool DBM::contains(const DBM &other) const
 {
-    if (clock_count_ != other.clock_count_)
+    if (clock_count_ != other.clock_count_ || frozen_clocks_ != other.frozen_clocks_)
     {
         return false;
     }
-    for (std::size_t i = 0; i < clock_count_; ++i)
-    {
-        for (std::size_t j = 0; j < clock_count_; ++j)
-        {
-            const int this_bound = matrix_[offset(i, j)];
-            const int other_bound = other.matrix_[other.offset(i, j)];
-            if (other_bound != INF_TIME && (this_bound == INF_TIME || other_bound < this_bound))
-            {
-                return false;
-            }
-        }
-    }
-    return frozen_clocks_ == other.frozen_clocks_;
+    return other.included_in(*this);
 }
 
 bool DBM::included_in(const DBM &other) const
@@ -101,9 +109,31 @@ bool DBM::included_in_downward_closure(const DBM &other, std::size_t clock) cons
 
 bool DBM::included_in(const DBM &other, std::size_t relaxed_column) const
 {
-    if (clock_count_ != other.clock_count_)
+    if (clock_count_ != other.clock_count_ || frozen_clocks_ != other.frozen_clocks_)
     {
         return false;
+    }
+    if (!canonical_ || !other.canonical_)
+    {
+        DBM lhs = *this;
+        DBM rhs = other;
+        if (!lhs.canonical_)
+        {
+            lhs.minimize();
+        }
+        if (!rhs.canonical_)
+        {
+            rhs.minimize();
+        }
+        if (!lhs.canonical_)
+        {
+            return true;
+        }
+        if (!rhs.canonical_)
+        {
+            return false;
+        }
+        return lhs.included_in(rhs, relaxed_column);
     }
     if (relaxed_column >= clock_count_)
     {

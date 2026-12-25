@@ -1,6 +1,7 @@
 #include "engine/dbm/dbm.h"
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 #include "engine/dbm/clock_state.h"
@@ -14,6 +15,14 @@ void DBM::elapse_time(int delta)
     if (delta <= 0 || clock_count_ == 0)
     {
         return;
+    }
+    if (!canonical_)
+    {
+        minimize();
+        if (!canonical_)
+        {
+            return;
+        }
     }
     bool changed = false;
     for (std::size_t i = 1; i < clock_count_; ++i)
@@ -34,9 +43,29 @@ void DBM::elapse_time(int delta)
             matrix_[offset(0, i)] = detail::safe_add_bound(current_lower, -delta);
             changed = true;
         }
+        for (const std::size_t j : frozen_clocks_)
+        {
+            if (j == 0 || j >= clock_count_)
+            {
+                continue;
+            }
+            const int ij = matrix_[offset(i, j)];
+            if (ij != INF_TIME)
+            {
+                matrix_[offset(i, j)] = detail::safe_add_bound(ij, delta);
+                changed = true;
+            }
+            const int ji = matrix_[offset(j, i)];
+            if (ji != INF_TIME)
+            {
+                matrix_[offset(j, i)] = detail::safe_add_bound(ji, -delta);
+                changed = true;
+            }
+        }
     }
     if (changed)
     {
+        canonical_ = false;
         minimize();
     }
 }
@@ -47,6 +76,14 @@ void DBM::future()
     {
         return;
     }
+    if (!canonical_)
+    {
+        minimize();
+        if (!canonical_)
+        {
+            return;
+        }
+    }
     bool changed = false;
     for (std::size_t i = 1; i < clock_count_; ++i)
     {
@@ -54,17 +91,29 @@ void DBM::future()
         {
             continue;
         }
-        const std::size_t lower_bound_offset = offset(0, i);
-        if (matrix_[lower_bound_offset] != INF_TIME)
+        const std::size_t upper_bound_offset = offset(i, 0);
+        if (matrix_[upper_bound_offset] != INF_TIME)
         {
-            matrix_[lower_bound_offset] = INF_TIME;
+            matrix_[upper_bound_offset] = INF_TIME;
             changed = true;
         }
+        for (const std::size_t j : frozen_clocks_)
+        {
+            if (j == 0 || j >= clock_count_)
+            {
+                continue;
+            }
+            const std::size_t ij = offset(i, j);
+            if (matrix_[ij] != INF_TIME)
+            {
+                matrix_[ij] = INF_TIME;
+                changed = true;
+            }
+        }
     }
-    if (changed)
-    {
-        minimize();
-    }
+    // On a consistent canonical DBM, setting D[i, 0] = INF and D[i, j] = INF for
+    // running i and frozen j preserves canonical closure.
+    (void)changed;
 }
 
 void DBM::reset_clock(std::size_t clock_idx)
@@ -74,37 +123,26 @@ void DBM::reset_clock(std::size_t clock_idx)
     {
         return;
     }
-    bool changed = false;
-    if (matrix_[offset(0, clock_idx)] != 0)
-    {
-        matrix_[offset(0, clock_idx)] = 0;
-        changed = true;
-    }
-    if (matrix_[offset(clock_idx, 0)] != 0)
-    {
-        matrix_[offset(clock_idx, 0)] = 0;
-        changed = true;
-    }
-    for (std::size_t k = 0; k < clock_count_; ++k)
-    {
-        const int row0 = matrix_[offset(0, k)];
-        if (matrix_[offset(clock_idx, k)] != row0)
-        {
-            matrix_[offset(clock_idx, k)] = row0;
-            changed = true;
-        }
-        const int col0 = matrix_[offset(k, 0)];
-        if (matrix_[offset(k, clock_idx)] != col0)
-        {
-            matrix_[offset(k, clock_idx)] = col0;
-            changed = true;
-        }
-    }
-    matrix_[offset(clock_idx, clock_idx)] = 0;
-    if (changed)
+    if (!canonical_)
     {
         minimize();
+        if (!canonical_)
+        {
+            return;
+        }
     }
+    matrix_[offset(0, clock_idx)] = 0;
+    matrix_[offset(clock_idx, 0)] = 0;
+    for (std::size_t k = 0; k < clock_count_; ++k)
+    {
+        if (k == clock_idx)
+        {
+            continue;
+        }
+        matrix_[offset(clock_idx, k)] = matrix_[offset(0, k)];
+        matrix_[offset(k, clock_idx)] = matrix_[offset(k, 0)];
+    }
+    matrix_[offset(clock_idx, clock_idx)] = 0;
 }
 
 void DBM::forget_clock(std::size_t clock_idx)
@@ -114,43 +152,26 @@ void DBM::forget_clock(std::size_t clock_idx)
     {
         return;
     }
-    bool changed = false;
-    for (std::size_t i = 0; i < clock_count_; ++i)
+    if (!canonical_)
+    {
+        minimize();
+        if (!canonical_)
+        {
+            return;
+        }
+    }
+    for (std::size_t i = 1; i < clock_count_; ++i)
     {
         if (i != clock_idx)
         {
-            if (matrix_[offset(clock_idx, i)] != INF_TIME)
-            {
-                matrix_[offset(clock_idx, i)] = INF_TIME;
-                changed = true;
-            }
-            if (matrix_[offset(i, clock_idx)] != INF_TIME)
-            {
-                matrix_[offset(i, clock_idx)] = INF_TIME;
-                changed = true;
-            }
+            matrix_[offset(clock_idx, i)] = INF_TIME;
+            matrix_[offset(i, clock_idx)] = matrix_[offset(i, 0)];
         }
     }
-    if (matrix_[offset(clock_idx, 0)] != INF_TIME)
-    {
-        matrix_[offset(clock_idx, 0)] = INF_TIME;
-        changed = true;
-    }
-    if (matrix_[offset(0, clock_idx)] != 0)
-    {
-        matrix_[offset(0, clock_idx)] = 0;
-        changed = true;
-    }
-    if (matrix_[offset(clock_idx, clock_idx)] != 0)
-    {
-        matrix_[offset(clock_idx, clock_idx)] = 0;
-        changed = true;
-    }
+    matrix_[offset(clock_idx, 0)] = INF_TIME;
+    matrix_[offset(0, clock_idx)] = 0;
+    matrix_[offset(clock_idx, clock_idx)] = 0;
     unfreeze_clock(clock_idx);
-    if (changed)
-    {
-        minimize();
-    }
 }
 
 void DBM::remove_clock(std::size_t clock_idx)
@@ -158,6 +179,10 @@ void DBM::remove_clock(std::size_t clock_idx)
     if (clock_idx >= clock_count_ || clock_idx == 0)
     {
         return;
+    }
+    if (!canonical_)
+    {
+        minimize();
     }
     unfreeze_clock(clock_idx);
     const std::size_t new_count = clock_count_ - 1;
@@ -205,20 +230,16 @@ DBM DBM::restrict_clock(std::size_t clock_idx, int alpha, int beta) const
         return *this;
     }
     DBM result(*this);
-    const int current_lower = -result.get_constraint(0, clock_idx);
-    if (alpha > current_lower)
+    if (alpha != std::numeric_limits<int>::min())
     {
-        result.set_constraint(0, clock_idx, -alpha);
+        if (!result.tighten(0, clock_idx, -alpha))
+        {
+            return DBM(0);
+        }
     }
-    const int current_upper = result.get_constraint(clock_idx, 0);
-    if (beta != INF_TIME && (current_upper == INF_TIME || beta < current_upper))
+    if (beta != INF_TIME)
     {
-        result.set_constraint(clock_idx, 0, beta);
-    }
-    result.minimize();
-    for (std::size_t i = 0; i < result.clock_count_; ++i)
-    {
-        if (result.matrix_[result.offset(i, i)] < 0)
+        if (!result.tighten(clock_idx, 0, beta))
         {
             return DBM(0);
         }
@@ -234,10 +255,9 @@ void DBM::constrain_upper_bound(std::size_t clock_idx, int beta)
     }
     const std::size_t upper_bound_offset = offset(clock_idx, 0);
     const int current_upper = matrix_[upper_bound_offset];
-    if (current_upper != INF_TIME && beta < current_upper)
+    if (current_upper == INF_TIME || beta < current_upper)
     {
-        matrix_[upper_bound_offset] = beta;
-        minimize();
+        (void)tighten(clock_idx, 0, beta);
     }
 }
 
@@ -262,12 +282,12 @@ void DBM::synchronize_clocks(const std::vector<std::size_t> &clock_indices)
             {
                 continue;
             }
-            if (matrix_[offset(first, second)] != 0)
+            if (matrix_[offset(first, second)] > 0)
             {
                 matrix_[offset(first, second)] = 0;
                 changed = true;
             }
-            if (matrix_[offset(second, first)] != 0)
+            if (matrix_[offset(second, first)] > 0)
             {
                 matrix_[offset(second, first)] = 0;
                 changed = true;
@@ -276,6 +296,7 @@ void DBM::synchronize_clocks(const std::vector<std::size_t> &clock_indices)
     }
     if (changed)
     {
+        canonical_ = false;
         minimize();
     }
 }

@@ -94,6 +94,11 @@ class DBM
         return frozen_clocks_;
     }
 
+    [[nodiscard]] bool is_canonical() const noexcept
+    {
+        return canonical_;
+    }
+
     bool operator==(const DBM &other) const;
     bool operator<(const DBM &other) const;
 

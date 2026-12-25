@@ -18,13 +18,24 @@ namespace
 {
 std::atomic<std::size_t> g_dbm_minimize_calls{0};
 
-void minimize_raw_matrix(int *data, std::size_t n) noexcept
+bool minimize_raw_matrix(int *data, std::size_t n) noexcept
 {
+    for (std::size_t d = 0; d < n; ++d)
+    {
+        if (data[d * n + d] < 0)
+        {
+            return false;
+        }
+    }
     for (std::size_t k = 0; k < n; ++k)
     {
         const int *row_k = data + k * n;
         for (std::size_t i = 0; i < n; ++i)
         {
+            if (i == k)
+            {
+                continue;
+            }
             int *row_i = data + i * n;
             const int ik = row_i[k];
             if (ik == INF_TIME)
@@ -32,8 +43,29 @@ void minimize_raw_matrix(int *data, std::size_t n) noexcept
                 continue;
             }
             detail::relax_row(row_i, ik, row_k, n);
+            if (row_i[i] < 0)
+            {
+                return false;
+            }
         }
     }
+    return true;
+}
+
+std::vector<std::size_t> normalize_frozen_clocks(std::size_t clock_count, const std::vector<std::size_t> &raw)
+{
+    std::vector<std::size_t> out;
+    out.reserve(raw.size());
+    for (const std::size_t c : raw)
+    {
+        if (c > 0 && c < clock_count)
+        {
+            out.push_back(c);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
 }
 
 } // namespace
@@ -128,15 +160,7 @@ bool DBM::is_consistent() const
     }
     thread_local std::vector<int> scratch;
     scratch.assign(matrix_.begin(), matrix_.end());
-    minimize_raw_matrix(scratch.data(), clock_count_);
-    for (std::size_t i = 0; i < clock_count_; ++i)
-    {
-        if (scratch[i * clock_count_ + i] < 0)
-        {
-            return false;
-        }
-    }
-    return true;
+    return minimize_raw_matrix(scratch.data(), clock_count_);
 }
 
 void DBM::minimize()
@@ -147,26 +171,25 @@ void DBM::minimize()
         canonical_ = true;
         return;
     }
-    minimize_raw_matrix(matrix_.data(), clock_count_);
-    canonical_ = true;
+    canonical_ = minimize_raw_matrix(matrix_.data(), clock_count_);
 }
 
 bool DBM::minimize_and_check()
 {
     minimize();
-    for (std::size_t i = 0; i < clock_count_; ++i)
-    {
-        if (matrix_[offset(i, i)] < 0)
-        {
-            return false;
-        }
-    }
-    return true;
+    return canonical_;
 }
 
 bool DBM::tighten(std::size_t i, std::size_t j, int bound)
 {
     check_index(i, j);
+    for (std::size_t d = 0; d < clock_count_; ++d)
+    {
+        if (matrix_[offset(d, d)] < 0)
+        {
+            return false;
+        }
+    }
     if (!canonical_)
     {
         const std::size_t ij = offset(i, j);
@@ -190,6 +213,7 @@ bool DBM::tighten(std::size_t i, std::size_t j, int bound)
         if (cycle < 0)
         {
             matrix_[offset(i, i)] = cycle;
+            canonical_ = false;
             return false;
         }
     }
@@ -215,6 +239,7 @@ bool DBM::tighten(std::size_t i, std::size_t j, int bound)
     {
         if (matrix_[offset(a, a)] < 0)
         {
+            canonical_ = false;
             return false;
         }
     }
@@ -233,6 +258,10 @@ void DBM::resize(std::size_t new_size)
     if (new_size == clock_count_)
     {
         return;
+    }
+    if (new_size < clock_count_ && !canonical_)
+    {
+        minimize();
     }
     const std::size_t old_size = clock_count_;
     const std::vector<int> old_matrix = matrix_;
@@ -263,6 +292,32 @@ void DBM::resize(std::size_t new_size)
     for (std::size_t i = old_size; i < new_size; ++i)
     {
         initialize_clock(i);
+    }
+    if (new_size < old_size)
+    {
+        std::erase_if(frozen_clocks_, [new_size](std::size_t idx) { return idx >= new_size; });
+    }
+    else if (old_size > 1)
+    {
+        // Existing upper bounds D[k, 0] tighten D[k, new_c] = D[k, 0] + D[0, new_c] = D[k, 0].
+        if (canonical_)
+        {
+            for (std::size_t k = 1; k < old_size; ++k)
+            {
+                const int k0 = matrix_[offset(k, 0)];
+                if (k0 != INF_TIME)
+                {
+                    for (std::size_t c = old_size; c < new_size; ++c)
+                    {
+                        matrix_[offset(k, c)] = k0;
+                    }
+                }
+            }
+        }
+        else
+        {
+            canonical_ = false;
+        }
     }
 }
 
@@ -342,11 +397,29 @@ std::string DBM::to_string() const
 
 bool DBM::operator==(const DBM &other) const
 {
-    if (clock_count_ != other.clock_count_)
+    if (clock_count_ != other.clock_count_ || frozen_clocks_ != other.frozen_clocks_)
     {
         return false;
     }
-    return frozen_clocks_ == other.frozen_clocks_ && matrix_ == other.matrix_;
+    if (canonical_ && other.canonical_)
+    {
+        return matrix_ == other.matrix_;
+    }
+    DBM lhs = *this;
+    DBM rhs = other;
+    if (!lhs.canonical_)
+    {
+        lhs.minimize();
+    }
+    if (!rhs.canonical_)
+    {
+        rhs.minimize();
+    }
+    if (!lhs.canonical_ || !rhs.canonical_)
+    {
+        return !lhs.canonical_ && !rhs.canonical_;
+    }
+    return lhs.matrix_ == rhs.matrix_;
 }
 
 bool DBM::operator<(const DBM &other) const
@@ -354,6 +427,28 @@ bool DBM::operator<(const DBM &other) const
     if (clock_count_ != other.clock_count_)
     {
         return clock_count_ < other.clock_count_;
+    }
+    if (!canonical_ || !other.canonical_)
+    {
+        DBM lhs = *this;
+        DBM rhs = other;
+        if (!lhs.canonical_)
+        {
+            lhs.minimize();
+        }
+        if (!rhs.canonical_)
+        {
+            rhs.minimize();
+        }
+        if (!lhs.canonical_ || !rhs.canonical_)
+        {
+            if (lhs.canonical_ != rhs.canonical_)
+            {
+                return !lhs.canonical_;
+            }
+            return lhs.frozen_clocks_ < rhs.frozen_clocks_;
+        }
+        return lhs < rhs;
     }
     for (std::size_t i = 0; i < matrix_.size(); ++i)
     {
@@ -376,14 +471,18 @@ bool DBM::operator<(const DBM &other) const
 DBM DBM::from_raw(std::size_t clock_count, const int *data, const std::vector<std::size_t> &frozen_clocks,
                   bool canonical)
 {
+    if (clock_count > 0 && data == nullptr)
+    {
+        throw std::invalid_argument("DBM::from_raw requires non-null data when clock_count > 0");
+    }
     DBM dbm(0);
     dbm.clock_count_ = clock_count;
     const std::size_t total = clock_count * clock_count;
-    if (total > 0 && data != nullptr)
+    if (total > 0)
     {
         dbm.matrix_.assign(data, data + total);
     }
-    dbm.frozen_clocks_ = frozen_clocks;
+    dbm.frozen_clocks_ = normalize_frozen_clocks(clock_count, frozen_clocks);
     dbm.canonical_ = canonical;
     return dbm;
 }
@@ -502,7 +601,7 @@ DBM DBM::from_minimal_constraints(std::size_t clock_count, const std::vector<Min
     DBM dbm(0);
     dbm.clock_count_ = clock_count;
     dbm.matrix_.assign(clock_count * clock_count, INF_TIME);
-    dbm.frozen_clocks_ = frozen_clocks;
+    dbm.frozen_clocks_ = normalize_frozen_clocks(clock_count, frozen_clocks);
     for (std::size_t i = 0; i < clock_count; ++i)
     {
         dbm.matrix_[i * clock_count + i] = 0;
