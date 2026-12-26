@@ -1,3 +1,22 @@
+// =============================================================================
+// file: src/engine/dbm/dbm_simd.h
+// SIMD-accelerated (AVX2 / ARM NEON) and scalar DBM inner-loop kernels.
+//
+// Provided Kernels & Invariants:
+//   - `add_bound_exact(lhs, rhs)`: exact 64-bit widening sum saturated to
+//     `[INT_MIN, INF_TIME]` with `INF_TIME` as absorbing `+infinity`.
+//   - `relax_row(row_i, ik, row_k, n)`: computes
+//     `row_i[j] = min(row_i[j], add_bound_exact(ik, row_k[j]))` for all `j < n`.
+//     AVX2 and NEON paths are bit-for-bit identical to `relax_row_scalar`,
+//     including `INF_TIME` propagation and `INT_MIN`/`INF_TIME` saturation.
+//   - `zone_included_in(a, b, count)`: vectorized componentwise `a[t] <= b[t]`
+//     comparison for canonical non-empty DBM inclusion checks.
+//
+// Arithmetic note: as documented in `dbm_internal.h`, pairwise sums never
+// saturate when finite bounds stay within `[-10^9, 10^9]`. Callers computing
+// 3-term sums (`a + b + c`) must widen intermediate sums to 64-bit `int64_t`
+// before invoking `relax_row` (see `DBM::tighten()`).
+// =============================================================================
 #ifndef PTPN_ENGINE_DBM_SIMD_H
 #define PTPN_ENGINE_DBM_SIMD_H
 
@@ -16,10 +35,8 @@
 namespace ptpn::engine::detail
 {
 
-// SIMD-accelerated (AVX2 / ARM NEON) row relaxation and zone inclusion kernels
-// for Floyd-Warshall DBM closure, with exact overflow-safe scalar fallback.
-
-/// Computes `lhs + rhs` with saturation at `INF_TIME` and `INT_MIN`.
+/// Computes `lhs + rhs` in 64-bit integer arithmetic with `INF_TIME` absorbing
+/// `+infinity` and clamping at `INF_TIME` (upper) and `INT_MIN` (lower).
 inline int add_bound_exact(int lhs, int rhs) noexcept
 {
     if (lhs == INF_TIME || rhs == INF_TIME)
@@ -39,6 +56,8 @@ inline int add_bound_exact(int lhs, int rhs) noexcept
     return static_cast<int>(sum);
 }
 
+/// Scalar reference implementation of Floyd-Warshall row relaxation:
+/// `row_i[j] = min(row_i[j], add_bound_exact(ik, row_k[j]))` for `0 <= j < n`.
 inline void relax_row_scalar(int *row_i, int ik, const int *row_k, std::size_t n) noexcept
 {
     if (ik == 0)
@@ -68,6 +87,7 @@ inline void relax_row_scalar(int *row_i, int ik, const int *row_k, std::size_t n
 }
 
 /// Relaxes row `i` against pivot row `k`: `row_i[j] = min(row_i[j], ik + row_k[j])`.
+/// Matches `relax_row_scalar` bit-for-bit on every input including `INF_TIME` and `INT_MIN`.
 inline void relax_row(int *row_i, int ik, const int *row_k, std::size_t n) noexcept
 {
     if (ik == INF_TIME)
@@ -150,7 +170,7 @@ inline void relax_row(int *row_i, int ik, const int *row_k, std::size_t n) noexc
 #endif
 }
 
-/// Returns true iff `a[t] <= b[t]` for every entry `t < count` (DBM inclusion check).
+/// Returns true iff `a[t] <= b[t]` for every entry `t < count` (canonical DBM inclusion).
 inline bool zone_included_in(const int *a, const int *b, std::size_t count) noexcept
 {
     std::size_t i = 0;

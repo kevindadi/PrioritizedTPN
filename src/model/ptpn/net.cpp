@@ -1,3 +1,11 @@
+// =============================================================================
+// file: src/model/ptpn/net.cpp
+// Implementation of `ptpn::petri::Net` and `ptpn::petri::NetBuilder`:
+//   - Sorted sparse CSR incidence management (`pre_arcs`, `post_arcs`)
+//   - Real-core parallelism validation (`core_id >= 0 => parallelism >= 1`)
+//   - Pure Petri net enabling, intermediate-marking persistence, and
+//     capacity-clamped firing with non-saturating overflow recording.
+// =============================================================================
 #include "model/ptpn/net.h"
 
 #include <algorithm>
@@ -217,6 +225,13 @@ void Net::set_suspendable(TransitionId transition, bool suspendable)
 
 void Net::set_core_parallelism(int core_id, int parallelism)
 {
+    // Real cores (core_id >= 0) must have strictly positive slot capacity;
+    // capacity <= 0 is reserved exclusively for kControlCore (core_id < 0) so
+    // priority_branches() never treats a misconfigured real core as unlimited.
+    if (core_id >= 0 && parallelism <= 0)
+    {
+        throw std::invalid_argument("Core parallelism for real cores (core_id >= 0) must be positive");
+    }
     core_parallelism_[core_id] = parallelism;
 }
 
@@ -278,6 +293,12 @@ int Net::parallelism_of_core(int core_id) const noexcept
     }
     const auto it = core_parallelism_.find(core_id);
     return it == core_parallelism_.end() ? 1 : it->second;
+}
+
+bool Net::has_open_intervals() const noexcept
+{
+    return std::any_of(transitions_.begin(), transitions_.end(),
+                       [](const Transition &t) { return t.time_interval.has_open_endpoint(); });
 }
 
 bool Net::is_enabled(std::span<const int> marking, TransitionId transition) const
@@ -367,6 +388,10 @@ Marking Net::fire(std::span<const int> marking, TransitionId transition, std::ve
         const Place &p = places_[p_idx];
         if (p.capacity != kInfTime && next[p_idx] > p.capacity)
         {
+            // Capacity-clamping semantics: always clamp `next[p_idx]` to `p.capacity`
+            // so bounded state-class exploration stays finite; when `p.saturate == false`,
+            // record the overflowing place in `non_sat_overflows` so callers can report a
+            // non-saturating overflow hazard instead of silently treating clamping as exact.
             if (!p.saturate && non_sat_overflows != nullptr)
             {
                 non_sat_overflows->push_back(arc.place);
@@ -386,6 +411,13 @@ bool Net::verify_structure() const
     for (const Transition &t : transitions_)
     {
         if (!t.time_interval.is_valid())
+        {
+            return false;
+        }
+    }
+    for (const auto &[core_id, parallelism] : core_parallelism_)
+    {
+        if (core_id >= 0 && parallelism <= 0)
         {
             return false;
         }
@@ -544,6 +576,10 @@ void NetBuilder::set_suspendable(TransitionId transition, bool suspendable)
 
 void NetBuilder::set_core_parallelism(int core_id, int parallelism)
 {
+    if (core_id >= 0 && parallelism <= 0)
+    {
+        throw std::invalid_argument("Core parallelism for real cores (core_id >= 0) must be positive");
+    }
     core_parallelism_[core_id] = parallelism;
 }
 

@@ -1,3 +1,17 @@
+// ============================================================================
+// Module: engine/state_class.h
+// Role:   Core symbolic state-class types (`ClockKind`, `ClockVar`,
+//         `SpinLockProbeSpan`, `JobClockProbe`, `FiringEdge`, `StateClass`)
+//         and deterministic clock-layout construction for the pure P-TPN
+//         reachability engine.
+// Invariants:
+//   - `StateClass::clock_vars[0]` is always `ClockKind::Zero` (reference x_0 = 0).
+//   - Lookup tables (`exec_clock_of_transition`, `susp_clock_of_transition`,
+//     `release_clock_of_task`, `laxity_clock_of_task`) map indices into
+//     `[1, clock_vars.size())` or `-1` when absent.
+//   - `engine/` depends only on `JobClockProbe` (never on TDG or LoweringTrace).
+// ============================================================================
+
 #ifndef PTPN_ENGINE_STATE_CLASS_H
 #define PTPN_ENGINE_STATE_CLASS_H
 
@@ -60,9 +74,21 @@ struct ClockVar
     }
 };
 
-// Pure engine-level probe descriptor for optional per-job clocks (release /
-// laxity / completion observation / FIFO admission tie preference). Constructed
-// from LoweringTrace in passes/, keeping engine/ independent of TDG & lowering.
+/// Per-spinlock structural probe descriptor pairing one spinlock span's wait
+/// places, hold places, and acquire transitions. Keeping spans structured lets
+/// multi-spinlock tasks correlate each lock's busy-wait place with its own
+/// acquire transition without cross-lock interference.
+struct SpinLockProbeSpan
+{
+    std::vector<PlaceId> wait_places;
+    std::vector<PlaceId> hold_places;
+    std::vector<TransitionId> acquire_transitions;
+};
+
+/// Pure engine-level probe descriptor for optional per-job clocks (release /
+/// laxity / completion observation), FIFO admission tie preference, and
+/// multicore spinlock slot accounting. Constructed from `LoweringTrace` in
+/// `passes/probes.cpp` so `engine/` remains independent of TDG & lowering.
 struct JobClockProbe
 {
     std::string name;
@@ -70,6 +96,7 @@ struct JobClockProbe
     int deadline = 0;
     int period = 0;
     int wcet = 0;
+    bool is_isr = false;
     PlaceId entry_place = kInvalidPlace;
     std::vector<PlaceId> entry_places;
     PlaceId exit_place = kInvalidPlace;
@@ -78,6 +105,9 @@ struct JobClockProbe
     std::vector<TransitionId> probe_transitions;
     std::vector<TransitionId> exec_transitions;
     std::vector<TransitionId> completion_transitions;
+    /// Structured per-spinlock spans (preferred by `priority_branches`).
+    std::vector<SpinLockProbeSpan> spin_spans;
+    /// Legacy flat spinlock vectors retained for backwards compatibility.
     std::vector<PlaceId> spin_wait_places;
     std::vector<PlaceId> spin_hold_places;
     std::vector<TransitionId> spin_acquire_transitions;
@@ -210,10 +240,20 @@ struct StateClass
 
 [[nodiscard]] const char *clock_kind_label(ClockKind kind) noexcept;
 
+/// Populates `state.clock_vars` and all clock-index lookup tables in canonical
+/// order (`Zero`, optional per-task `Release`/`Laxity`, then per-transition
+/// `Execution` and optional `Suspension` clocks in `struct_enabled` order).
+///
+/// When `release_probe_mask` (or `laxity_probe_mask`) is non-empty, only probes
+/// with a non-zero mask byte receive a `Release` (or `Laxity`) clock, preventing
+/// fixed-priority cores and ISRs from acquiring unbounded job clocks in
+/// heterogeneous or interrupt-enabled systems while keeping the lookup tables
+/// sized to `probes.size()`.
 void build_clock_layout(StateClass &state, std::size_t num_transitions, std::span<const JobClockProbe> probes = {},
                         bool keep_suspension_clocks = false, bool include_release_clocks = false,
                         bool include_laxity_clocks = false, std::size_t release_focus = NO_TASK,
-                        std::span<const std::size_t> observer_transitions = {}, std::uint8_t observer_phase = 0);
+                        std::span<const std::size_t> observer_transitions = {}, std::uint8_t observer_phase = 0,
+                        std::span<const char> release_probe_mask = {}, std::span<const char> laxity_probe_mask = {});
 
 struct MarkingHash
 {

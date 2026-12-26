@@ -1,3 +1,18 @@
+// ============================================================================
+// Module: engine/explorer.h
+// Role:   Pure symbolic State-Class Graph (SCG) reachability explorer over
+//         `petri::Net` with pluggable `ISchedulerRule`, `JobClockProbe`s,
+//         symmetry canonicalizer, k-extrapolation (stopwatch-aware), zone
+//         merging, response-dominance pruning, horizon pruning, and sound
+//         early stop-on-miss / certified-deadlock detection.
+// Invariants:
+//   - Every DBM constructed by `StateClassExplorer` populates
+//     `zone.frozen_clocks()` with the exact set of rate-0 stopwatch clocks
+//     (suspended/waiting execution clocks and actively executing laxity clocks).
+//   - Per-core job-clock allocation masks restrict Release/Laxity clocks to
+//     non-ISR tasks on cores whose policy requires them (or focused observation).
+// ============================================================================
+
 #ifndef PTPN_ENGINE_EXPLORER_H
 #define PTPN_ENGINE_EXPLORER_H
 
@@ -236,6 +251,12 @@ class StateClassExplorer
     void recompute_sets(StateClass &state, const TransitionSet &active) const;
     void recompute_sets(StateClass &state, const TransitionSet &struct_enabled, const TransitionSet &active) const;
     void build_layout(StateClass &state) const;
+    /// Computes the sorted DBM clock indices that are frozen (rate 0) in `state`:
+    /// every `Execution` clock not in `priority_enabled` and every `Laxity` clock
+    /// whose task is currently executing on its core.
+    [[nodiscard]] std::vector<std::size_t> compute_frozen_clocks(const StateClass &state) const;
+    /// Returns true if any transition in `net_` can freeze a positive execution clock.
+    [[nodiscard]] bool has_stopwatch_transitions() const noexcept;
     [[nodiscard]] DBM build_initial_zone(const StateClass &state) const;
     void build_successor_zone(StateClass &successor, const DBM &fired, const StateClass &source,
                               std::size_t fired_transition) const;

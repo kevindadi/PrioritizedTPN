@@ -1,3 +1,34 @@
+// ============================================================================
+// Module: engine/explorer.cpp
+// Role:   Symbolic P-TPN State-Class Graph (SCG) reachability engine.
+// Key Formal Invariants:
+//   1. Stopwatch frozen-clock metadata: every initial, elapsed, successor, and
+//      force-completed zone records exact `zone.frozen_clocks()` (suspended /
+//      waiting `Execution` clocks and actively executing `Laxity` clocks) so
+//      `DBM::extrapolate` preserves frozen stopwatch bounds.
+//   2. Per-core job-clock scoping: `build_layout` passes per-probe masks built
+//      from `uses_release_clocks_on_core` / `uses_laxity_clocks_on_core` and
+//      `!probe.is_isr`; `time_elapse` only disables observation saturation on
+//      tasks whose core actually schedules via release clocks.
+//   3. Bipolar clock preservation: evicted non-suspendable (`T_NS`) transitions
+//      reset `h_t := 0` in `build_successor_zone` rather than freezing silently.
+//   4. Urgent force-completion: `force_completed_transitions` moves point-pinned
+//      `h == latest > 0` transitions into `priority_enabled`, drops orphaned
+//      observer suspension clocks if `observer_phase` flips 2 -> 1, unfreezes
+//      moved clocks, and `fire_all` excludes over-capacity urgent completions
+//      from `continuing_running` stickiness.
+//   5. CRPD recovery: `r_u` inherits scheduling priority, core, and job-clock
+//      ordering from `u` via post-`branches()` substitution; mixed-zone
+//      preemptions (`0 == min h_u < max h_u`) split into zero-progress (no
+//      recovery, `h_u <= 0`) and positive-progress (recovery armed) branches,
+//      and simultaneous `r_u` completion + re-preemption re-arms recovery.
+//   6. Sound early stopping: `check_stop_on_miss_edge` only trusts raw DBM
+//      `observed_response > deadline` when no stopwatch over-approximation can
+//      occur (`response_dominance` or stopwatch-free net), falling through to
+//      concrete replay otherwise; `certified_deadlock_vertex` requires exact
+//      unreduced exploration (`Equality`, `None`, no extrapolation/symmetry).
+// ============================================================================
+
 #include "engine/explorer.h"
 
 #include <algorithm>
@@ -37,14 +68,14 @@ int safe_negate_lower(int d0i) noexcept
     return -d0i;
 }
 
-DBM all_clock_zeros(std::size_t clock_count)
+DBM all_clock_zeros(std::size_t clock_count, const std::vector<std::size_t> &frozen_clocks = {})
 {
     if (clock_count == 0)
     {
         return DBM(0);
     }
     std::vector<int> raw(clock_count * clock_count, 0);
-    return DBM::from_raw(clock_count, raw.data(), {}, /*canonical=*/true);
+    return DBM::from_raw(clock_count, raw.data(), frozen_clocks, /*canonical=*/true);
 }
 
 bool apply_branch_constraints(StateClass &state, const std::vector<BranchConstraint> &constraints)
@@ -76,7 +107,7 @@ void validate_response_net_structure(const petri::Net &net, const ISchedulerRule
         return UnsupportedClassError(reason, "option:response-dominance");
     };
     if (rule.preemption_mode() != PreemptionMode::Resume || rule.uses_job_clocks() ||
-        net.tie_mode() != petri::TieMode::Fifo)
+        net.tie_mode() != petri::TieMode::Fifo || rule.tie_mode() != petri::TieMode::Fifo)
     {
         throw unsupported("--response-dominance requires fixed-priority resume, FIFO ties and no locks");
     }
@@ -511,9 +542,127 @@ void StateClassExplorer::recompute_sets(StateClass &state, const TransitionSet &
 
 void StateClassExplorer::build_layout(StateClass &state) const
 {
-    build_clock_layout(state, net_.num_transitions(), probes_, !config_.project_suspension_clocks,
-                       include_release_clocks(), firing_rule_->uses_laxity_clocks(), config_.response_dominance_task,
-                       config_.suspension_observer_transitions, state.observer_phase);
+    const bool want_release = include_release_clocks();
+    const bool want_laxity = firing_rule_ && firing_rule_->uses_laxity_clocks();
+    const bool obs = observation_active();
+
+    char release_stack[64];
+    std::vector<char> release_heap;
+    std::span<const char> release_mask;
+    if (want_release && !probes_.empty())
+    {
+        char *buf = nullptr;
+        if (probes_.size() <= sizeof(release_stack))
+        {
+            buf = release_stack;
+        }
+        else
+        {
+            release_heap.resize(probes_.size());
+            buf = release_heap.data();
+        }
+        for (std::size_t ordinal = 0; ordinal < probes_.size(); ++ordinal)
+        {
+            const JobClockProbe &probe = probes_[ordinal];
+            const bool for_sched = !probe.is_isr && firing_rule_->uses_release_clocks_on_core(probe.core);
+            const bool for_obs =
+                obs && (config_.response_dominance_task == NO_TASK || ordinal == config_.response_dominance_task);
+            buf[ordinal] = (for_sched || for_obs) ? 1 : 0;
+        }
+        release_mask = std::span<const char>(buf, probes_.size());
+    }
+
+    char laxity_stack[64];
+    std::vector<char> laxity_heap;
+    std::span<const char> laxity_mask;
+    if (want_laxity && !probes_.empty())
+    {
+        char *buf = nullptr;
+        if (probes_.size() <= sizeof(laxity_stack))
+        {
+            buf = laxity_stack;
+        }
+        else
+        {
+            laxity_heap.resize(probes_.size());
+            buf = laxity_heap.data();
+        }
+        for (std::size_t ordinal = 0; ordinal < probes_.size(); ++ordinal)
+        {
+            const JobClockProbe &probe = probes_[ordinal];
+            buf[ordinal] = (!probe.is_isr && firing_rule_->uses_laxity_clocks_on_core(probe.core)) ? 1 : 0;
+        }
+        laxity_mask = std::span<const char>(buf, probes_.size());
+    }
+
+    build_clock_layout(state, net_.num_transitions(), probes_, !config_.project_suspension_clocks, want_release,
+                       want_laxity, config_.response_dominance_task, config_.suspension_observer_transitions,
+                       state.observer_phase, release_mask, laxity_mask);
+}
+
+std::vector<std::size_t> StateClassExplorer::compute_frozen_clocks(const StateClass &state) const
+{
+    const std::size_t n = state.clock_vars.size();
+    if (n <= 1)
+    {
+        return {};
+    }
+    bool has_laxity = false;
+    for (std::size_t i = 1; i < n; ++i)
+    {
+        if (state.clock_vars[i].kind == ClockKind::Laxity)
+        {
+            has_laxity = true;
+            break;
+        }
+    }
+    std::vector<char> executing_task;
+    if (has_laxity)
+    {
+        const std::vector<int> &exec_task = execution_task_of_transition();
+        executing_task.assign(probes_.size(), 0);
+        for (const std::size_t t : state.priority_enabled)
+        {
+            if (t < exec_task.size() && exec_task[t] >= 0)
+            {
+                executing_task[static_cast<std::size_t>(exec_task[t])] = 1;
+            }
+        }
+    }
+
+    std::vector<std::size_t> frozen;
+    for (std::size_t i = 1; i < n; ++i)
+    {
+        const ClockVar &var = state.clock_vars[i];
+        if (var.kind == ClockKind::Execution)
+        {
+            if (!contains(state.priority_enabled, var.transition))
+            {
+                frozen.push_back(i);
+            }
+        }
+        else if (var.kind == ClockKind::Laxity)
+        {
+            if (var.task < executing_task.size() && executing_task[var.task] != 0)
+            {
+                frozen.push_back(i);
+            }
+        }
+    }
+    return frozen;
+}
+
+bool StateClassExplorer::has_stopwatch_transitions() const noexcept
+{
+    for (std::size_t t = 0; t < net_.num_transitions(); ++t)
+    {
+        if (net_.transition(TransitionId{t}).suspendable ||
+            (firing_rule_ && firing_rule_->preserves_clock_when_suspended(net_, t)))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 DBM StateClassExplorer::build_initial_zone(const StateClass &state) const
@@ -523,6 +672,7 @@ DBM StateClassExplorer::build_initial_zone(const StateClass &state) const
     {
         return DBM(0);
     }
+    const std::vector<std::size_t> frozen = compute_frozen_clocks(state);
     bool has_laxity = false;
     for (std::size_t i = 1; i < n; ++i)
     {
@@ -534,7 +684,7 @@ DBM StateClassExplorer::build_initial_zone(const StateClass &state) const
     }
     if (!has_laxity)
     {
-        return all_clock_zeros(n);
+        return all_clock_zeros(n, frozen);
     }
 
     std::vector<int> chi(n, 0);
@@ -551,7 +701,7 @@ DBM StateClassExplorer::build_initial_zone(const StateClass &state) const
             raw[i * n + j] = detail::add_bound_exact(chi[i], -chi[j]);
         }
     }
-    return DBM::from_raw(n, raw.data(), {}, /*canonical=*/true);
+    return DBM::from_raw(n, raw.data(), frozen, /*canonical=*/true);
 }
 
 StateClass StateClassExplorer::compute_initial_class()
@@ -634,6 +784,7 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
     }
 
     std::vector<bool> running(n, false);
+    std::vector<std::size_t> frozen;
     for (std::size_t i = 1; i < n && i < out.clock_vars.size(); ++i)
     {
         const ClockVar &var = out.clock_vars[i];
@@ -648,6 +799,10 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
         else if (var.kind == ClockKind::Execution && contains(out.priority_enabled, var.transition))
         {
             running[i] = true;
+        }
+        if (!running[i])
+        {
+            frozen.push_back(i);
         }
     }
 
@@ -695,7 +850,7 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
             }
         }
     }
-    out.zone = DBM::from_raw(n, relaxed.data(), out.zone.frozen_clocks(), /*canonical=*/true);
+    out.zone = DBM::from_raw(n, relaxed.data(), frozen, /*canonical=*/true);
 
     bool consistent = true;
     for (const std::size_t t : out.priority_enabled)
@@ -717,7 +872,7 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
         }
     }
 
-    if (consistent && observation_active() && !firing_rule_->uses_release_clocks())
+    if (consistent && observation_active())
     {
         std::vector<int> abs_mat = out.zone.raw_matrix();
         bool abstracted = false;
@@ -725,6 +880,14 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
         {
             const int idx = out.release_index(ordinal);
             if (idx <= 0)
+            {
+                continue;
+            }
+            // Only disable observation saturation on non-ISR tasks whose core
+            // actually uses Release clocks for scheduling (EDF/FIFO), allowing
+            // fixed-priority cores in heterogeneous platforms to saturate normally.
+            if (ordinal < probes_.size() && !probes_[ordinal].is_isr &&
+                firing_rule_->uses_release_clocks_on_core(probes_[ordinal].core))
             {
                 continue;
             }
@@ -757,7 +920,7 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
         }
         if (abstracted)
         {
-            out.zone = DBM::from_raw(n, abs_mat.data(), out.zone.frozen_clocks(), /*canonical=*/true);
+            out.zone = DBM::from_raw(n, abs_mat.data(), frozen, /*canonical=*/true);
         }
     }
     return out;
@@ -816,6 +979,14 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
         return false;
     };
 
+    // Single-clock-per-task limitation (D_i > P_i job overlap):
+    // `StateClass` tracks at most one Release/Laxity clock per task ordinal, so
+    // `completes_task(var.task)` resets that single clock to 0 (or chi_0) on job
+    // completion even if a second overlapping job is already queued. Under
+    // EDF/FIFO/LLF, `on_transition_fired` rejects overlapping releases; under
+    // completion observation, `record_task_overlap` disables stop-on-miss for
+    // overlapped tasks. Exact arbitrary-deadline (D_i > P_i) job-clock support
+    // requires a bounded per-task FIFO queue of job clocks in `ClockVar`.
     std::vector<int> source_index(n, -1);
     std::vector<int> reset_val(n, 0);
     source_index[0] = 0;
@@ -846,10 +1017,15 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
             if (source.has_exec_clock(t) &&
                 net_.is_persistently_enabled(source.marking, TransitionId{fired_transition}, TransitionId{t}))
             {
-                const bool preempted_restart = firing_rule_->resets_on_preemption(net_, t) &&
-                                               net_.transition(TransitionId{t}).suspendable &&
-                                               !contains(successor.priority_enabled, t);
-                if (!preempted_restart)
+                const bool suspended_now = !contains(successor.priority_enabled, t);
+                const bool preempted_restart = suspended_now && firing_rule_->resets_on_preemption(net_, t) &&
+                                               net_.transition(TransitionId{t}).suspendable;
+                // A non-suspendable (T_NS) transition that loses priority_enabled (e.g.
+                // on kControlCore or evicted from locked_keep) must reset its execution
+                // clock to 0 rather than silently freezing it.
+                const bool non_suspendable_evicted =
+                    suspended_now && !firing_rule_->preserves_clock_when_suspended(net_, t);
+                if (!preempted_restart && !non_suspendable_evicted)
                 {
                     source_index[i] = source.exec_index(t);
                 }
@@ -908,11 +1084,57 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
         mat[row + i] = 0;
     }
 
-    successor.zone = DBM::from_raw(n, mat.data(), {}, /*canonical=*/true);
+    successor.zone = DBM::from_raw(n, mat.data(), compute_frozen_clocks(successor), /*canonical=*/true);
 }
 
 void StateClassExplorer::force_completed_transitions(StateClass &state) const
 {
+    // Urgent zero-delay completion for suspended stopwatch transitions whose
+    // execution clock is pinned to the exact completion point `h == latest > 0`.
+    //
+    // Limitation / future extension (facet splitting under zone merging):
+    // When a zone has `min_h < latest == max_h` (e.g. non-point interval or
+    // merged zone), only the boundary facet `h == latest` is completed while the
+    // interior `h < latest` stays suspended. Splitting `h == latest` vs `h < latest`
+    // requires strict `<` DBM bounds; with closed DBMs, checking exact point
+    // equality `min_h == max_h == latest` avoids unsoundly forcing uncompleted
+    // interior valuations to fire while handling simultaneous arrival/completion
+    // boundaries cleanly.
+    const auto remove_clock_at = [&](std::size_t cidx) {
+        state.zone.remove_clock(cidx);
+        state.clock_vars.erase(state.clock_vars.begin() + static_cast<std::ptrdiff_t>(cidx));
+        state.exec_clock_of_transition.assign(net_.num_transitions(), -1);
+        state.susp_clock_of_transition.assign(net_.num_transitions(), -1);
+        if (!state.release_clock_of_task.empty())
+        {
+            state.release_clock_of_task.assign(probes_.size(), -1);
+        }
+        if (!state.laxity_clock_of_task.empty())
+        {
+            state.laxity_clock_of_task.assign(probes_.size(), -1);
+        }
+        for (std::size_t ci = 1; ci < state.clock_vars.size(); ++ci)
+        {
+            const ClockVar &cv = state.clock_vars[ci];
+            if (cv.kind == ClockKind::Execution)
+            {
+                state.exec_clock_of_transition[cv.transition] = static_cast<int>(ci);
+            }
+            else if (cv.kind == ClockKind::Suspension)
+            {
+                state.susp_clock_of_transition[cv.transition] = static_cast<int>(ci);
+            }
+            else if (cv.kind == ClockKind::Release && cv.task < state.release_clock_of_task.size())
+            {
+                state.release_clock_of_task[cv.task] = static_cast<int>(ci);
+            }
+            else if (cv.kind == ClockKind::Laxity && cv.task < state.laxity_clock_of_task.size())
+            {
+                state.laxity_clock_of_task[cv.task] = static_cast<int>(ci);
+            }
+        }
+    };
+
     bool moved_any = false;
     for (const std::size_t candidate : state.struct_enabled)
     {
@@ -945,51 +1167,42 @@ void StateClassExplorer::force_completed_transitions(StateClass &state) const
         const int susp_idx = state.susp_index(candidate);
         if (susp_idx > 0)
         {
-            const std::size_t sidx = static_cast<std::size_t>(susp_idx);
-            state.zone.remove_clock(sidx);
-            state.clock_vars.erase(state.clock_vars.begin() + static_cast<std::ptrdiff_t>(sidx));
-            state.exec_clock_of_transition.assign(net_.num_transitions(), -1);
-            state.susp_clock_of_transition.assign(net_.num_transitions(), -1);
-            if (!state.release_clock_of_task.empty())
-            {
-                state.release_clock_of_task.assign(probes_.size(), -1);
-            }
-            if (!state.laxity_clock_of_task.empty())
-            {
-                state.laxity_clock_of_task.assign(probes_.size(), -1);
-            }
-            for (std::size_t ci = 1; ci < state.clock_vars.size(); ++ci)
-            {
-                const ClockVar &cv = state.clock_vars[ci];
-                if (cv.kind == ClockKind::Execution)
-                {
-                    state.exec_clock_of_transition[cv.transition] = static_cast<int>(ci);
-                }
-                else if (cv.kind == ClockKind::Suspension)
-                {
-                    state.susp_clock_of_transition[cv.transition] = static_cast<int>(ci);
-                }
-                else if (cv.kind == ClockKind::Release && cv.task < state.release_clock_of_task.size())
-                {
-                    state.release_clock_of_task[cv.task] = static_cast<int>(ci);
-                }
-                else if (cv.kind == ClockKind::Laxity && cv.task < state.laxity_clock_of_task.size())
-                {
-                    state.laxity_clock_of_task[cv.task] = static_cast<int>(ci);
-                }
-            }
+            remove_clock_at(static_cast<std::size_t>(susp_idx));
         }
     }
     if (moved_any && state.observer_phase == 2 && !config_.suspension_observer_transitions.empty())
     {
+        bool flipped_to_active = false;
         for (const std::size_t obs_t : config_.suspension_observer_transitions)
         {
             if (contains(state.priority_enabled, obs_t))
             {
                 state.observer_phase = 1;
+                flipped_to_active = true;
                 break;
             }
         }
+        // Under `project_suspension_clocks`, `build_clock_layout` only retains observer
+        // suspension clocks in phase 2; remove all remaining observer suspension clocks
+        // when transitioning 2 -> 1 so layout & zone remain canonical.
+        if (flipped_to_active && config_.project_suspension_clocks)
+        {
+            for (const std::size_t obs_t : config_.suspension_observer_transitions)
+            {
+                const int sidx = state.susp_index(obs_t);
+                if (sidx > 0)
+                {
+                    remove_clock_at(static_cast<std::size_t>(sidx));
+                }
+            }
+        }
+    }
+    if (moved_any && state.zone.size() > 0)
+    {
+        // Unfreeze execution clocks of moved transitions (and refresh any executing
+        // laxity clocks) so `zone.frozen_clocks()` stays synchronized with `state`.
+        state.zone = DBM::from_raw(state.zone.size(), state.zone.raw_matrix().data(), compute_frozen_clocks(state),
+                                   state.zone.is_canonical());
     }
 }
 
@@ -1005,6 +1218,10 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     const std::size_t idx = static_cast<std::size_t>(elapsed.exec_index(t));
     const int lower = effective_earliest(t);
     if (!fired.tighten(0, idx, -lower))
+    {
+        return result;
+    }
+    if (!firing_rule_->allow_fire(elapsed, fired, t, net_))
     {
         return result;
     }
@@ -1032,10 +1249,11 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
                net_.is_persistently_enabled(elapsed.marking, TransitionId{t}, TransitionId{u});
     };
 
+    const std::optional<std::size_t> finished_recovery_target = net_.transition(TransitionId{t}).recovery_for;
+
     TransitionSet base_recovery_pending;
     if (!elapsed.recovery_pending.empty())
     {
-        const std::optional<std::size_t> finished_recovery_target = net_.transition(TransitionId{t}).recovery_for;
         for (const std::size_t u : elapsed.recovery_pending)
         {
             if ((!finished_recovery_target.has_value() || *finished_recovery_target != u) && persists_across_fire(u))
@@ -1045,7 +1263,15 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         }
     }
 
-    TransitionSet just_preempted_recoverable;
+    // Partition preemptable CRPD-recoverable transitions into:
+    //   - `just_preempted_definite`: strictly positive progress (`min h_u > 0`) across the
+    //     entire zone, or a target whose recovery transition `r_u` just completed and would
+    //     immediately be re-preempted while still carrying `0 < h_u < latest(u)`.
+    //   - `just_preempted_mixed`: mixed zone (`0 == min h_u < max h_u`) containing both
+    //     zero-progress (`h_u == 0`, no recovery) and positive-progress (`h_u > 0`, recovery
+    //     required) valuations; split per branch below.
+    TransitionSet just_preempted_definite;
+    TransitionSet just_preempted_mixed;
     for (const std::size_t u : elapsed.priority_enabled)
     {
         if (!persists_across_fire(u) || !net_.recovery_transition_of(u).has_value() || !elapsed.has_exec_clock(u))
@@ -1057,11 +1283,88 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         const int u_min = safe_negate_lower(fired.get_constraint(0, uidx));
         const int cap = effective_latest(u);
         const bool at_exact_completion = (cap != INF_TIME && u_max == cap && u_min == cap);
-        if (u_max > 0 && !at_exact_completion)
+        if (at_exact_completion)
         {
-            just_preempted_recoverable.push_back(u);
+            continue;
+        }
+        if (u_min > 0)
+        {
+            just_preempted_definite.push_back(u);
+        }
+        else if (u_max > 0)
+        {
+            just_preempted_mixed.push_back(u);
         }
     }
+    // Simultaneous `r_u` completion + immediate re-preemption: if `r_u` just finished
+    // restoring `u`'s cache state (`finished_recovery_target == u`) while `u` persists
+    // with `0 < h_u < latest(u)`, and a branch does NOT schedule `u`, re-arm recovery.
+    if (finished_recovery_target.has_value())
+    {
+        const std::size_t u = *finished_recovery_target;
+        if (persists_across_fire(u) && net_.recovery_transition_of(u).has_value() && elapsed.has_exec_clock(u) &&
+            !contains(just_preempted_definite, u))
+        {
+            const std::size_t uidx = static_cast<std::size_t>(elapsed.exec_index(u));
+            const int u_max = fired.get_constraint(uidx, 0);
+            const int u_min = safe_negate_lower(fired.get_constraint(0, uidx));
+            const int cap = effective_latest(u);
+            const bool at_exact_completion = (cap != INF_TIME && u_max == cap && u_min == cap);
+            if (u_max > 0 && !at_exact_completion)
+            {
+                just_preempted_definite.push_back(u);
+            }
+        }
+    }
+
+    // Count active transitions per real core in `elapsed` so urgent transitions added
+    // solely by `force_completed_transitions` (pushing active count above core capacity
+    // with `h == latest > 0`) are excluded from `continuing_running` core-lock / Tier-1
+    // stickiness.
+    std::vector<std::pair<int, std::size_t>> core_active_counts;
+    for (const std::size_t u : elapsed.priority_enabled)
+    {
+        const int c = net_.transition(TransitionId{u}).core;
+        if (c < 0)
+        {
+            continue;
+        }
+        auto it = std::find_if(core_active_counts.begin(), core_active_counts.end(),
+                               [&](const auto &kv) { return kv.first == c; });
+        if (it == core_active_counts.end())
+        {
+            core_active_counts.emplace_back(c, 1);
+        }
+        else
+        {
+            ++it->second;
+        }
+    }
+    const auto is_urgent_over_capacity = [&](std::size_t u) -> bool {
+        const auto &tr = net_.transition(TransitionId{u});
+        if (tr.core < 0 || tr.recovery_for.has_value())
+        {
+            return false;
+        }
+        const int cap_slots = net_.parallelism_of_core(tr.core);
+        if (cap_slots <= 0)
+        {
+            return false;
+        }
+        const auto it = std::find_if(core_active_counts.begin(), core_active_counts.end(),
+                                     [&](const auto &kv) { return kv.first == tr.core; });
+        if (it == core_active_counts.end() || it->second <= static_cast<std::size_t>(cap_slots))
+        {
+            return false;
+        }
+        const int latest = effective_latest(u);
+        if (latest <= 0 || latest == INF_TIME || !elapsed.has_exec_clock(u))
+        {
+            return false;
+        }
+        const std::size_t uidx = static_cast<std::size_t>(elapsed.exec_index(u));
+        return elapsed.zone.get_constraint(uidx, 0) == latest && elapsed.zone.get_constraint(0, uidx) == -latest;
+    };
 
     TransitionSet continuing_running;
     continuing_running.reserve(elapsed.priority_enabled.size() + elapsed.interrupted_running.size());
@@ -1069,7 +1372,10 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     {
         if (persists_across_fire(u))
         {
-            continuing_running.push_back(u);
+            if (!is_urgent_over_capacity(u))
+            {
+                continuing_running.push_back(u);
+            }
         }
         else if (const std::optional<std::size_t> rec_target = net_.transition(TransitionId{u}).recovery_for;
                  rec_target.has_value() && persists_across_fire(*rec_target))
@@ -1112,9 +1418,23 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     const int h_lower = safe_negate_lower(elapsed.zone.get_constraint(0, idx));
     const int min_step_dwell = std::max(0, lower - std::max(0, h_lower));
 
-    result.reserve(branches.size());
-    for (const PolicyBranch &branch : branches)
-    {
+    auto insert_sorted = [](TransitionSet &set, std::size_t val) {
+        auto it = std::lower_bound(set.begin(), set.end(), val);
+        if (it == set.end() || *it != val)
+        {
+            set.insert(it, val);
+        }
+    };
+    auto erase_sorted = [](TransitionSet &set, std::size_t val) {
+        auto it = std::lower_bound(set.begin(), set.end(), val);
+        if (it != set.end() && *it == val)
+        {
+            set.erase(it);
+        }
+    };
+
+    const auto emit_successor = [&](const PolicyBranch &branch, const DBM &fired_split,
+                                    const TransitionSet &positive_mixed_recovery) {
         StateClass successor;
         successor.marking = marking;
         recompute_sets(successor, struct_enabled, branch.active);
@@ -1127,34 +1447,29 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
             }
         }
 
-        if (!base_recovery_pending.empty() || !just_preempted_recoverable.empty())
+        // CRPD recovery scheduling via post-branch substitution:
+        // `firing_rule_->branches()` schedules `u` itself using `u`'s exact core,
+        // priority (including PIP/PCP inheritance), and job-clock ordering. Any
+        // transition `u` in `recovery_pending` then substitutes its recovery
+        // transition `r_u` into `priority_enabled` (moving `u` into `suspended`),
+        // so `r_u` seamlessly inherits `u`'s scheduling priority and core slot.
+        if (!base_recovery_pending.empty() || !just_preempted_definite.empty() || !positive_mixed_recovery.empty())
         {
             TransitionSet pending = base_recovery_pending;
-            for (const std::size_t u : just_preempted_recoverable)
+            for (const std::size_t u : just_preempted_definite)
             {
                 if (!contains(branch.active, u))
                 {
                     pending.push_back(u);
                 }
             }
+            for (const std::size_t u : positive_mixed_recovery)
+            {
+                pending.push_back(u);
+            }
             std::sort(pending.begin(), pending.end());
             pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
             successor.recovery_pending = pending;
-
-            auto insert_sorted = [](TransitionSet &set, std::size_t val) {
-                auto it = std::lower_bound(set.begin(), set.end(), val);
-                if (it == set.end() || *it != val)
-                {
-                    set.insert(it, val);
-                }
-            };
-            auto erase_sorted = [](TransitionSet &set, std::size_t val) {
-                auto it = std::lower_bound(set.begin(), set.end(), val);
-                if (it != set.end() && *it == val)
-                {
-                    set.erase(it);
-                }
-            };
 
             for (const std::size_t u : successor.recovery_pending)
             {
@@ -1206,7 +1521,7 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
                     {
                         if (persists_across_fire(obs_t) && contains(elapsed.priority_enabled, obs_t) &&
                             elapsed.has_exec_clock(obs_t) &&
-                            fired.get_constraint(static_cast<std::size_t>(elapsed.exec_index(obs_t)), 0) > 0)
+                            fired_split.get_constraint(static_cast<std::size_t>(elapsed.exec_index(obs_t)), 0) > 0)
                         {
                             pos_service = true;
                             break;
@@ -1228,14 +1543,92 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
             }
         }
         build_layout(successor);
-        build_successor_zone(successor, fired, elapsed, t);
+        build_successor_zone(successor, fired_split, elapsed, t);
         if (!apply_branch_constraints(successor, branch.constraints))
         {
-            continue;
+            return;
         }
         successor.elapsed_time = elapsed.elapsed_time + min_step_dwell;
         force_completed_transitions(successor);
         result.push_back(std::move(successor));
+    };
+
+    result.reserve(branches.size());
+    for (const PolicyBranch &branch : branches)
+    {
+        TransitionSet branch_mixed;
+        for (const std::size_t u : just_preempted_mixed)
+        {
+            if (!contains(branch.active, u) && !contains(base_recovery_pending, u))
+            {
+                branch_mixed.push_back(u);
+            }
+        }
+        if (branch_mixed.empty())
+        {
+            emit_successor(branch, fired, {});
+            continue;
+        }
+
+        // Mixed-zone CRPD split: for each simultaneously preempted recoverable
+        // transition with `0 == min h_u < max h_u`, emit both the zero-progress
+        // regime (`h_u <= 0`, no recovery) and the positive-progress regime
+        // (`recovery_pending` armed; closed DBM keeps `[0, max h_u]` conservatively
+        // because strict `0 < h_u` requires strict DBM inequality bits).
+        constexpr std::size_t kMaxFullSplitBits = 4;
+        if (branch_mixed.size() <= kMaxFullSplitBits)
+        {
+            const std::size_t total_masks = std::size_t{1} << branch_mixed.size();
+            for (std::size_t mask = 0; mask < total_masks; ++mask)
+            {
+                DBM fired_split = fired;
+                TransitionSet pos_recovery;
+                bool feasible = true;
+                for (std::size_t bit = 0; bit < branch_mixed.size(); ++bit)
+                {
+                    const std::size_t u = branch_mixed[bit];
+                    if ((mask & (std::size_t{1} << bit)) != 0)
+                    {
+                        pos_recovery.push_back(u);
+                    }
+                    else
+                    {
+                        const std::size_t uidx = static_cast<std::size_t>(elapsed.exec_index(u));
+                        if (!fired_split.tighten(uidx, 0, 0))
+                        {
+                            feasible = false;
+                            break;
+                        }
+                    }
+                }
+                if (feasible)
+                {
+                    emit_successor(branch, fired_split, pos_recovery);
+                }
+            }
+        }
+        else
+        {
+            // Guard against exponential fan-out when >4 cores simultaneously undergo
+            // mixed-zone preemption: cover all-zero (exact zero-recovery BCRT) and
+            // all-positive (sound recovery WCRT).
+            DBM fired_zero = fired;
+            bool zero_feasible = true;
+            for (const std::size_t u : branch_mixed)
+            {
+                const std::size_t uidx = static_cast<std::size_t>(elapsed.exec_index(u));
+                if (!fired_zero.tighten(uidx, 0, 0))
+                {
+                    zero_feasible = false;
+                    break;
+                }
+            }
+            if (zero_feasible)
+            {
+                emit_successor(branch, fired_zero, {});
+            }
+            emit_successor(branch, fired, branch_mixed);
+        }
     }
     return result;
 }
@@ -1273,6 +1666,10 @@ void StateClassExplorer::canonicalize_state(StateClass &state) const
     if (canonicalizer_)
     {
         state = canonicalizer_(std::move(state));
+        if (state.zone.size() > 0 && !state.zone.is_canonical())
+        {
+            state.zone.minimize();
+        }
     }
 }
 
@@ -1296,13 +1693,17 @@ void StateClassExplorer::record_task_overlap(std::span<const int> marking)
         int in_flight = 0;
         if (probe.entry_places.size() > 1)
         {
-            int max_entry = 0;
+            // Conjunctive AND-join barrier (matches `MetricsAnalyzer::count_task_in_flight`):
+            // ready jobs equal `min_{ep in entry_places} M(ep)` plus admitted tokens.
+            int entry_jobs = std::numeric_limits<int>::max();
             for (const PlaceId ep : probe.entry_places)
             {
-                if (ep.is_valid() && ep.index() < marking.size())
-                {
-                    max_entry = std::max(max_entry, marking[ep.index()]);
-                }
+                entry_jobs = std::min(
+                    entry_jobs, (ep.is_valid() && ep.index() < marking.size()) ? marking[ep.index()] : 0);
+            }
+            if (entry_jobs == std::numeric_limits<int>::max())
+            {
+                entry_jobs = 0;
             }
             int admitted_sum = 0;
             for (const PlaceId ap : probe.admitted_places)
@@ -1312,7 +1713,7 @@ void StateClassExplorer::record_task_overlap(std::span<const int> marking)
                     admitted_sum += marking[ap.index()];
                 }
             }
-            in_flight = max_entry + admitted_sum;
+            in_flight = entry_jobs + admitted_sum;
         }
         else
         {
@@ -1357,7 +1758,13 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
     {
         return false;
     }
-    if (observation_active())
+    // DBM `observed_response` is exact only when no stopwatch zone over-approximation
+    // can occur (either `--response-dominance` enforces point-only frozen clocks, or
+    // no transition can freeze a clock). Otherwise fall through to concrete replay so
+    // stopwatch DBM over-approximation never triggers a false early stop-on-miss.
+    const bool exact_dbm_observation = (config_.response_dominance_task != NO_TASK) ||
+                                       (!has_stopwatch_transitions() && !firing_rule_->uses_laxity_clocks());
+    if (observation_active() && exact_dbm_observation)
     {
         for (std::size_t ordinal = 0; ordinal < probes_.size(); ++ordinal)
         {
@@ -1545,8 +1952,10 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
                     {
                         clocks[u] = 0;
                     }
-                    else if (firing_rule_->resets_on_preemption(net_, u) &&
-                             net_.transition(TransitionId{u}).suspendable && !contains(next_disc.priority_enabled, u))
+                    else if (!contains(next_disc.priority_enabled, u) &&
+                             ((firing_rule_->resets_on_preemption(net_, u) &&
+                               net_.transition(TransitionId{u}).suspendable) ||
+                              !firing_rule_->preserves_clock_when_suspended(net_, u)))
                     {
                         clocks[u] = 0;
                     }
@@ -2018,6 +2427,10 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
         initial_vertex_ = initial_vertices_.front();
     }
 
+    const bool exact_deadlock_certifiable =
+        config_.stop_on_miss && config_.canonicalization == CanonicalizationMode::Equality &&
+        config_.reduction == ReductionMode::None && !config_.extrapolation && !static_cast<bool>(canonicalizer_);
+
     if (!config_.time_horizon.has_value())
     {
         std::vector<SCVertex> frontier = initial_vertices_;
@@ -2031,7 +2444,7 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
                     break;
                 }
                 const ExpandResult expanded = expand_vertex(u, effective_max_states);
-                if (config_.stop_on_miss && !stats_.stopped_on_miss && !stats_.truncated &&
+                if (exact_deadlock_certifiable && !stats_.stopped_on_miss && !stats_.truncated &&
                     !expanded.pruned_by_dominance && graph_.out_edges(u).empty() && has_work_remaining(u))
                 {
                     stats_.certified_deadlock_vertex = u;
@@ -2102,8 +2515,9 @@ std::size_t StateClassExplorer::build(std::size_t max_states)
                 break;
             }
             const ExpandResult expanded = expand_vertex(entry.vertex, effective_max_states);
-            if (config_.stop_on_miss && !stats_.stopped_on_miss && !stats_.truncated && !expanded.pruned_by_dominance &&
-                graph_.out_edges(entry.vertex).empty() && has_work_remaining(entry.vertex))
+            if (exact_deadlock_certifiable && !stats_.stopped_on_miss && !stats_.truncated &&
+                !expanded.pruned_by_dominance && graph_.out_edges(entry.vertex).empty() &&
+                has_work_remaining(entry.vertex))
             {
                 stats_.certified_deadlock_vertex = entry.vertex;
                 stats_.stopped_on_miss = true;

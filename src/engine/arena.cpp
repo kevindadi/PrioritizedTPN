@@ -1,3 +1,10 @@
+// ============================================================================
+// Module: engine/arena.cpp
+// Role:   Implements `DiscreteLayoutTable` hash-consing (including
+//         `observer_phase`, `interrupted_running`, `recovery_pending`, and
+//         clock-layout vectors) and `ZoneArena` slab allocation.
+// ============================================================================
+
 #include "engine/arena.h"
 
 #include <cstring>

@@ -1,3 +1,23 @@
+// ============================================================================
+// Module: engine/semantics.cpp
+// Role:   Implements `ISchedulerRule` defaults (`job_admission_status`,
+//         `job_admitted`, `branches`), `DefaultPtpnRule`, `structural_enabled`,
+//         `combine_core_choices`, and per-core `priority_branches`.
+// Key Formal Invariants:
+//   - `job_admission_status` verifies `is_persistently_enabled` and
+//     `!resets_on_preemption` before reading `source_state->zone`, classifying
+//     zones into `NotAdmitted`, `PossiblyAdmitted` (0 == min h < max h), or
+//     `DefinitelyAdmitted` (token past entry or min h > 0).
+//   - `TieMode::Fifo` cutoff branching takes the exact union over all concrete
+//     realizations of `PossiblyAdmitted` transitions, guaranteeing monotonicity
+//     `Z1 <= Z2 => branches(Z1) <= branches(Z2)` for zone-inclusion subsumption.
+//   - SpinLock slot accounting skips ISR probes (owned by `InterruptOverlayRule`),
+//     evaluates each structured `SpinLockProbeSpan` independently, guards
+//     against unadmitted lower-priority tasks hijacking running higher-priority
+//     tasks, and caps `locked_keep` against `effective_capacity` so
+//     `active + spinning <= capacity` always holds.
+// ============================================================================
+
 #include "engine/semantics.h"
 
 #include <algorithm>
@@ -59,7 +79,8 @@ void ISchedulerRule::ensure_admission_index(const petri::Net &net, std::span<con
     admission_probes_size_ = probes.size();
 }
 
-std::optional<bool> ISchedulerRule::job_admitted(const PolicyContext &context, std::size_t transition) const
+std::optional<AdmissionStatus> ISchedulerRule::job_admission_status(const PolicyContext &context,
+                                                                    std::size_t transition) const
 {
     if (context.state == nullptr || context.probes.empty())
     {
@@ -87,18 +108,43 @@ std::optional<bool> ISchedulerRule::job_admitted(const PolicyContext &context, s
     }
     if (probe_admitted(probe, context.state->marking))
     {
-        return true;
+        return AdmissionStatus::DefinitelyAdmitted;
     }
-    if (context.source_state != nullptr && transition != context.fired_transition &&
-        transition < context.net.num_transitions())
+    // Only consult prior execution clock progress when the transition stayed
+    // persistently enabled across `fired_transition` and does not reset on preemption.
+    if (context.source_state != nullptr && context.fired_transition != NO_TRANSITION &&
+        context.fired_transition < context.net.num_transitions() && transition != context.fired_transition &&
+        transition < context.net.num_transitions() &&
+        context.net.is_persistently_enabled(context.source_state->marking, TransitionId{context.fired_transition},
+                                            TransitionId{transition}) &&
+        !resets_on_preemption(context.net, transition))
     {
         const int idx = context.source_state->exec_index(transition);
-        if (idx > 0 && context.source_state->zone.get_constraint(0, static_cast<std::size_t>(idx)) < 0)
+        if (idx > 0 && static_cast<std::size_t>(idx) < context.source_state->zone.size())
         {
-            return true;
+            const std::size_t cidx = static_cast<std::size_t>(idx);
+            // Canonical DBM bounds: D[0, cidx] = -min(h_t), D[cidx, 0] = max(h_t).
+            if (context.source_state->zone.get_constraint(0, cidx) < 0)
+            {
+                return AdmissionStatus::DefinitelyAdmitted;
+            }
+            if (context.source_state->zone.get_constraint(cidx, 0) > 0)
+            {
+                return AdmissionStatus::PossiblyAdmitted;
+            }
         }
     }
-    return false;
+    return AdmissionStatus::NotAdmitted;
+}
+
+std::optional<bool> ISchedulerRule::job_admitted(const PolicyContext &context, std::size_t transition) const
+{
+    const std::optional<AdmissionStatus> status = job_admission_status(context, transition);
+    if (!status.has_value())
+    {
+        return std::nullopt;
+    }
+    return *status == AdmissionStatus::DefinitelyAdmitted;
 }
 
 std::vector<PolicyBranch> ISchedulerRule::branches(const TransitionSet &struct_enabled, const petri::Net &net,
@@ -255,40 +301,75 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
         }
         else
         {
+            const std::size_t cap_sz = static_cast<std::size_t>(capacity);
             TransitionSet locked_keep;
             std::size_t spin_occupied_slots = 0;
 
             // 1. Non-suspendable Core-Lock Law (T_NS) & NonPreemptive policy:
             //    a running non-suspendable transition (or any running transition under
             //    PreemptionMode::NonPreemptive) retains its core slot until it fires.
+            //    Also record running count and minimum running priority on `core` to
+            //    prevent unadmitted lower-priority spin-waiters from hijacking running tasks.
+            std::size_t running_on_core_count = 0;
+            int min_running_prio = std::numeric_limits<int>::max();
             if (context.running != nullptr)
             {
                 for (const ScoredTransition &st : sorted)
                 {
-                    if (contains(*context.running, st.t) && rule.is_non_preemptive_transition(net, st.t))
+                    if (contains(*context.running, st.t))
                     {
-                        locked_keep.push_back(st.t);
+                        ++running_on_core_count;
+                        min_running_prio = std::min(min_running_prio, st.prio);
+                        if (rule.is_non_preemptive_transition(net, st.t))
+                        {
+                            locked_keep.push_back(st.t);
+                        }
                     }
                 }
             }
 
             // 2. Multicore RTOS SpinLock busy-occupancy & non-preemption across spinlock spans:
-            //    - Any enabled same-core transition consuming a marked spinlock hold place stays
-            //      non-preemptible across internal CS segment boundaries.
-            //    - A task waiting at a spinlock request place holds its core busy while spinning
-            //      for a remote lock holder, and acquires immediately once the lock becomes free.
+            //    - ISR probes are skipped here because `InterruptOverlayRule` owns ISR spinlock
+            //      slot accounting (preventing double-counting on `capacity >= 2` cores).
+            //    - Each structured `SpinLockProbeSpan` (falling back to legacy flat vectors when
+            //      `spin_spans` is empty) correlates its own wait places with its own acquire
+            //      transitions and accounts for per-token spinning multiplicity `marking[wp]`.
+            //    - Hold places keep same-core CS continuations non-preemptible (`locked_keep`).
+            //    - Wait places only occupy spinning slots / lock acquire transitions when either
+            //      (a) the task was already admitted/running on `core`, or
+            //      (b) it can legitimately claim a slot without hijacking higher-priority running
+            //          or non-preemptible transitions on `core`.
             if (context.state != nullptr && !context.probes.empty())
             {
                 const auto &marking = context.state->marking;
+                const auto for_each_span = [](const JobClockProbe &probe, const auto &fn) {
+                    if (!probe.spin_spans.empty())
+                    {
+                        for (const SpinLockProbeSpan &span : probe.spin_spans)
+                        {
+                            fn(span);
+                        }
+                    }
+                    else if (!probe.spin_wait_places.empty() || !probe.spin_hold_places.empty() ||
+                             !probe.spin_acquire_transitions.empty())
+                    {
+                        SpinLockProbeSpan legacy;
+                        legacy.wait_places = probe.spin_wait_places;
+                        legacy.hold_places = probe.spin_hold_places;
+                        legacy.acquire_transitions = probe.spin_acquire_transitions;
+                        fn(legacy);
+                    }
+                };
+
+                // 2a. Spinlock hold places: lock same-core critical-section continuations first.
                 for (const JobClockProbe &probe : context.probes)
                 {
-                    if (probe.core != core)
+                    if (probe.core != core || probe.is_isr)
                     {
                         continue;
                     }
-                    if (!probe.spin_hold_places.empty())
-                    {
-                        for (const PlaceId hp : probe.spin_hold_places)
+                    for_each_span(probe, [&](const SpinLockProbeSpan &span) {
+                        for (const PlaceId hp : span.hold_places)
                         {
                             if (!hp.is_valid() || hp.index() >= marking.size() || marking[hp.index()] <= 0)
                             {
@@ -302,69 +383,344 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
                                 }
                             }
                         }
+                    });
+                }
+                std::sort(locked_keep.begin(), locked_keep.end());
+                locked_keep.erase(std::unique(locked_keep.begin(), locked_keep.end()), locked_keep.end());
+
+                // 2b. Spinlock wait places: evaluate each span independently, prioritizing
+                //     already-admitted/running spinners ahead of newly arrived waiters.
+                struct WaitSpanCandidate
+                {
+                    bool already_on_core = false;
+                    bool entered_from_core = false;
+                    bool acq_in_running = false;
+                    int spin_prio = 0;
+                    std::size_t spin_tokens = 0;
+                    TransitionSet enabled_acqs;
+                };
+                std::vector<WaitSpanCandidate> wait_candidates;
+
+                const bool fired_valid =
+                    context.fired_transition != NO_TRANSITION && context.fired_transition < net.num_transitions();
+                const bool fired_on_this_core =
+                    fired_valid && net.transition(TransitionId{context.fired_transition}).core == core;
+                const bool fired_off_core = fired_valid && !fired_on_this_core;
+
+                std::size_t source_active_on_core = 0;
+                if (context.source_state != nullptr)
+                {
+                    for (const std::size_t src_t : context.source_state->priority_enabled)
+                    {
+                        if (src_t < net.num_transitions() && net.transition(TransitionId{src_t}).core == core)
+                        {
+                            ++source_active_on_core;
+                        }
                     }
-                    if (probe.spin_wait_places.empty())
+                }
+
+                for (const JobClockProbe &probe : context.probes)
+                {
+                    if (probe.core != core || probe.is_isr)
                     {
                         continue;
                     }
-                    bool at_spin_req = false;
-                    for (const PlaceId wp : probe.spin_wait_places)
-                    {
-                        if (wp.is_valid() && wp.index() < marking.size() && marking[wp.index()] > 0)
+                    for_each_span(probe, [&](const SpinLockProbeSpan &span) {
+                        if (span.wait_places.empty())
                         {
-                            at_spin_req = true;
-                            break;
+                            return;
                         }
-                    }
-                    if (!at_spin_req)
+                        std::vector<PlaceId> marked_wps;
+                        for (const PlaceId wp : span.wait_places)
+                        {
+                            if (wp.is_valid() && wp.index() < marking.size() && marking[wp.index()] > 0 &&
+                                std::find(marked_wps.begin(), marked_wps.end(), wp) == marked_wps.end())
+                            {
+                                marked_wps.push_back(wp);
+                            }
+                        }
+                        if (marked_wps.empty())
+                        {
+                            return;
+                        }
+
+                        bool entered_from_core = false;
+                        if (fired_on_this_core)
+                        {
+                            for (const PlaceId wp : marked_wps)
+                            {
+                                if (net.post_weight(TransitionId{context.fired_transition}, wp) > 0)
+                                {
+                                    entered_from_core = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        bool acq_in_running = false;
+                        if (context.running != nullptr)
+                        {
+                            for (const TransitionId acq : span.acquire_transitions)
+                            {
+                                if (acq.is_valid() && contains(*context.running, acq.index()))
+                                {
+                                    acq_in_running = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        // Detect tokens freshly deposited into a wait place from off-core
+                        // (e.g. control-core arrival or self-suspension wake-up) so they do
+                        // not falsely inherit on-core spinning status.
+                        bool all_fresh_from_off_core = fired_off_core && context.source_state != nullptr;
+                        bool any_wp_marked_in_source = false;
+                        if (context.source_state != nullptr)
+                        {
+                            for (const PlaceId wp : marked_wps)
+                            {
+                                const int prev = wp.index() < context.source_state->marking.size()
+                                                     ? context.source_state->marking[wp.index()]
+                                                     : 0;
+                                if (prev > 0)
+                                {
+                                    any_wp_marked_in_source = true;
+                                }
+                                if (all_fresh_from_off_core && prev >= marking[wp.index()])
+                                {
+                                    all_fresh_from_off_core = false;
+                                }
+                            }
+                        }
+
+                        bool any_wp_in_admitted = false;
+                        for (const PlaceId wp : marked_wps)
+                        {
+                            if (std::find(probe.admitted_places.begin(), probe.admitted_places.end(), wp) !=
+                                probe.admitted_places.end())
+                            {
+                                any_wp_in_admitted = true;
+                                break;
+                            }
+                        }
+
+                        // A task was already occupying a core slot for spinning iff:
+                        //   - it just transitioned into `wp` from a firing on this core, OR
+                        //   - its acquire transition is already in `context.running`, OR
+                        //   - in `source_state` it was already waiting at `wp` while `core`
+                        //     had `< capacity` active transitions (i.e. a slot was spinning), OR
+                        //   - at initial state (`source_state == nullptr`) `wp` is explicitly
+                        //     marked as an admitted place.
+                        const bool already_spinning_in_source = context.source_state != nullptr &&
+                                                                source_active_on_core < cap_sz &&
+                                                                !all_fresh_from_off_core && any_wp_marked_in_source;
+                        const bool already_on_core =
+                            entered_from_core || acq_in_running ||
+                            (context.source_state != nullptr ? already_spinning_in_source : any_wp_in_admitted);
+
+                        // Determine effective priority of this spin-wait span.
+                        bool has_prio = false;
+                        int spin_prio = std::numeric_limits<int>::min();
+                        const bool job_clock_core = rule.uses_job_clocks_on_core(core);
+                        for (const TransitionId acq : span.acquire_transitions)
+                        {
+                            if (!acq.is_valid() || acq.index() >= net.num_transitions())
+                            {
+                                continue;
+                            }
+                            const auto it = std::find_if(sorted.begin(), sorted.end(), [&](const ScoredTransition &st) {
+                                return st.t == acq.index();
+                            });
+                            const int p = it != sorted.end()
+                                              ? it->prio
+                                              : (job_clock_core ? net.transition(acq).priority
+                                                                : rule.effective_priority(context, acq.index()));
+                            spin_prio = has_prio ? std::max(spin_prio, p) : p;
+                            has_prio = true;
+                        }
+                        if (!has_prio)
+                        {
+                            for (const TransitionId tid : probe.probe_transitions)
+                            {
+                                if (!tid.is_valid() || tid.index() >= net.num_transitions() ||
+                                    net.transition(tid).core != core)
+                                {
+                                    continue;
+                                }
+                                const int p = job_clock_core ? net.transition(tid).priority
+                                                             : rule.effective_priority(context, tid.index());
+                                spin_prio = has_prio ? std::max(spin_prio, p) : p;
+                                has_prio = true;
+                            }
+                        }
+                        if (!has_prio)
+                        {
+                            spin_prio = min_running_prio;
+                        }
+
+                        TransitionSet enabled_acqs;
+                        for (const TransitionId acq : span.acquire_transitions)
+                        {
+                            if (!acq.is_valid())
+                            {
+                                continue;
+                            }
+                            const auto found =
+                                std::find_if(sorted.begin(), sorted.end(), [&](const ScoredTransition &st) {
+                                    return st.t == acq.index();
+                                });
+                            if (found == sorted.end())
+                            {
+                                continue;
+                            }
+                            bool consumes_marked_wp = (span.wait_places.size() == 1);
+                            if (!consumes_marked_wp)
+                            {
+                                for (const PlaceId wp : marked_wps)
+                                {
+                                    if (net.pre_weight(wp, acq) > 0)
+                                    {
+                                        consumes_marked_wp = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (consumes_marked_wp)
+                            {
+                                enabled_acqs.push_back(acq.index());
+                            }
+                        }
+                        std::sort(enabled_acqs.begin(), enabled_acqs.end());
+                        enabled_acqs.erase(std::unique(enabled_acqs.begin(), enabled_acqs.end()), enabled_acqs.end());
+
+                        // Count spinning multiplicity across marked wait places whose acquire
+                        // transition is currently disabled (lock held remotely).
+                        std::size_t spin_tokens = 0;
+                        if (enabled_acqs.empty())
+                        {
+                            for (const PlaceId wp : marked_wps)
+                            {
+                                spin_tokens += static_cast<std::size_t>(marking[wp.index()]);
+                            }
+                        }
+                        else if (marked_wps.size() > 1)
+                        {
+                            for (const PlaceId wp : marked_wps)
+                            {
+                                bool wp_has_enabled_acq = false;
+                                for (const std::size_t acq_t : enabled_acqs)
+                                {
+                                    if (net.pre_weight(wp, TransitionId{acq_t}) > 0)
+                                    {
+                                        wp_has_enabled_acq = true;
+                                        break;
+                                    }
+                                }
+                                if (!wp_has_enabled_acq)
+                                {
+                                    spin_tokens += static_cast<std::size_t>(marking[wp.index()]);
+                                }
+                            }
+                        }
+
+                        wait_candidates.push_back(WaitSpanCandidate{already_on_core, entered_from_core, acq_in_running,
+                                                                    spin_prio, spin_tokens, std::move(enabled_acqs)});
+                    });
+                }
+
+                std::stable_sort(wait_candidates.begin(), wait_candidates.end(),
+                                 [](const WaitSpanCandidate &a, const WaitSpanCandidate &b) {
+                                     if (a.already_on_core != b.already_on_core)
+                                     {
+                                         return a.already_on_core;
+                                     }
+                                     return a.spin_prio > b.spin_prio;
+                                 });
+
+                for (const WaitSpanCandidate &wc : wait_candidates)
+                {
+                    // Guard: if all `cap_sz` slots are already occupied by strictly
+                    // higher-priority running transitions, a waiting task that did not
+                    // just enter from `core` cannot hijack a running task.
+                    if (running_on_core_count >= cap_sz && !wc.entered_from_core && !wc.acq_in_running &&
+                        wc.spin_prio < min_running_prio)
                     {
                         continue;
                     }
-                    bool acq_enabled = false;
-                    for (const TransitionId acq : probe.spin_acquire_transitions)
+                    if (!wc.already_on_core)
                     {
-                        const auto found = std::find_if(sorted.begin(), sorted.end(), [&](const ScoredTransition &st) {
-                            return st.t == acq.index();
-                        });
-                        if (found != sorted.end())
+                        // Unadmitted waiters cannot preempt non-preemptible `locked_keep`
+                        // transitions or beat `>= cap_sz` strictly higher-priority ready tasks.
+                        if (locked_keep.size() + spin_occupied_slots >= cap_sz)
                         {
-                            acq_enabled = true;
-                            locked_keep.push_back(acq.index());
+                            continue;
+                        }
+                        std::size_t strictly_higher_ready = 0;
+                        for (const ScoredTransition &st : sorted)
+                        {
+                            if (st.prio > wc.spin_prio && !contains(wc.enabled_acqs, st.t))
+                            {
+                                ++strictly_higher_ready;
+                            }
+                        }
+                        if (strictly_higher_ready + spin_occupied_slots >= cap_sz)
+                        {
+                            continue;
                         }
                     }
-                    if (!acq_enabled)
+
+                    if (wc.already_on_core)
                     {
-                        ++spin_occupied_slots;
+                        for (const std::size_t acq_t : wc.enabled_acqs)
+                        {
+                            if (std::find(locked_keep.begin(), locked_keep.end(), acq_t) == locked_keep.end())
+                            {
+                                locked_keep.push_back(acq_t);
+                            }
+                        }
+                    }
+                    if (wc.spin_tokens > 0)
+                    {
+                        if (wc.already_on_core)
+                        {
+                            spin_occupied_slots = std::min(cap_sz, spin_occupied_slots + wc.spin_tokens);
+                        }
+                        else
+                        {
+                            const std::size_t avail = cap_sz > locked_keep.size() + spin_occupied_slots
+                                                          ? cap_sz - locked_keep.size() - spin_occupied_slots
+                                                          : 0;
+                            spin_occupied_slots += std::min(wc.spin_tokens, avail);
+                        }
                     }
                 }
             }
 
+            // Compute remaining schedulable capacity AFTER busy-spinning occupancy FIRST,
+            // then cap `locked_keep` to `effective_capacity` so active + spinning <= capacity.
+            const std::size_t effective_capacity = cap_sz > spin_occupied_slots ? cap_sz - spin_occupied_slots : 0;
+
             std::sort(locked_keep.begin(), locked_keep.end());
             locked_keep.erase(std::unique(locked_keep.begin(), locked_keep.end()), locked_keep.end());
-            const std::size_t cap_sz = static_cast<std::size_t>(capacity);
-            if (locked_keep.size() > cap_sz)
+            if (locked_keep.size() > effective_capacity)
             {
-                // Preserve highest-priority order if locked_keep exceeds core parallelism.
+                // Preserve highest-priority order when locked transitions exceed effective capacity.
                 TransitionSet capped;
-                capped.reserve(cap_sz);
+                capped.reserve(effective_capacity);
                 for (const ScoredTransition &st : sorted)
                 {
                     if (contains(locked_keep, st.t))
                     {
-                        capped.push_back(st.t);
-                        if (capped.size() == cap_sz)
+                        if (capped.size() == effective_capacity)
                         {
                             break;
                         }
+                        capped.push_back(st.t);
                     }
                 }
                 std::sort(capped.begin(), capped.end());
                 locked_keep = std::move(capped);
             }
-
-            const std::size_t effective_capacity = static_cast<std::size_t>(capacity) > spin_occupied_slots
-                                                       ? static_cast<std::size_t>(capacity) - spin_occupied_slots
-                                                       : 0;
 
             TransitionSet keep = locked_keep;
             std::vector<ScoredTransition> candidates;
@@ -418,12 +774,34 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
                 std::vector<TransitionSet> tie_choices;
                 if (rule.tie_mode() == petri::TieMode::Fifo)
                 {
-                    // Three-tier FIFO tie preference at cutoff priority:
-                    //   1. Currently running transitions (works for both single-core and multi-core)
-                    //   2. Already-admitted jobs (past entry_place or positive prior progress)
-                    //   3. Queued/newly arrived jobs
+                    // Exact monotone four-bucket FIFO tie preference at cutoff priority:
+                    //   Tier 1 (`running_cutoff`): currently running transitions
+                    //   Tier 2 (`def_admitted`):   definitely admitted (past entry or min_Z h > 0)
+                    //   Mixed  (`poss_admitted`):  mixed source zone (min_Z h == 0 < max_Z h);
+                    //                              concretely Tier 2 when h > 0, Tier 3 when h == 0
+                    //   Tier 3 (`other_cutoff`):   queued / newly arrived (h == 0 or no probe)
+                    //
+                    // Soundness & monotonicity proof:
+                    // Taking the union of exact concrete 3-tier FIFO selections over every
+                    // concrete positive-progress subset S <= poss_admitted yields:
+                    //   - |R| >= need:                C(R, need)
+                    //   - |R| < need, |D| >= rest:    R u C(D u P, rest)
+                    //   - |R| < need, |D| < rest:
+                    //       (if |D| + |P| >= rest: R u C(D u P, rest))
+                    //       u (R u D u C(P u O, rest - |D|))
+                    // For any zone inclusion Z1 <= Z2, transitions can only migrate D -> P
+                    // or O -> P; every concrete realization S1 <= P1 maps to
+                    // S2 = (D1 \ D2) u S1 <= P2 with identical Tiers 2 and 3, proving
+                    // Z1 <= Z2 => branches(Z1) <= branches(Z2).
+                    //
+                    // Limitation / future extension:
+                    // Closed DBMs lack strict `<` bounds, so the `h > 0` sub-regime cannot
+                    // tighten `0 < h_t` directly on the branch zone; adding strict DBM
+                    // inequality bits will allow attaching exact `h_t == 0` vs `h_t > 0`
+                    // zone splits alongside each cutoff branch.
                     std::vector<std::size_t> running_cutoff;
-                    std::vector<std::size_t> admitted_cutoff;
+                    std::vector<std::size_t> def_admitted;
+                    std::vector<std::size_t> poss_admitted;
                     std::vector<std::size_t> other_cutoff;
                     for (const std::size_t t : tied)
                     {
@@ -432,10 +810,14 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
                             running_cutoff.push_back(t);
                             continue;
                         }
-                        const std::optional<bool> admitted = rule.job_admitted(context, t);
-                        if (admitted.has_value() && *admitted)
+                        const std::optional<AdmissionStatus> status = rule.job_admission_status(context, t);
+                        if (status.has_value() && *status == AdmissionStatus::DefinitelyAdmitted)
                         {
-                            admitted_cutoff.push_back(t);
+                            def_admitted.push_back(t);
+                        }
+                        else if (status.has_value() && *status == AdmissionStatus::PossiblyAdmitted)
+                        {
+                            poss_admitted.push_back(t);
                         }
                         else
                         {
@@ -446,32 +828,46 @@ std::vector<TransitionSet> priority_branches(const TransitionSet &struct_enabled
                     {
                         enumerate_combinations(running_cutoff, need, 0, current, tie_choices);
                     }
-                    else if (running_cutoff.size() + admitted_cutoff.size() >= need)
-                    {
-                        const std::size_t rest = need - running_cutoff.size();
-                        std::vector<TransitionSet> extra;
-                        enumerate_combinations(admitted_cutoff, rest, 0, current, extra);
-                        for (TransitionSet &subset : extra)
-                        {
-                            TransitionSet choice = running_cutoff;
-                            choice.insert(choice.end(), subset.begin(), subset.end());
-                            std::sort(choice.begin(), choice.end());
-                            tie_choices.push_back(std::move(choice));
-                        }
-                    }
                     else
                     {
-                        TransitionSet fixed = running_cutoff;
-                        fixed.insert(fixed.end(), admitted_cutoff.begin(), admitted_cutoff.end());
-                        const std::size_t rest = need - fixed.size();
-                        std::vector<TransitionSet> extra;
-                        enumerate_combinations(other_cutoff, rest, 0, current, extra);
-                        for (TransitionSet &subset : extra)
+                        const std::size_t rest = need - running_cutoff.size();
+                        if (def_admitted.size() + poss_admitted.size() >= rest)
                         {
-                            TransitionSet choice = fixed;
-                            choice.insert(choice.end(), subset.begin(), subset.end());
-                            std::sort(choice.begin(), choice.end());
-                            tie_choices.push_back(std::move(choice));
+                            std::vector<std::size_t> tier2_pool = def_admitted;
+                            tier2_pool.insert(tier2_pool.end(), poss_admitted.begin(), poss_admitted.end());
+                            std::sort(tier2_pool.begin(), tier2_pool.end());
+                            std::vector<TransitionSet> extra;
+                            enumerate_combinations(tier2_pool, rest, 0, current, extra);
+                            for (TransitionSet &subset : extra)
+                            {
+                                TransitionSet choice = running_cutoff;
+                                choice.insert(choice.end(), subset.begin(), subset.end());
+                                std::sort(choice.begin(), choice.end());
+                                tie_choices.push_back(std::move(choice));
+                            }
+                        }
+                        if (def_admitted.size() < rest)
+                        {
+                            TransitionSet fixed = running_cutoff;
+                            fixed.insert(fixed.end(), def_admitted.begin(), def_admitted.end());
+                            const std::size_t rem = rest - def_admitted.size();
+                            std::vector<std::size_t> tier3_pool = poss_admitted;
+                            tier3_pool.insert(tier3_pool.end(), other_cutoff.begin(), other_cutoff.end());
+                            std::sort(tier3_pool.begin(), tier3_pool.end());
+                            std::vector<TransitionSet> extra;
+                            enumerate_combinations(tier3_pool, rem, 0, current, extra);
+                            for (TransitionSet &subset : extra)
+                            {
+                                TransitionSet choice = fixed;
+                                choice.insert(choice.end(), subset.begin(), subset.end());
+                                std::sort(choice.begin(), choice.end());
+                                tie_choices.push_back(std::move(choice));
+                            }
+                        }
+                        if (tie_choices.size() > 1)
+                        {
+                            std::sort(tie_choices.begin(), tie_choices.end());
+                            tie_choices.erase(std::unique(tie_choices.begin(), tie_choices.end()), tie_choices.end());
                         }
                     }
                 }

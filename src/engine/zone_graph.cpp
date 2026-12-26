@@ -1,3 +1,9 @@
+// ============================================================================
+// Module: engine/zone_graph.cpp
+// Role:   Implementation of compact `ZoneGraph` vertex/edge storage and
+//         `StateClass` reconstruction with canonical-DBM invariant enforcement.
+// ============================================================================
+
 #include "engine/zone_graph.h"
 
 namespace ptpn::engine
@@ -11,15 +17,26 @@ SCVertex ZoneGraph::add_vertex(const StateClass &state)
 
 SCVertex ZoneGraph::add_compact_vertex(std::size_t id, std::uint32_t layout_id, const DBM &zone)
 {
+    // Preserve `vertex()`'s `canonical = true` invariant even if an external
+    // caller inserts a non-canonical DBM directly into `ZoneGraph`.
+    const DBM *stored = &zone;
+    DBM minimized_copy;
+    if (zone.size() > 0 && !zone.is_canonical())
+    {
+        minimized_copy = zone;
+        minimized_copy.minimize();
+        stored = &minimized_copy;
+    }
+
     const SCVertex v = vertices_.size();
-    const std::size_t dim = zone.size();
-    const int *zone_ptr = dim > 0 ? zone_arena_.allocate_copy(zone.raw_matrix().data(), dim * dim) : nullptr;
-    const bool frozen = !zone.frozen_clocks().empty();
+    const std::size_t dim = stored->size();
+    const int *zone_ptr = dim > 0 ? zone_arena_.allocate_copy(stored->raw_matrix().data(), dim * dim) : nullptr;
+    const bool frozen = !stored->frozen_clocks().empty();
     vertices_.push_back(CompactVertex{id, layout_id, static_cast<std::uint16_t>(dim),
                                       static_cast<std::uint16_t>(frozen ? 1 : 0), zone_ptr});
     if (frozen)
     {
-        frozen_clocks_by_vertex_.emplace(v, zone.frozen_clocks());
+        frozen_clocks_by_vertex_.emplace(v, stored->frozen_clocks());
     }
     out_edges_.emplace_back();
     return v;

@@ -1,3 +1,10 @@
+// ============================================================================
+// Module: engine/arena.h
+// Role:   Hash-consed `DiscreteLayoutTable` (interning markings, active sets,
+//         and clock layouts into 32-bit IDs) and bump-allocated `ZoneArena`
+//         slab storage for flattened DBM matrices inside `ZoneGraph`.
+// ============================================================================
+
 #ifndef PTPN_ENGINE_ARENA_H
 #define PTPN_ENGINE_ARENA_H
 

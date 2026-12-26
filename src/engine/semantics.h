@@ -1,3 +1,21 @@
+// ============================================================================
+// Module: engine/semantics.h
+// Role:   Abstract scheduling / firing-rule interface (`ISchedulerRule`),
+//         intrinsic static-priority P-TPN rule (`DefaultPtpnRule`), symbolic
+//         FIFO admission classification (`AdmissionStatus`), and core-parallel
+//         priority branching (`priority_branches`, `combine_core_choices`).
+// Invariants:
+//   - Per-core job-clock queries (`uses_release_clocks_on_core`,
+//     `uses_laxity_clocks_on_core`) default to the global flags for backwards
+//     compatibility and are overridden by heterogeneous/overlay rules so
+//     fixed-priority cores and ISRs never allocate unbounded job clocks.
+//   - `priority_branches` enforces:
+//       1) Non-suspendable Core-Lock Law (`T_NS`) & `NonPreemptive` stickiness,
+//       2) Structured per-span multicore SpinLock busy-occupancy without
+//          double-counting ISRs or hijacking higher-priority running tasks,
+//       3) Exact monotone four-bucket `TieMode::Fifo` cutoff branching.
+// ============================================================================
+
 #ifndef PTPN_ENGINE_SEMANTICS_H
 #define PTPN_ENGINE_SEMANTICS_H
 
@@ -19,6 +37,17 @@ enum class PreemptionMode
     Resume,        // Freeze execution clock on preemption; resume from frozen value
     Restart,       // Structural restart encoding
     NonPreemptive, // No preemption
+};
+
+/// Symbolic job-admission classification used by `TieMode::Fifo` cutoff
+/// tie-breaking. Distinguishes definite admission (token past entry or
+/// `min_Z h_t > 0`) from mixed zones (`min_Z h_t == 0 < max_Z h_t`) so branch
+/// enumeration stays sound and monotone under zone inclusion (`Z1 <= Z2`).
+enum class AdmissionStatus
+{
+    NotAdmitted,        // Token at entry and h_t == 0 across the entire source zone
+    PossiblyAdmitted,   // Mixed source zone containing both h_t == 0 and h_t > 0 valuations
+    DefinitelyAdmitted, // Token past entry, or h_t > 0 across the entire source zone
 };
 
 struct BranchConstraint
@@ -109,6 +138,13 @@ class ISchedulerRule
         tie_ = mode;
     }
 
+    /// Returns the symbolic admission status of `transition` for `TieMode::Fifo`
+    /// tie preference, or `std::nullopt` when no probe metadata covers it.
+    [[nodiscard]] virtual std::optional<AdmissionStatus> job_admission_status(const PolicyContext &context,
+                                                                              std::size_t transition) const;
+
+    /// Backwards-compatible boolean admission query; returns `true` iff
+    /// `job_admission_status` returns `AdmissionStatus::DefinitelyAdmitted`.
     [[nodiscard]] std::optional<bool> job_admitted(const PolicyContext &context, std::size_t transition) const;
 
     virtual bool uses_release_clocks() const
@@ -119,6 +155,27 @@ class ISchedulerRule
     virtual bool uses_laxity_clocks() const
     {
         return false;
+    }
+
+    /// Returns true if `core` requires per-job `ClockKind::Release` clocks for
+    /// scheduling. Heterogeneous and overlay rules override this so fixed-priority
+    /// cores and ISRs do not allocate unbounded release clocks.
+    [[nodiscard]] virtual bool uses_release_clocks_on_core(int /*core*/) const
+    {
+        return uses_release_clocks();
+    }
+
+    /// Returns true if `core` requires per-job `ClockKind::Laxity` clocks for
+    /// scheduling. Heterogeneous and overlay rules override this so non-LLF cores
+    /// and ISRs do not allocate laxity clocks.
+    [[nodiscard]] virtual bool uses_laxity_clocks_on_core(int /*core*/) const
+    {
+        return uses_laxity_clocks();
+    }
+
+    [[nodiscard]] bool uses_job_clocks_on_core(int core) const
+    {
+        return uses_release_clocks_on_core(core) || uses_laxity_clocks_on_core(core);
     }
 
     virtual bool supports_completion_observation() const
@@ -133,6 +190,16 @@ class ISchedulerRule
 
     virtual std::vector<PolicyBranch> branches(const TransitionSet &struct_enabled, const petri::Net &net,
                                                const PolicyContext &context) const;
+
+    /// Optional firing-order gate evaluated on the post-guard DBM `fired` before
+    /// `Net::fire()` executes. Allows dynamic job-clock schedulers (EDF/FIFO/LLF)
+    /// to enforce synchronous boundary ordering (`t = T_i^-` urgent completion
+    /// before `t = T_i^+` next-job release) without suppressing genuine overruns.
+    [[nodiscard]] virtual bool allow_fire(const StateClass & /*elapsed*/, const DBM & /*fired*/,
+                                          std::size_t /*transition*/, const petri::Net & /*net*/) const
+    {
+        return true;
+    }
 
     virtual void on_transition_fired(const StateClass & /*source*/, std::size_t /*transition*/,
                                      const petri::Net & /*net*/) const

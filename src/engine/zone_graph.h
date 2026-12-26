@@ -1,3 +1,16 @@
+// ============================================================================
+// Module: engine/zone_graph.h
+// Role:   Compact symbolic State-Class Graph (SCG) storing deduplicated
+//         `DiscreteLayout`s, canonical DBM matrices in a bump-allocated
+//         `ZoneArena`, frozen-stopwatch index lists, and `FiringEdge` adjacency.
+// Invariants:
+//   - Every non-empty DBM matrix stored in `zone_arena_` is minimized
+//     (canonical), so `ZoneGraph::vertex(v)` safely reconstructs `DBM::from_raw`
+//     with `canonical = true`.
+//   - `frozen_clocks_by_vertex_` records exact sorted frozen clock indices for
+//     every vertex whose zone has frozen stopwatches (`has_frozen == 1`).
+// ============================================================================
+
 #ifndef PTPN_ENGINE_ZONE_GRAPH_H
 #define PTPN_ENGINE_ZONE_GRAPH_H
 
@@ -34,7 +47,11 @@ struct CompactVertex
 class ZoneGraph
 {
   public:
+    /// Interns `state`'s discrete layout and appends a vertex (canonicalizing
+    /// `state.zone` first if needed).
     SCVertex add_vertex(const StateClass &state);
+    /// Appends a vertex referencing pre-interned `layout_id`; minimizes a copy
+    /// of `zone` whenever `!zone.is_canonical()` to preserve canonical storage.
     SCVertex add_compact_vertex(std::size_t id, std::uint32_t layout_id, const DBM &zone);
     void add_edge(SCVertex src, SCVertex tgt, const FiringEdge &weight);
     void clear();

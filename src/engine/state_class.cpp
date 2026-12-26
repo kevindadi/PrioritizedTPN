@@ -1,3 +1,10 @@
+// ============================================================================
+// Module: engine/state_class.cpp
+// Role:   Job-probe occupancy predicates, fallback observation-cap calculation,
+//         canonical clock-layout construction (including per-probe release /
+//         laxity masks for heterogeneous cores and ISRs), and StateClass hashing.
+// ============================================================================
+
 #include "engine/state_class.h"
 
 #include <algorithm>
@@ -43,6 +50,22 @@ bool probe_in_flight(const JobClockProbe &probe, std::span<const int> marking)
             }
         }
         return false;
+    }
+    if (probe.in_flight_places.empty())
+    {
+        if (probe.entry_place.is_valid() && probe.entry_place.index() < marking.size() &&
+            marking[probe.entry_place.index()] > 0)
+        {
+            return true;
+        }
+        for (const PlaceId p : probe.entry_places)
+        {
+            if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0)
+            {
+                return true;
+            }
+        }
+        return probe_admitted(probe, marking);
     }
     for (const PlaceId p : probe.in_flight_places)
     {
@@ -124,12 +147,54 @@ const char *clock_kind_label(ClockKind kind) noexcept
 void build_clock_layout(StateClass &state, std::size_t num_transitions, std::span<const JobClockProbe> probes,
                         bool keep_suspension_clocks, bool include_release_clocks, bool include_laxity_clocks,
                         std::size_t release_focus, std::span<const std::size_t> observer_transitions,
-                        std::uint8_t observer_phase)
+                        std::uint8_t observer_phase, std::span<const char> release_probe_mask,
+                        std::span<const char> laxity_probe_mask)
 {
+    const auto release_enabled_for = [&](std::size_t ordinal) -> bool {
+        if (!include_release_clocks)
+        {
+            return false;
+        }
+        if (release_focus != NO_TASK && ordinal != release_focus)
+        {
+            return false;
+        }
+        if (!release_probe_mask.empty())
+        {
+            return ordinal < release_probe_mask.size() && release_probe_mask[ordinal] != 0;
+        }
+        return true;
+    };
+    const auto laxity_enabled_for = [&](std::size_t ordinal) -> bool {
+        if (!include_laxity_clocks)
+        {
+            return false;
+        }
+        if (!laxity_probe_mask.empty())
+        {
+            return ordinal < laxity_probe_mask.size() && laxity_probe_mask[ordinal] != 0;
+        }
+        return true;
+    };
+
     if (include_release_clocks && include_laxity_clocks)
     {
-        throw std::invalid_argument("a state class cannot track release and laxity clocks simultaneously");
+        // Legacy unmasked call or overlapping per-probe masks cannot assign both
+        // a Release and a Laxity clock to the same task.
+        bool conflict = release_probe_mask.empty() || laxity_probe_mask.empty();
+        for (std::size_t ordinal = 0; !conflict && ordinal < probes.size(); ++ordinal)
+        {
+            if (release_enabled_for(ordinal) && laxity_enabled_for(ordinal))
+            {
+                conflict = true;
+            }
+        }
+        if (conflict)
+        {
+            throw std::invalid_argument("a state class cannot track release and laxity clocks simultaneously");
+        }
     }
+
     state.clock_vars.clear();
     state.clock_vars.push_back({ClockKind::Zero, NO_TRANSITION, NO_TASK});
     state.exec_clock_of_transition.assign(num_transitions, -1);
@@ -137,25 +202,33 @@ void build_clock_layout(StateClass &state, std::size_t num_transitions, std::spa
     state.release_clock_of_task.clear();
     state.laxity_clock_of_task.clear();
 
-    if (include_release_clocks || include_laxity_clocks)
+    if (include_release_clocks)
     {
-        const ClockKind kind = include_laxity_clocks ? ClockKind::Laxity : ClockKind::Release;
-        std::vector<int> &clock_of_task =
-            include_laxity_clocks ? state.laxity_clock_of_task : state.release_clock_of_task;
-        clock_of_task.assign(probes.size(), -1);
+        state.release_clock_of_task.assign(probes.size(), -1);
         for (std::size_t ordinal = 0; ordinal < probes.size(); ++ordinal)
         {
-            if (kind == ClockKind::Release && release_focus != NO_TASK && ordinal != release_focus)
-            {
-                continue;
-            }
-            if (!probe_in_flight(probes[ordinal], state.marking))
+            if (!release_enabled_for(ordinal) || !probe_in_flight(probes[ordinal], state.marking))
             {
                 continue;
             }
             const int clock_idx = static_cast<int>(state.clock_vars.size());
-            state.clock_vars.push_back({kind, NO_TRANSITION, ordinal});
-            clock_of_task[ordinal] = clock_idx;
+            state.clock_vars.push_back({ClockKind::Release, NO_TRANSITION, ordinal});
+            state.release_clock_of_task[ordinal] = clock_idx;
+        }
+    }
+
+    if (include_laxity_clocks)
+    {
+        state.laxity_clock_of_task.assign(probes.size(), -1);
+        for (std::size_t ordinal = 0; ordinal < probes.size(); ++ordinal)
+        {
+            if (!laxity_enabled_for(ordinal) || !probe_in_flight(probes[ordinal], state.marking))
+            {
+                continue;
+            }
+            const int clock_idx = static_cast<int>(state.clock_vars.size());
+            state.clock_vars.push_back({ClockKind::Laxity, NO_TRANSITION, ordinal});
+            state.laxity_clock_of_task[ordinal] = clock_idx;
         }
     }
 
@@ -235,6 +308,10 @@ std::size_t hash_state_class(const StateClass &state) noexcept
         hash_combine(seed, static_cast<std::size_t>(static_cast<long long>(index) + 1));
     }
     hash_combine(seed, static_cast<std::size_t>(state.observer_phase));
+    for (std::size_t frozen : state.zone.frozen_clocks())
+    {
+        hash_combine(seed, size_hash(frozen));
+    }
     for (int value : state.zone.raw_matrix())
     {
         hash_combine(seed, int_hash(value));

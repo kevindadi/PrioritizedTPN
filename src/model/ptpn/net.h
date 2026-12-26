@@ -1,3 +1,26 @@
+// =============================================================================
+// file: src/model/ptpn/net.h
+// Pure mathematical Priority Time Petri Net (PTPN) model and batch builder.
+//
+// Formal Structure:
+//   N = (P, T, Pre, Post, I, Pr, Core, T_S, M_0, Cap, Tie) where:
+//     - P, T are finite place and transition sets indexed by PlaceId / TransitionId.
+//     - Pre, Post are sparse weighted incidence matrices stored in sorted CSR spans.
+//     - I(t) is a validated `TimeInterval` (static firing interval).
+//     - Pr(t) is an integer priority (larger value = higher priority).
+//     - Core(t) binds t to either a real execution core (`core >= 0`, finite
+//       positive parallelism >= 1) or the unlimited control core (`kControlCore = -1`).
+//     - T_S / T_NS partitions transitions into suspendable vs non-suspendable.
+//
+// Core Model Invariants:
+//   - Real core parallelism (`core_id >= 0`) MUST be strictly positive (`>= 1`);
+//     `parallelism <= 0` is reserved exclusively for `core_id < 0` (`kControlCore`),
+//     preventing real cores from accidentally taking the unlimited-concurrency
+//     branch in `priority_branches()`.
+//   - `Net::fire()` clamps post-place token counts to `place.capacity` for bounded
+//     reachability exploration; non-saturating overflows (`saturate == false`) are
+//     reported via `non_sat_overflows`.
+// =============================================================================
 #ifndef PTPN_MODEL_PTPN_NET_H
 #define PTPN_MODEL_PTPN_NET_H
 
@@ -63,9 +86,9 @@ struct ArcSpec
 
 using Marking = std::vector<int>;
 
-// Pure mathematical Priority Time Petri Net (zero TDG or lowering metadata).
-// Sparse Pre/Post adjacency is stored in contiguous CSR spans for fast firing
-// and minimal memory footprint.
+/// Pure mathematical Priority Time Petri Net (zero TDG or lowering metadata).
+/// Sparse Pre/Post adjacency is stored in contiguous CSR spans for fast firing
+/// and minimal memory footprint.
 class Net
 {
   public:
@@ -78,6 +101,8 @@ class Net
     TransitionId add_transition(std::string name, const TimeInterval &interval = TimeInterval(),
                                 int priority = kInfTime, int core = kControlCore, bool suspendable = false);
 
+    /// Attaches a synthetic preemption-recovery transition of fixed cost `delta`
+    /// (`0 < delta < kInfTime`) to `target_transition`.
     TransitionId add_recovery_transition(std::string name, std::size_t target_transition, int delta, int priority,
                                          int core);
 
@@ -91,7 +116,13 @@ class Net
     void set_initial_marking(PlaceId place, int tokens);
 
     void set_suspendable(TransitionId transition, bool suspendable);
+
+    /// Configures the execution slot parallelism of `core_id`.
+    /// Invariant: real cores (`core_id >= 0`) must have strictly positive
+    /// parallelism (`>= 1`); throws `std::invalid_argument` if `core_id >= 0 && parallelism <= 0`
+    /// so a real core can never silently enter the unlimited `kControlCore` path.
     void set_core_parallelism(int core_id, int parallelism);
+
     void set_tie_mode(TieMode mode) noexcept
     {
         tie_mode_ = mode;
@@ -133,6 +164,8 @@ class Net
     [[nodiscard]] int pre_weight(PlaceId place, TransitionId transition) const;
     [[nodiscard]] int post_weight(TransitionId transition, PlaceId place) const;
 
+    /// Returns the slot capacity for `core_id`: `0` (unlimited) for `core_id < 0`
+    /// (`kControlCore`), or the configured positive parallelism (default `1`) for `core_id >= 0`.
     [[nodiscard]] int parallelism_of_core(int core_id) const noexcept;
     [[nodiscard]] const std::unordered_map<int, int> &core_parallelism() const noexcept
     {
@@ -144,9 +177,15 @@ class Net
         return tie_mode_;
     }
 
+    /// Returns true if any transition in this net has an open static firing interval
+    /// endpoint (`t.time_interval.has_open_endpoint()`). Downstream verifiers inspect
+    /// this flag to detect models subject to closed-integer DBM endpoint contraction.
+    [[nodiscard]] bool has_open_intervals() const noexcept;
+
     // --- Pure Operational Semantics ----------------------------------------
 
     /// Returns true if all pre-arcs of `transition` are satisfied by `marking`.
+    /// Synthetic recovery transitions are never structurally enabled by tokens alone.
     [[nodiscard]] bool is_enabled(std::span<const int> marking, TransitionId transition) const;
 
     /// Returns true if `candidate` remains persistently enabled across firing `fired`
@@ -155,12 +194,20 @@ class Net
     [[nodiscard]] bool is_persistently_enabled(std::span<const int> marking, TransitionId fired,
                                                TransitionId candidate) const;
 
-    /// Fires `transition` on `marking`, clamping places at `capacity`.
-    /// Places that overflow with `saturate == false` are recorded in `non_sat_overflows`.
+    /// Fires `transition` on `marking`, updating `next = marking - Pre(., t) + Post(t, .)`.
+    ///
+    /// Capacity-clamping semantics:
+    ///   - Whenever a post-place `p` has a finite `capacity != kInfTime` and `next[p] > p.capacity`,
+    ///     `next[p]` is clamped to `p.capacity` so symbolic reachability exploration stays bounded.
+    ///   - If `p.saturate == true`, clamping is part of the intended saturating-place semantics.
+    ///   - If `p.saturate == false`, clamping is only a bounded-exploration projection; every such
+    ///     overflowing place is appended to `non_sat_overflows` (when non-null) so verifiers can
+    ///     flag a non-saturating overflow hazard.
     [[nodiscard]] Marking fire(std::span<const int> marking, TransitionId transition,
                                std::vector<PlaceId> *non_sat_overflows = nullptr) const;
 
-    /// Checks consistency of initial marking length and transition time intervals.
+    /// Checks structural invariants: initial marking length, transition time interval
+    /// validity, and positive parallelism for all configured real cores (`core_id >= 0`).
     [[nodiscard]] bool verify_structure() const;
     [[nodiscard]] std::string to_string() const;
 
@@ -188,7 +235,7 @@ class Net
     TieMode tie_mode_ = TieMode::Fifo;
 };
 
-// Batch assembler for constructing a Net without intermediate CSR rebuilds.
+/// Batch assembler for constructing a `Net` without intermediate CSR rebuilds.
 class NetBuilder
 {
   public:
@@ -205,6 +252,9 @@ class NetBuilder
     void add_post_arc(TransitionId transition, PlaceId place, int weight = 1);
     void set_initial_marking(PlaceId place, int tokens);
     void set_suspendable(TransitionId transition, bool suspendable);
+
+    /// Configures execution slot parallelism for `core_id`.
+    /// Throws `std::invalid_argument` if `core_id >= 0 && parallelism <= 0`.
     void set_core_parallelism(int core_id, int parallelism);
     void set_tie_mode(TieMode mode) noexcept;
 
