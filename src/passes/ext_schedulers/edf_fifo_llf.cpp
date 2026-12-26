@@ -1,8 +1,43 @@
+// ============================================================================
+// Module: passes/ext_schedulers/edf_fifo_llf.cpp
+// Role:   Implements `EdfRule`, `FifoRule`, and `LlfRule` symbolic branch
+//         selection, synchronous exact-boundary firing-order gating
+//         (`allow_fire`), and single-job-in-flight overlap rejection
+//         (`on_transition_fired`).
+// Key Formal Invariants:
+//   1. Exact-boundary `R_i == T_i` ordering (`allow_release_fire`): suppresses a
+//      job-releasing transition ONLY when the target task is already in flight
+//      AND has an active completion transition `c` pinned to its exact upper
+//      bound (`h_c == latest`) in the post-guard DBM `fired`. Genuine overruns
+//      (`h_c < latest` or suspended `c`) remain enabled so `on_transition_fired`
+//      cleanly detects and rejects overlapping releases.
+//   2. Control-transition max-priority filtering (`partition_enabled_transitions`):
+//      control transitions (`core < 0`) are filtered per negative core to those
+//      attaining maximum static priority, matching `engine::priority_branches`
+//      and `CompositeCoreSchedulerRule`.
+//   3. `TieMode::Fifo` point-tie stickiness (`EdfRule`, `LlfRule`): skips
+//      preemption of an already-running candidate `r` by `cand` when the zone
+//      entails an exact point tie (`D_r - r_r == D_c - r_c` for EDF; `chi_r ==
+//      chi_c` for LLF). Monotone under zone inclusion `Z1 <= Z2` because any
+//      superset zone `Z2` cannot introduce a tighter point equality than `Z1`.
+//      Strict `<` tie-breaking over non-point mixed zones requires strict DBM
+//      inequality bits (left as future work).
+//   4. Local-event discrete LLF compositionality (`LlfRule::branches`):
+//      re-evaluates LLF on `core` ONLY when `core` experiences a local
+//      scheduling event (`fired_core == core` or `core`'s structurally enabled
+//      task transition set changed from `source_state`). Remote-core firings
+//      never perturb `core`'s active task, avoiding continuous-time Zeno
+//      thrashing and preserving soundness of `--reduction cone` / `screen`.
+//      (Oh-Yang MLLF extension: add `chi_o - chi_c <= 0` invariants in
+//      `StateClassExplorer::time_elapse()` plus synthetic switch events at `t*`.)
+// ============================================================================
+
 #include "passes/ext_schedulers/edf_fifo_llf.h"
 
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,13 +52,124 @@ namespace ptpn::passes::ext
 namespace
 {
 
+/// Returns true if firing `transition` at `marking` completes a full entry
+/// barrier for `task` (always true for single-entry tasks; for conjunctive
+/// AND-join tasks, true iff every entry place will be marked after firing).
+bool transition_completes_entry_release(const lower::TaskTrace &task, std::span<const int> marking,
+                                        std::size_t transition, const petri::Net &net)
+{
+    if (task.entry_places.size() <= 1)
+    {
+        return true;
+    }
+    for (const PlaceId ep : task.entry_places)
+    {
+        if (!ep.is_valid())
+        {
+            return false;
+        }
+        const int cur = ep.index() < marking.size() ? marking[ep.index()] : 0;
+        const int post = net.post_weight(TransitionId{transition}, ep);
+        if (cur + post <= 0)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Returns true iff `task` has an active completion transition `c != firing_transition`
+/// currently in `elapsed.priority_enabled` whose execution clock is pinned to its exact
+/// upper bound `latest` in the post-guard DBM `fired`.
+bool has_pinned_urgent_completion(const lower::TaskTrace &task, const engine::StateClass &elapsed,
+                                  const engine::DBM &fired, std::size_t firing_transition, const petri::Net &net)
+{
+    for (const TransitionId c : task.completion_transitions)
+    {
+        if (!c.is_valid() || c.index() == firing_transition || c.index() >= net.num_transitions())
+        {
+            continue;
+        }
+        if (!engine::contains(elapsed.priority_enabled, c.index()))
+        {
+            continue;
+        }
+        const int latest = net.transition(c).time_interval.effective_latest();
+        if (latest == kInfTime || latest == engine::INF_TIME)
+        {
+            continue;
+        }
+        const int c_idx = elapsed.exec_index(c.index());
+        if (c_idx <= 0 || static_cast<std::size_t>(c_idx) >= fired.size())
+        {
+            continue;
+        }
+        const std::size_t ci = static_cast<std::size_t>(c_idx);
+        if (fired.get_constraint(ci, 0) == latest && fired.get_constraint(0, ci) == -latest)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Synchronous exact-boundary `R_i == T_i` firing-order gate shared by EDF, FIFO,
+/// and LLF. Suppresses the spurious `t = T_i^+` release-before-`t = T_i^-` urgent
+/// completion interleaving while leaving genuine job overruns (`h_c < latest` or
+/// suspended `c`) enabled for clean detection by `on_transition_fired`.
+bool allow_release_fire(const std::vector<lower::TaskTrace> &tasks,
+                        const std::vector<int> &task_of_release_transition, const engine::StateClass &elapsed,
+                        const engine::DBM &fired, std::size_t transition, const petri::Net &net)
+{
+    const int rt = transition < task_of_release_transition.size() ? task_of_release_transition[transition] : -1;
+    if (rt >= 0 && rt < static_cast<int>(tasks.size()))
+    {
+        const lower::TaskTrace &task = tasks[static_cast<std::size_t>(rt)];
+        if (task_is_in_flight(task, elapsed.marking) &&
+            transition_completes_entry_release(task, elapsed.marking, transition, net) &&
+            has_pinned_urgent_completion(task, elapsed, fired, transition, net))
+        {
+            return false;
+        }
+    }
+    if (transition >= net.num_transitions())
+    {
+        return true;
+    }
+    for (const petri::PlaceArc &arc : net.post_arcs(TransitionId{transition}))
+    {
+        for (const lower::TaskTrace &task : tasks)
+        {
+            const bool posts_to_entry = !task.entry_places.empty()
+                                            ? std::find(task.entry_places.begin(), task.entry_places.end(),
+                                                        arc.place) != task.entry_places.end()
+                                            : (arc.place == task.entry_place);
+            if (!posts_to_entry)
+            {
+                continue;
+            }
+            const bool is_own_completion =
+                std::find(task.completion_transitions.begin(), task.completion_transitions.end(),
+                          TransitionId{transition}) != task.completion_transitions.end();
+            if (!is_own_completion && task_is_in_flight(task, elapsed.marking) &&
+                transition_completes_entry_release(task, elapsed.marking, transition, net) &&
+                has_pinned_urgent_completion(task, elapsed, fired, transition, net))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 void check_release_or_entry_overlap(const char *label, const std::vector<lower::TaskTrace> &tasks,
                                     const std::vector<int> &task_of_release_transition,
                                     const engine::StateClass &source, std::size_t transition, const petri::Net &net)
 {
     const int rt = transition < task_of_release_transition.size() ? task_of_release_transition[transition] : -1;
     if (rt >= 0 && rt < static_cast<int>(tasks.size()) &&
-        task_is_in_flight(tasks[static_cast<std::size_t>(rt)], source.marking))
+        task_is_in_flight(tasks[static_cast<std::size_t>(rt)], source.marking) &&
+        transition_completes_entry_release(tasks[static_cast<std::size_t>(rt)], source.marking, transition, net))
     {
         throw UnsupportedClassError(std::string(label) + " job layout is ambiguous: task '" +
                                         tasks[static_cast<std::size_t>(rt)].name +
@@ -49,7 +195,8 @@ void check_release_or_entry_overlap(const char *label, const std::vector<lower::
             const bool is_own_completion =
                 std::find(task.completion_transitions.begin(), task.completion_transitions.end(),
                           TransitionId{transition}) != task.completion_transitions.end();
-            if (!is_own_completion && task_is_in_flight(task, source.marking))
+            if (!is_own_completion && task_is_in_flight(task, source.marking) &&
+                transition_completes_entry_release(task, source.marking, transition, net))
             {
                 throw UnsupportedClassError(std::string(label) + " job layout is ambiguous: task '" + task.name +
                                                 "' received a new release while the previous job was still in flight",
@@ -79,6 +226,9 @@ bool has_enabled_suspend_step(const lower::TaskTrace &task, const petri::Net &ne
     return false;
 }
 
+/// Partitions `struct_enabled` into max-priority-filtered control transitions
+/// (`core < 0`, matching `engine::priority_branches` for `capacity <= 0`) and
+/// per-task real-core transitions.
 void partition_enabled_transitions(const engine::TransitionSet &struct_enabled, const petri::Net &net,
                                    const std::vector<lower::TaskTrace> &tasks,
                                    const std::vector<int> &task_of_transition,
@@ -86,6 +236,7 @@ void partition_enabled_transitions(const engine::TransitionSet &struct_enabled, 
                                    const char *label, engine::TransitionSet &control,
                                    std::vector<engine::TransitionSet> &enabled_per_task)
 {
+    std::map<int, engine::TransitionSet> control_by_core;
     for (const std::size_t transition : struct_enabled)
     {
         const int core = net.transition(TransitionId{transition}).core;
@@ -102,7 +253,7 @@ void partition_enabled_transitions(const engine::TransitionSet &struct_enabled, 
                     continue;
                 }
             }
-            control.push_back(transition);
+            control_by_core[core].push_back(transition);
             continue;
         }
         const int ordinal = transition < task_of_transition.size() ? task_of_transition[transition] : -1;
@@ -113,6 +264,26 @@ void partition_enabled_transitions(const engine::TransitionSet &struct_enabled, 
         }
         enabled_per_task[static_cast<std::size_t>(ordinal)].push_back(transition);
     }
+
+    // Apply max-priority filtering to every negative (control) core group so custom
+    // priorities on non-collapsed Fork/Join control transitions match `DefaultPtpnRule`.
+    for (const auto &[ctrl_core, group] : control_by_core)
+    {
+        (void)ctrl_core;
+        int max_prio = std::numeric_limits<int>::min();
+        for (const std::size_t t : group)
+        {
+            max_prio = std::max(max_prio, net.transition(TransitionId{t}).priority);
+        }
+        for (const std::size_t t : group)
+        {
+            if (net.transition(TransitionId{t}).priority == max_prio)
+            {
+                control.push_back(t);
+            }
+        }
+    }
+    std::sort(control.begin(), control.end());
 }
 
 } // namespace
@@ -134,6 +305,12 @@ int EdfRule::effective_priority(const engine::PolicyContext & /*context*/, std::
 {
     throw std::logic_error("EDF does not have a scalar static priority; scheduling is represented by "
                            "release clocks and deadline-order branches");
+}
+
+bool EdfRule::allow_fire(const engine::StateClass &elapsed, const engine::DBM &fired, std::size_t transition,
+                         const petri::Net &net) const
+{
+    return allow_release_fire(tasks_, task_of_release_transition_, elapsed, fired, transition, net);
 }
 
 void EdfRule::on_transition_fired(const engine::StateClass &source, std::size_t transition, const petri::Net &net) const
@@ -244,6 +421,29 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet 
             choices_by_core[core].push_back(std::move(choice));
             continue;
         }
+        std::optional<std::size_t> running_task;
+        if (context.running != nullptr)
+        {
+            for (const std::size_t ordinal : candidates)
+            {
+                for (const std::size_t t : enabled_per_task[ordinal])
+                {
+                    if (engine::contains(*context.running, t))
+                    {
+                        running_task = ordinal;
+                        break;
+                    }
+                }
+                if (running_task.has_value())
+                {
+                    break;
+                }
+            }
+        }
+        const int run_clock = (tie_mode() == petri::TieMode::Fifo && running_task.has_value())
+                                  ? state.release_index(probe_ordinal[*running_task])
+                                  : -1;
+
         std::vector<engine::CoreChoice> choices;
         choices.reserve(candidates.size());
         for (const std::size_t candidate : candidates)
@@ -254,6 +454,29 @@ std::vector<engine::PolicyBranch> EdfRule::branches(const engine::TransitionSet 
             {
                 throw std::invalid_argument("EDF state is missing the release clock of in-flight task '" +
                                             task_name_or_ordinal(tasks_, candidate) + "'");
+            }
+
+            // `TieMode::Fifo` point-tie stickiness: if `running_task` and `candidate`
+            // have identical remaining deadlines everywhere in `state.zone`
+            // (`D_r - r_r == D_c - r_c`, i.e., `r_r - r_c == D_r - D_c`), keep the
+            // currently running task without spurious tie preemption.
+            // Sound & monotone under zone inclusion (`Z1 <= Z2`); strict `<` splitting
+            // over non-point mixed zones requires strict DBM inequality bits.
+            if (run_clock > 0 && candidate != *running_task)
+            {
+                const long long diff_rc = static_cast<long long>(tasks_[*running_task].deadline) -
+                                          static_cast<long long>(tasks_[candidate].deadline);
+                if (diff_rc > -static_cast<long long>(engine::INF_TIME) &&
+                    diff_rc < static_cast<long long>(engine::INF_TIME))
+                {
+                    const int d_rc = static_cast<int>(diff_rc);
+                    const std::size_t rc = static_cast<std::size_t>(run_clock);
+                    const std::size_t cc = static_cast<std::size_t>(candidate_clock);
+                    if (state.zone.get_constraint(rc, cc) == d_rc && state.zone.get_constraint(cc, rc) == -d_rc)
+                    {
+                        continue;
+                    }
+                }
             }
 
             // Exact O(k) feasibility check on canonical DBM: all new edges share target
@@ -331,6 +554,12 @@ int FifoRule::effective_priority(const engine::PolicyContext & /*context*/, std:
 {
     throw std::logic_error("FIFO does not have a scalar static priority; scheduling is represented by "
                            "release clocks and arrival-order branches");
+}
+
+bool FifoRule::allow_fire(const engine::StateClass &elapsed, const engine::DBM &fired, std::size_t transition,
+                          const petri::Net &net) const
+{
+    return allow_release_fire(tasks_, task_of_release_transition_, elapsed, fired, transition, net);
 }
 
 void FifoRule::on_transition_fired(const engine::StateClass &source, std::size_t transition,
@@ -548,6 +777,12 @@ int LlfRule::effective_priority(const engine::PolicyContext & /*context*/, std::
                            "represented by laxity clocks and maximum-chi branches");
 }
 
+bool LlfRule::allow_fire(const engine::StateClass &elapsed, const engine::DBM &fired, std::size_t transition,
+                         const petri::Net &net) const
+{
+    return allow_release_fire(tasks_, task_of_release_transition_, elapsed, fired, transition, net);
+}
+
 void LlfRule::on_transition_fired(const engine::StateClass &source, std::size_t transition, const petri::Net &net) const
 {
     check_release_or_entry_overlap("LLF", tasks_, task_of_release_transition_, source, transition, net);
@@ -650,6 +885,82 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet 
             choices_by_core[core].push_back(std::move(choice));
             continue;
         }
+        std::optional<std::size_t> running_task;
+        if (context.running != nullptr)
+        {
+            for (const std::size_t ordinal : candidates)
+            {
+                for (const std::size_t t : enabled_per_task[ordinal])
+                {
+                    if (engine::contains(*context.running, t))
+                    {
+                        running_task = ordinal;
+                        break;
+                    }
+                }
+                if (running_task.has_value())
+                {
+                    break;
+                }
+            }
+        }
+
+        // Local-event discrete LLF compositionality:
+        // Re-evaluate LLF on `core` ONLY when `core` experienced a local scheduling
+        // event (`fired_core == core`, OR `core`'s set of structurally enabled task
+        // transitions changed relative to `source_state` — e.g. local release,
+        // dependency arrival, or self-suspension wake-up). If an unrelated remote-core
+        // transition fired without altering `core`'s enabled task set, keep the
+        // previously running task active so adding an independent Core 1 task never
+        // alters Core 0's LLF schedule (preserving `--reduction cone` / `screen`
+        // soundness and avoiding continuous-time Zeno thrashing).
+        // Note: Oh-Yang MLLF would require adding `chi_other - chi_curr <= 0`
+        // invariants in `StateClassExplorer::time_elapse()` plus synthetic switch
+        // events at the crossing instant `t*`.
+        if (running_task.has_value() && context.fired_transition != engine::NO_TRANSITION &&
+            context.fired_transition < net.num_transitions() && context.source_state != nullptr)
+        {
+            const int fired_core = net.transition(TransitionId{context.fired_transition}).core;
+            if (fired_core != core)
+            {
+                engine::TransitionSet cur_core_enabled;
+                for (const std::size_t ordinal : candidates)
+                {
+                    cur_core_enabled.insert(cur_core_enabled.end(), enabled_per_task[ordinal].begin(),
+                                            enabled_per_task[ordinal].end());
+                }
+                std::sort(cur_core_enabled.begin(), cur_core_enabled.end());
+
+                engine::TransitionSet src_core_enabled;
+                for (const std::size_t t : context.source_state->struct_enabled)
+                {
+                    if (t < task_of_transition_.size() && net.transition(TransitionId{t}).core == core)
+                    {
+                        const int ord = task_of_transition_[t];
+                        if (ord >= 0 && static_cast<std::size_t>(ord) < tasks_.size() &&
+                            tasks_[static_cast<std::size_t>(ord)].core == core)
+                        {
+                            src_core_enabled.push_back(t);
+                        }
+                    }
+                }
+                std::sort(src_core_enabled.begin(), src_core_enabled.end());
+
+                if (cur_core_enabled == src_core_enabled)
+                {
+                    engine::CoreChoice choice;
+                    choice.active = enabled_per_task[*running_task];
+                    std::sort(choice.active.begin(), choice.active.end());
+                    choices_by_core[core].push_back(std::move(choice));
+                    continue;
+                }
+            }
+        }
+
+        const int run_clock = (tie_mode() == petri::TieMode::Fifo && running_task.has_value())
+                                  ? state.laxity_index(probe_ordinal[*running_task])
+                                  : -1;
+
         std::vector<engine::CoreChoice> choices;
         choices.reserve(candidates.size());
         for (const std::size_t candidate : candidates)
@@ -660,6 +971,21 @@ std::vector<engine::PolicyBranch> LlfRule::branches(const engine::TransitionSet 
             {
                 throw std::invalid_argument("LLF state is missing the laxity clock of in-flight task '" +
                                             task_name_or_ordinal(tasks_, candidate) + "'");
+            }
+
+            // `TieMode::Fifo` point-tie stickiness: if `running_task` and `candidate`
+            // have identical laxity everywhere in `state.zone` (`chi_r == chi_c`),
+            // keep `running_task` active without spurious tie preemption.
+            // Sound & monotone under zone inclusion (`Z1 <= Z2`); strict `<` splitting
+            // over non-point mixed zones requires strict DBM inequality bits.
+            if (run_clock > 0 && candidate != *running_task)
+            {
+                const std::size_t rc = static_cast<std::size_t>(run_clock);
+                const std::size_t cc = static_cast<std::size_t>(candidate_clock);
+                if (state.zone.get_constraint(rc, cc) == 0 && state.zone.get_constraint(cc, rc) == 0)
+                {
+                    continue;
+                }
             }
 
             // Exact O(k) feasibility check on canonical DBM (l_other - l_cand <= 0).

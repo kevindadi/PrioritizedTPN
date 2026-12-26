@@ -1,3 +1,18 @@
+// ============================================================================
+// Module: passes/ext_schedulers/policy_common.cpp
+// Role:   Implements transitive priority propagation, AND-join-consistent job
+//         counting/in-flight predicates, and dynamic job-clock supported-class
+//         validation & task-index construction (`build_release_task_index`).
+// Key Formal Invariants:
+//   - Multi-entry AND-join tasks (`entry_places.size() > 1`) count complete
+//     barrier jobs as `min_{ep} M(ep) + sum_{ap} M(ap)` so partial upstream
+//     arrivals never masquerade as overlapping jobs.
+//   - `task_of_release_transition` records ONLY control transitions with a
+//     direct post-arc into one of `task.entry_places` (or `task.entry_place`),
+//     ensuring `jitter > 0` pipelines (`_fire -> _jitter_p -> _jitter -> entry`)
+//     defer job-release overlap checks until `_jitter` actually posts to entry.
+// ============================================================================
+
 #include "passes/ext_schedulers/policy_common.h"
 
 #include <algorithm>
@@ -46,13 +61,19 @@ std::size_t count_task_tokens(const lower::TaskTrace &task, std::span<const int>
 {
     if (task.entry_places.size() > 1)
     {
-        std::size_t max_entry = 0;
+        // Conjunctive AND-join: only complete barrier tuples (all entry places marked)
+        // constitute a ready job, consistent with `MetricsAnalyzer::count_task_in_flight`.
+        std::size_t min_entry = std::numeric_limits<std::size_t>::max();
         for (const PlaceId p : task.entry_places)
         {
-            if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0)
-            {
-                max_entry = std::max(max_entry, static_cast<std::size_t>(marking[p.index()]));
-            }
+            const std::size_t c = (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0)
+                                      ? static_cast<std::size_t>(marking[p.index()])
+                                      : 0;
+            min_entry = std::min(min_entry, c);
+        }
+        if (min_entry == std::numeric_limits<std::size_t>::max())
+        {
+            min_entry = 0;
         }
         std::size_t admitted_sum = 0;
         for (const PlaceId p : task.admitted_places)
@@ -62,11 +83,16 @@ std::size_t count_task_tokens(const lower::TaskTrace &task, std::span<const int>
                 admitted_sum += static_cast<std::size_t>(marking[p.index()]);
             }
         }
-        return max_entry + admitted_sum;
+        return min_entry + admitted_sum;
     }
     std::size_t count = 0;
-    for (const PlaceId p : task.all_places)
+    const auto &places = !task.in_flight_places.empty() ? task.in_flight_places : task.all_places;
+    for (const PlaceId p : places)
     {
+        if (task.in_flight_places.empty() && task.exit_place.is_valid() && p == task.exit_place)
+        {
+            continue;
+        }
         if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0)
         {
             count += static_cast<std::size_t>(marking[p.index()]);
@@ -101,7 +127,30 @@ bool task_is_in_flight(const lower::TaskTrace &task, std::span<const int> markin
         }
         return false;
     }
-    for (const PlaceId p : task.in_flight_places)
+    if (!task.in_flight_places.empty())
+    {
+        for (const PlaceId p : task.in_flight_places)
+        {
+            if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (task.entry_place.is_valid() && task.entry_place.index() < marking.size() &&
+        marking[task.entry_place.index()] > 0)
+    {
+        return true;
+    }
+    for (const PlaceId p : task.entry_places)
+    {
+        if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0)
+        {
+            return true;
+        }
+    }
+    for (const PlaceId p : task.admitted_places)
     {
         if (p.is_valid() && p.index() < marking.size() && marking[p.index()] > 0)
         {
@@ -359,6 +408,30 @@ ReleaseTaskIndex build_release_task_index(const petri::Net &net, const lower::Lo
                 throw std::invalid_argument(name + " release transition for task '" + task.name +
                                             "' must be a control transition (core < 0), got core " +
                                             std::to_string(net.transition(rtid).core));
+            }
+            // Only map release transitions that deposit tokens directly into one of
+            // `task`'s entry places. Under `jitter > 0`, `_fire` / `_offset_fire` post
+            // into `_jitter_p` while `_jitter` posts into `entry_places`, so only
+            // `_jitter` releases an actual job and triggers overlap checks.
+            bool posts_to_entry = false;
+            if (!task.entry_places.empty())
+            {
+                for (const PlaceId ep : task.entry_places)
+                {
+                    if (ep.is_valid() && net.post_weight(rtid, ep) > 0)
+                    {
+                        posts_to_entry = true;
+                        break;
+                    }
+                }
+            }
+            else if (task.entry_place.is_valid())
+            {
+                posts_to_entry = net.post_weight(rtid, task.entry_place) > 0;
+            }
+            if (!posts_to_entry)
+            {
+                continue;
             }
             if (index.task_of_release_transition[rtid.index()] >= 0 &&
                 index.task_of_release_transition[rtid.index()] != static_cast<int>(ordinal))

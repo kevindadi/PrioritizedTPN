@@ -1,8 +1,42 @@
+// ============================================================================
+// Module: passes/ext_schedulers/factory.cpp
+// Role:   Implements `CompositeCoreSchedulerRule`, `InterruptOverlayRule`,
+//         trace slicing helpers, and `make_scheduler_rule`.
+// Key Formal Invariants:
+//   1. Per-core job-clock scoping: both `CompositeCoreSchedulerRule` and
+//      `InterruptOverlayRule` override `uses_release_clocks_on_core(core)` and
+//      `uses_laxity_clocks_on_core(core)` so fixed-priority cores and ISRs do
+//      not allocate unbounded job clocks when another core runs EDF/FIFO/LLF.
+//   2. Synchronous exact-boundary gating (`allow_fire`):
+//      `CompositeCoreSchedulerRule::allow_fire` takes the conjunction across
+//      `default_rule_` and all per-core rules (since periodic/jitter releases
+//      live on `core == -1` and cross-core dependencies originate on remote
+//      cores); `InterruptOverlayRule::allow_fire` forwards to `base_rule_`.
+//   3. Per-core branching in `InterruptOverlayRule`: all three scheduler
+//      delegation sites (`select_top_irq_locked`, spinning-ISR residual slots,
+//      and Tier 3 `rem_for_tasks`) branch on `uses_job_clocks_on_core(core)`
+//      instead of global `uses_job_clocks()`, preserving PIP/PCP inheritance
+//      and `engine::priority_branches` on Fixed/PIP/PCP cores alongside EDF
+//      cores. Tier 3 clears spin spans on copies of Tier-2-accounted probes
+//      before calling `priority_branches` to eliminate double-counting on
+//      `cap >= 2` cores while preserving probe ordinal layout for FIFO admission.
+//   4. Non-nested ISR overrun isolation: `isr_admitted_places_[idx]` ONLY
+//      records admitted places actually consumed by `tid` (or its recovery
+//      target), so an overrunning Job 2 waiting at `IRQ_ready` is never locked
+//      alongside an in-progress Job 1.
+//   5. Heterogeneous protocol compatibility: rejects cross-core mutexes shared
+//      between a PCP core and a non-PCP core (`UnsupportedClassError`) because
+//      mixed PCP + non-PCP cross-core ceiling-blocking inheritance requires a
+//      unified cross-core protocol (e.g. MPCP/FMLP).
+// ============================================================================
+
 #include "passes/ext_schedulers/factory.h"
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -141,6 +175,44 @@ class CompositeCoreSchedulerRule final : public engine::ISchedulerRule
     bool uses_laxity_clocks() const override
     {
         return uses_laxity_;
+    }
+
+    bool uses_release_clocks_on_core(int core) const override
+    {
+        if (core < 0)
+        {
+            return false;
+        }
+        return rule_for(core).uses_release_clocks_on_core(core);
+    }
+
+    bool uses_laxity_clocks_on_core(int core) const override
+    {
+        if (core < 0)
+        {
+            return false;
+        }
+        return rule_for(core).uses_laxity_clocks_on_core(core);
+    }
+
+    bool allow_fire(const engine::StateClass &elapsed, const engine::DBM &fired, std::size_t transition,
+                    const petri::Net &net) const override
+    {
+        // Conjunction across all core rules: release transitions live on `core == -1`
+        // and cross-core dependencies fire on a remote core while targeting an EDF/FIFO/LLF core.
+        if (!default_rule_->allow_fire(elapsed, fired, transition, net))
+        {
+            return false;
+        }
+        for (const auto &[c, rule] : rules_by_core_)
+        {
+            (void)c;
+            if (!rule->allow_fire(elapsed, fired, transition, net))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     std::vector<engine::PolicyBranch> branches(const engine::TransitionSet &struct_enabled, const petri::Net &net,
@@ -340,18 +412,30 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
                         return;
                     }
                     const std::size_t idx = tid.index();
+                    const TransitionId check_tid = net.transition(tid).recovery_for.has_value()
+                                                       ? TransitionId{*net.transition(tid).recovery_for}
+                                                       : tid;
                     is_isr_trans_[idx] = 1;
                     isr_maskable_[idx] = task.maskable ? 1 : 0;
                     // A nested ISR holding a spinlock has suspendable=false and cannot be preempted by maskable ISRs.
                     isr_nested_[idx] = (task.nested && net.transition(tid).suspendable) ? 1 : 0;
                     isr_priority_[idx] = task.irq_priority;
+                    // Only attach admitted places actually consumed by this transition so an
+                    // overrunning Job 2 waiting at `entry_places` (`IRQ_exec_1`) is never
+                    // classified as `locked_maskable` alongside in-progress Job 1.
                     if (!task.nested && !admitted.empty())
                     {
-                        isr_admitted_places_[idx] = admitted;
+                        for (const std::size_t pid_idx : admitted)
+                        {
+                            if (net.pre_weight(PlaceId{pid_idx}, check_tid) > 0)
+                            {
+                                isr_admitted_places_[idx].push_back(pid_idx);
+                            }
+                        }
                     }
                     for (const PlaceId hp : spin_holds)
                     {
-                        if (hp.is_valid() && net.pre_weight(hp, tid) > 0)
+                        if (hp.is_valid() && net.pre_weight(hp, check_tid) > 0)
                         {
                             isr_spin_hold_places_[idx].push_back(hp.index());
                         }
@@ -385,6 +469,7 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
                 if (!task.irq_mask_hold_places.empty())
                 {
                     IrqMaskHoldTaskInfo info;
+                    info.task_name = task.name;
                     for (const PlaceId pid : task.irq_mask_hold_places)
                     {
                         if (pid.is_valid())
@@ -500,6 +585,22 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
     bool uses_laxity_clocks() const override
     {
         return base_rule_->uses_laxity_clocks();
+    }
+
+    bool uses_release_clocks_on_core(int core) const override
+    {
+        return base_rule_->uses_release_clocks_on_core(core);
+    }
+
+    bool uses_laxity_clocks_on_core(int core) const override
+    {
+        return base_rule_->uses_laxity_clocks_on_core(core);
+    }
+
+    bool allow_fire(const engine::StateClass &elapsed, const engine::DBM &fired, std::size_t transition,
+                    const petri::Net &net) const override
+    {
+        return base_rule_->allow_fire(elapsed, fired, transition, net);
     }
 
     std::vector<engine::PolicyBranch> branches(const engine::TransitionSet &struct_enabled, const petri::Net &net,
@@ -708,8 +809,8 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
             return combos;
         };
 
-        auto select_top_irq_locked = [&](const engine::TransitionSet &pool, std::size_t slots)
-            -> std::vector<engine::TransitionSet> {
+        auto select_top_irq_locked = [&](const engine::TransitionSet &pool, std::size_t slots,
+                                         int core) -> std::vector<engine::TransitionSet> {
             if (slots == 0 || pool.empty())
             {
                 return {{}};
@@ -718,14 +819,14 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
             {
                 return {pool};
             }
+            const bool job_clock_core = base_rule_->uses_job_clocks_on_core(core);
             const auto rank_of = [&](std::size_t t) -> std::pair<int, int> {
                 if (t < is_isr_trans_.size() && is_isr_trans_[t])
                 {
                     return {1, isr_priority_[t]};
                 }
                 const int prio =
-                    base_rule_->uses_job_clocks() ? net.transition(TransitionId{t}).priority
-                                                  : base_rule_->effective_priority(context, t);
+                    job_clock_core ? net.transition(TransitionId{t}).priority : base_rule_->effective_priority(context, t);
                 return {0, prio};
             };
             engine::TransitionSet sorted = pool;
@@ -870,7 +971,7 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
                 {
                     choices_by_core.emplace(core, std::vector<engine::CoreChoice>{engine::CoreChoice{{}, {}}});
                 }
-                else if (!base_rule_->uses_job_clocks())
+                else if (!base_rule_->uses_job_clocks_on_core(core))
                 {
                     const auto actives = engine::priority_branches(core_tasks, net, *base_rule_, context,
                                                                    static_cast<int>(cap - spin_total));
@@ -953,6 +1054,7 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
             std::sort(irq_locked.begin(), irq_locked.end());
 
             std::size_t spinning_irq_masked_slots = 0;
+            std::vector<std::string> spinning_irq_masked_tasks;
             if (context.state != nullptr && core >= 0 &&
                 static_cast<std::size_t>(core) < core_irq_mask_hold_tasks_.size())
             {
@@ -974,6 +1076,7 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
                     if (!has_locked_tr)
                     {
                         ++spinning_irq_masked_slots;
+                        spinning_irq_masked_tasks.push_back(info.task_name);
                     }
                 }
             }
@@ -990,7 +1093,7 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
                     after_isr.push_back(base_pick);
                     continue;
                 }
-                const auto locked_picks = select_top_irq_locked(irq_locked, rem_after_nmi);
+                const auto locked_picks = select_top_irq_locked(irq_locked, rem_after_nmi, core);
                 for (const auto &keep_locked : locked_picks)
                 {
                     const std::size_t maskable_slots = rem_after_nmi - keep_locked.size();
@@ -1008,6 +1111,7 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
 
             // Tier 3 (only when cap > 1 and slots remain after all enabled/spinning ISRs): fill with tasks.
             const std::size_t total_spin_reserved = spinning_nmi_slots + tier2_spin_reserved;
+            const bool job_clock_core = base_rule_->uses_job_clocks_on_core(core);
             std::vector<engine::CoreChoice> core_choices;
             for (auto &picked : after_isr)
             {
@@ -1031,9 +1135,60 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
                     core_choices.push_back(engine::CoreChoice{std::move(picked), {}});
                     continue;
                 }
-                if (!base_rule_->uses_job_clocks())
+                if (!job_clock_core)
                 {
-                    const auto actives = engine::priority_branches(avail_tasks, net, *base_rule_, context,
+                    // Prevent double-counting on `cap >= 2` cores: any non-ISR task already
+                    // occupying a Tier-2 slot (either picked into `picked` — e.g. an active
+                    // `spin_lock_irqsave` acquire — or counted in `spinning_irq_masked_slots`)
+                    // must not ALSO be deducted as a spinning slot inside `priority_branches`.
+                    // Clearing spin metadata on a same-size copy preserves probe ordinals
+                    // and `probe_transitions` for `ISchedulerRule::job_admission_status`.
+                    bool picked_has_task = false;
+                    for (const std::size_t t : picked)
+                    {
+                        if (t >= is_isr_trans_.size() || !is_isr_trans_[t])
+                        {
+                            picked_has_task = true;
+                            break;
+                        }
+                    }
+                    std::vector<engine::JobClockProbe> task_probes;
+                    engine::PolicyContext task_ctx = context;
+                    if (!context.probes.empty() && (picked_has_task || !spinning_irq_masked_tasks.empty()))
+                    {
+                        task_probes.assign(context.probes.begin(), context.probes.end());
+                        for (engine::JobClockProbe &probe : task_probes)
+                        {
+                            if (probe.core != core || probe.is_isr)
+                            {
+                                continue;
+                            }
+                            bool accounted_in_tier2 =
+                                std::find(spinning_irq_masked_tasks.begin(), spinning_irq_masked_tasks.end(),
+                                          probe.name) != spinning_irq_masked_tasks.end();
+                            if (!accounted_in_tier2 && picked_has_task)
+                            {
+                                for (const TransitionId pt : probe.probe_transitions)
+                                {
+                                    if (pt.is_valid() &&
+                                        std::binary_search(picked.begin(), picked.end(), pt.index()))
+                                    {
+                                        accounted_in_tier2 = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (accounted_in_tier2)
+                            {
+                                probe.spin_spans.clear();
+                                probe.spin_wait_places.clear();
+                                probe.spin_hold_places.clear();
+                                probe.spin_acquire_transitions.clear();
+                            }
+                        }
+                        task_ctx.probes = task_probes;
+                    }
+                    const auto actives = engine::priority_branches(avail_tasks, net, *base_rule_, task_ctx,
                                                                    static_cast<int>(rem_for_tasks));
                     for (const auto &act : actives)
                     {
@@ -1094,6 +1249,7 @@ class InterruptOverlayRule final : public engine::ISchedulerRule
 
     struct IrqMaskHoldTaskInfo
     {
+        std::string task_name;
         std::vector<std::size_t> hold_places;
         std::vector<std::size_t> transitions;
     };
@@ -1126,6 +1282,10 @@ lower::LoweringTrace filter_non_isr_trace(const lower::LoweringTrace &trace)
         {
             filtered.tasks.push_back(t);
             used_locks.insert(t.locks.begin(), t.locks.end());
+            for (const auto &span : t.lock_spans)
+            {
+                used_locks.insert(span.lock_name);
+            }
         }
     }
     std::erase_if(filtered.lock_places, [&](const auto &kv) { return !used_locks.contains(kv.first); });
@@ -1158,11 +1318,84 @@ lower::LoweringTrace slice_trace_for_core(const lower::LoweringTrace &trace, int
         {
             sliced.tasks.push_back(t);
             used_locks.insert(t.locks.begin(), t.locks.end());
+            for (const auto &span : t.lock_spans)
+            {
+                used_locks.insert(span.lock_name);
+            }
         }
     }
     std::erase_if(sliced.lock_places, [&](const auto &kv) { return !used_locks.contains(kv.first); });
     sliced.rebuild_index();
     return sliced;
+}
+
+/// Guards heterogeneous `core_policies` against sharing a binary mutex across a
+/// PCP core and a non-PCP (`Fixed`/`PIP`) core. Under mixed PCP + non-PCP, the
+/// non-PCP core bypasses ceiling admission while the PCP core blocks expecting
+/// ceiling-blocking inheritance; sound cross-core unification requires a single
+/// cross-core protocol (e.g. MPCP/FMLP) or using PCP on all cores sharing the mutex.
+void validate_heterogeneous_lock_protocols(const petri::Net &net, const lower::LoweringTrace &full_trace,
+                                           const lower::LoweringTrace &task_trace)
+{
+    std::set<std::string> non_mutex_locks;
+    std::map<std::string, std::set<int>> mutex_cores;
+    for (const lower::TaskTrace &t : task_trace.tasks)
+    {
+        for (const lower::LockSpanTrace &span : t.lock_spans)
+        {
+            if (span.is_spin || span.is_semaphore)
+            {
+                non_mutex_locks.insert(span.lock_name);
+            }
+            else if (t.core >= 0)
+            {
+                mutex_cores[span.lock_name].insert(t.core);
+            }
+        }
+        if (t.core >= 0)
+        {
+            for (const std::string &lock : t.locks)
+            {
+                mutex_cores[lock].insert(t.core);
+            }
+        }
+    }
+    for (const auto &[lock_name, lp] : task_trace.lock_places)
+    {
+        if (lp.is_valid() && lp.index() < net.num_places() && net.place(lp).capacity > 1)
+        {
+            non_mutex_locks.insert(lock_name);
+        }
+    }
+
+    for (const auto &[lock_name, cores] : mutex_cores)
+    {
+        if (non_mutex_locks.contains(lock_name) || cores.size() < 2)
+        {
+            continue;
+        }
+        bool has_pcp = false;
+        bool has_non_pcp = false;
+        for (const int c : cores)
+        {
+            if (full_trace.policy_for_core(c) == tdg::SchedulePolicy::Pcp)
+            {
+                has_pcp = true;
+            }
+            else
+            {
+                has_non_pcp = true;
+            }
+        }
+        if (has_pcp && has_non_pcp)
+        {
+            throw UnsupportedClassError(
+                "heterogeneous core_policies cannot share mutex '" + lock_name +
+                    "' between PCP and non-PCP cores: cross-core ceiling-blocking priority inheritance requires "
+                    "a unified cross-core lock protocol (use PCP on all cores sharing this mutex)",
+                "lock:" + lock_name);
+        }
+    }
 }
 
 std::unique_ptr<engine::ISchedulerRule> make_single_rule(tdg::SchedulePolicy policy, const petri::Net &net,
@@ -1273,6 +1506,8 @@ std::unique_ptr<engine::ISchedulerRule> make_scheduler_rule(tdg::SchedulePolicy 
     }
     if (use_composite && trace != nullptr)
     {
+        validate_heterogeneous_lock_protocols(net, *trace, *task_trace);
+
         std::set<int> cores_with_tasks;
         for (const auto &t : task_trace->tasks)
         {
