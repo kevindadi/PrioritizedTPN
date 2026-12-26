@@ -1,3 +1,11 @@
+// ============================================================================
+// Module: common/diagnostic_codes.cpp
+// Role:   Constructs and queries the embedded diagnostic code catalog defined
+//         in `common/diagnostic_codes.inc`.
+// Invariants:
+//   - Catalog initialization is thread-safe and immutable after construction.
+// ============================================================================
+
 #include "common/diagnostic_codes.h"
 
 #include <algorithm>

@@ -1,3 +1,9 @@
+// ============================================================================
+// Module: common/platform.h
+// Role:   Cross-platform OS helpers for process RSS / peak memory sampling and
+//         checked text-file writes (`finish_output`, `write_text_file`).
+// ============================================================================
+
 #ifndef PTPN_COMMON_PLATFORM_H
 #define PTPN_COMMON_PLATFORM_H
 

@@ -1,3 +1,14 @@
+// ============================================================================
+// Module: common/diagnostic_codes.h
+// Role:   Static metadata catalog of all supported diagnostic codes served by
+//         `ptpn explain` and structured diagnostics documentation.
+// Invariants:
+//   - Every code emitted by `ptpn` has a corresponding catalog entry in
+//     `common/diagnostic_codes.inc` with accurate category, severity, stage,
+//     trigger, subject pattern, and fix guidance.
+//   - Severities follow the canonical vocabulary (`"error"`, `"warning"`, `"hint"`).
+// ============================================================================
+
 #ifndef COMMON_DIAGNOSTIC_CODES_H
 #define COMMON_DIAGNOSTIC_CODES_H
 
@@ -20,10 +31,10 @@ struct DiagnosticCodeInfo
     std::string group;    // catalog section it belongs to
 };
 
-// Every documented code, in documentation order.
+/// Returns every documented diagnostic code in documentation order.
 const std::vector<DiagnosticCodeInfo> &diagnostic_code_catalog();
 
-// The entry for `code`, or nullptr when the code is not documented.
+/// Returns the catalog entry for `code`, or nullptr when `code` is unknown.
 const DiagnosticCodeInfo *find_diagnostic_code(const std::string &code);
 
 } // namespace ptpn

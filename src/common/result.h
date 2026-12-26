@@ -1,3 +1,10 @@
+// ============================================================================
+// Module: common/result.h
+// Role:   Lightweight `Result<T>` / `Result<void>` value-or-error container
+//         and `UnsupportedClassError` exception for fail-closed semantic
+//         class boundaries.
+// ============================================================================
+
 #ifndef PTPN_COMMON_RESULT_H
 #define PTPN_COMMON_RESULT_H
 

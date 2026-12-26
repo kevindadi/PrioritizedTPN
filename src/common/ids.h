@@ -1,3 +1,10 @@
+// ============================================================================
+// Module: common/ids.h
+// Role:   Strongly-typed dense integer identifiers (`PlaceId`, `TransitionId`,
+//         `TaskId`, `LockId`, `NetNodeRef`) and sentinel constants (`kInfTime`,
+//         `kControlCore`, `kInvalidIndex`) shared across all P-TPN layers.
+// ============================================================================
+
 #ifndef PTPN_COMMON_IDS_H
 #define PTPN_COMMON_IDS_H
 
