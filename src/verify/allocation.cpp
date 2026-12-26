@@ -1,9 +1,23 @@
+/// @file allocation.cpp
+/// @brief Implementation of multicore task-to-core allocation synthesis.
+///
+/// Invariants:
+/// - `check_capacity_lower_bound` prunes only assignments whose best-case
+///   constrained-deadline utilization strictly exceeds a core's parallel slot
+///   capacity `core_cap` (never prunes a potentially schedulable assignment).
+/// - `max_utilization` is consistently normalized per slot (`util / core_cap`)
+///   across capacity checks, MILP seed formulation, and verified candidate summaries.
+/// - `CandidateSummary::analysis_exact` requires `!stats.truncated && report.exact && report.wcrt_exact`.
+/// - Model validation / supported-class exceptions (`UnsupportedClassError`,
+///   `std::invalid_argument`) reject only the offending candidate rather than aborting search.
+
 #include "verify/allocation.h"
 
 #include <algorithm>
 #include <limits>
 #include <set>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -71,7 +85,9 @@ CapacityCheckResult check_capacity_lower_bound(const std::vector<TaskAllocSpec> 
     {
         const double core_cap = c < core_capacities.size() ? static_cast<double>(std::max(1, core_capacities[c]))
                                                            : default_cap;
-        out.max_utilization = std::max(out.max_utilization, max_util_by_core[c]);
+        // Normalize utilization by per-core parallel slot capacity so heterogeneous
+        // multi-slot cores are scored on a uniform per-slot scale.
+        out.max_utilization = std::max(out.max_utilization, max_util_by_core[c] / core_cap);
         out.max_core_load = std::max(out.max_core_load, load_by_core[c]);
         if (min_util_by_core[c] > core_cap + kCapacityEpsilon)
         {
@@ -139,6 +155,8 @@ std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<T
 
     for (std::size_t c = 0; c < real_cores; ++c)
     {
+        const double core_cap = c < core_capacities.size() ? static_cast<double>(std::max(1, core_capacities[c]))
+                                                           : default_cap;
         SparseRow load_row;
         SparseRow util_cap_row;
         for (std::size_t i = 0; i < specs.size(); ++i)
@@ -152,9 +170,10 @@ std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<T
                 const int col = var_of[i][k];
                 const long long wcet_c = specs[i].wcet_for_domain_index(k);
                 const long long bcet_c = specs[i].bcet_for_domain_index(k);
-                const double weight = minimize_utilization && specs[i].period > 0
-                                          ? static_cast<double>(wcet_c) / specs[i].period
-                                          : static_cast<double>(wcet_c);
+                const double weight =
+                    minimize_utilization && specs[i].period > 0
+                        ? (static_cast<double>(wcet_c) / static_cast<double>(specs[i].period)) / core_cap
+                        : static_cast<double>(wcet_c);
                 load_row.cols.push_back(col);
                 load_row.coeffs.push_back(weight);
 
@@ -178,8 +197,6 @@ std::optional<std::vector<int>> compute_milp_seed_assignment(const std::vector<T
         }
         if (!util_cap_row.cols.empty())
         {
-            const double core_cap = c < core_capacities.size() ? static_cast<double>(std::max(1, core_capacities[c]))
-                                                               : default_cap;
             util_cap_row.upper = core_cap + kCapacityEpsilon;
             milp.rows.push_back(std::move(util_cap_row));
         }
@@ -416,7 +433,7 @@ CandidateSummary evaluate_candidate(const tdg::Graph &graph, const std::vector<T
         analyzer.set_overflowed_places(stats.overflowed_places);
         const MetricsReport report = analyzer.analyze();
 
-        summary.analysis_exact = analysis_exact;
+        summary.analysis_exact = !stats.truncated && report.exact && report.wcrt_exact;
         summary.states = stats.total_states;
         summary.deadlock_states = report.deadlock_states.size();
         summary.feasible = report.deadlock_analysis_certified && report.bounded && !stats.truncated &&
@@ -449,7 +466,11 @@ CandidateSummary evaluate_candidate(const tdg::Graph &graph, const std::vector<T
             {
                 continue;
             }
-            summary.max_utilization = std::max(summary.max_utilization, core.util_max);
+            const std::size_t cu = static_cast<std::size_t>(core.core);
+            const double core_cap = cu < core_capacities.size()
+                                        ? static_cast<double>(std::max(1, core_capacities[cu]))
+                                        : static_cast<double>(std::max(1, core.capacity));
+            summary.max_utilization = std::max(summary.max_utilization, core.util_max / core_cap);
         }
 
         std::vector<long long> load_by_core(real_cores, 0);
@@ -469,6 +490,13 @@ CandidateSummary evaluate_candidate(const tdg::Graph &graph, const std::vector<T
     catch (const UnsupportedClassError &error)
     {
         spdlog::debug("[ALLOC] candidate rejected by the supported class: {}", error.what());
+        summary.feasible = false;
+        summary.analysis_exact = false;
+        summary.max_wcrt_infinite = true;
+    }
+    catch (const std::invalid_argument &error)
+    {
+        spdlog::debug("[ALLOC] candidate rejected by model validation: {}", error.what());
         summary.feasible = false;
         summary.analysis_exact = false;
         summary.max_wcrt_infinite = true;

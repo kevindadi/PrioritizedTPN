@@ -1,3 +1,22 @@
+// Cone-of-influence projection pass (`project_task_cone`) implementation.
+//
+// Soundness closure invariants:
+//   1. Real-core coupling: any task or non-task transition bound to real core c >= 0
+//      pulls in every task and non-recovery transition on core c.
+//   2. Global `kControlCore (-1)` priority competition: in `engine::priority_branches`,
+//      all enabled transitions on `kControlCore` share infinite capacity and compete
+//      strictly by `max_priority`. When all `kControlCore` transitions share a single
+//      uniform priority, they never mask one another and remain decoupled; whenever
+//      any two `kControlCore` transitions have differing priorities (e.g., a non-collapsed
+//      Fork/Join with `priority != 0`), touching ANY `kControlCore` transition pulls in
+//      ALL `kControlCore` transitions and their upstream/downstream dependencies.
+//   3. Shared lock & control coupling: pulls in lock co-users, forward/backward
+//      control paths, and competing consumers of initially-marked producer-less
+//      control places (preventing token-stealing competitors from being pruned).
+//   4. Complete `LoweringTrace` remapping: preserves recovery transitions, core-index
+//      alignment in `cpu_places`, kept `chains`, `data_edges`, `channels`, and aligns
+//      `out.trace.policy` when all kept cores share a single effective policy.
+
 #include "passes/cone_projection.h"
 
 #include <algorithm>
@@ -42,7 +61,7 @@ class ConeBuilder
           consumers_(num_places_), producers_(num_places_)
     {
         const auto it = trace_.task_by_name.find(std::string(focus));
-        if (it == trace_.task_by_name.end() || it->second.index() >= trace_.tasks.size())
+        if (it == trace_.task_by_name.end() || !it->second.is_valid() || it->second.index() >= trace_.tasks.size())
         {
             throw std::invalid_argument("project_task_cone: task '" + std::string(focus) +
                                         "' has no lowering metadata; using the full graph");
@@ -50,8 +69,12 @@ class ConeBuilder
         focus_ = it->second.index();
         build_adjacency();
         build_owners();
+        analyze_control_core();
     }
 
+    /// Computes the transitive closure of tasks, control places/transitions,
+    /// shared locks, cores, and recovery transitions affecting `focus_`, then
+    /// materializes a dense remapped `lower::LoweredSystem`.
     lower::LoweredSystem build()
     {
         const std::size_t task_count = trace_.tasks.size();
@@ -60,6 +83,7 @@ class ConeBuilder
         keep_transition_.assign(num_transitions_, 0);
         expanded_control_.assign(num_transitions_, 0);
         added_cores_.clear();
+        added_control_core_ = false;
         dependency_cache_.assign(task_count, std::nullopt);
 
         std::deque<std::size_t> work;
@@ -92,11 +116,17 @@ class ConeBuilder
             }
             for (const petri::PlaceArc &arc : net_.pre_arcs(TransitionId{t}))
             {
-                keep_place_[arc.place.index()] = 1;
+                if (arc.place.is_valid() && arc.place.index() < num_places_)
+                {
+                    keep_place_[arc.place.index()] = 1;
+                }
             }
             for (const petri::PlaceArc &arc : net_.post_arcs(TransitionId{t}))
             {
-                keep_place_[arc.place.index()] = 1;
+                if (arc.place.is_valid() && arc.place.index() < num_places_)
+                {
+                    keep_place_[arc.place.index()] = 1;
+                }
             }
         }
 
@@ -110,11 +140,43 @@ class ConeBuilder
         {
             for (const petri::PlaceArc &arc : net_.pre_arcs(TransitionId{t}))
             {
-                consumers_[arc.place.index()].push_back(t);
+                if (arc.place.is_valid() && arc.place.index() < num_places_)
+                {
+                    consumers_[arc.place.index()].push_back(t);
+                }
             }
             for (const petri::PlaceArc &arc : net_.post_arcs(TransitionId{t}))
             {
-                producers_[arc.place.index()].push_back(t);
+                if (arc.place.is_valid() && arc.place.index() < num_places_)
+                {
+                    producers_[arc.place.index()].push_back(t);
+                }
+            }
+        }
+    }
+
+    /// Detects whether `kControlCore` transitions have non-uniform priorities.
+    /// Because `kControlCore` transitions compete globally by `max_priority` in
+    /// `engine::priority_branches`, non-uniform priorities couple all `kControlCore`
+    /// transitions across otherwise independent tasks.
+    void analyze_control_core()
+    {
+        std::optional<int> control_priority;
+        for (std::size_t t = 0; t < num_transitions_; ++t)
+        {
+            const petri::Transition &tr = net_.transition(TransitionId{t});
+            if (tr.core != kControlCore || tr.recovery_for.has_value())
+            {
+                continue;
+            }
+            if (!control_priority.has_value())
+            {
+                control_priority = tr.priority;
+            }
+            else if (*control_priority != tr.priority)
+            {
+                control_core_competes_ = true;
+                return;
             }
         }
     }
@@ -239,7 +301,10 @@ class ConeBuilder
                 }
                 for (const petri::PlaceArc &arc : net_.post_arcs(ct))
                 {
-                    handle_out_place(arc.place.index());
+                    if (arc.place.is_valid())
+                    {
+                        handle_out_place(arc.place.index());
+                    }
                 }
             }
             if (task.exit_place.is_valid() && task.exit_place.index() < num_places_)
@@ -272,13 +337,16 @@ class ConeBuilder
                     info.control_transitions.push_back(tr);
                     for (const petri::PlaceArc &arc : net_.post_arcs(TransitionId{tr}))
                     {
-                        handle_out_place(arc.place.index());
+                        if (arc.place.is_valid())
+                        {
+                            handle_out_place(arc.place.index());
+                        }
                     }
                 }
             }
         }
 
-        // Backward discovery from all entry places.
+        // Backward discovery from all entry places and non-lock pre-places.
         {
             std::vector<char> seen_place(num_places_, 0);
             std::vector<char> seen_transition(num_transitions_, 0);
@@ -304,6 +372,10 @@ class ConeBuilder
                 }
                 for (const petri::PlaceArc &arc : net_.pre_arcs(tr))
                 {
+                    if (!arc.place.is_valid())
+                    {
+                        continue;
+                    }
                     const std::size_t p = arc.place.index();
                     if (p >= num_places_ || is_lock_place_[p] || seen_place[p])
                     {
@@ -355,8 +427,12 @@ class ConeBuilder
 
                     for (const petri::PlaceArc &arc : net_.pre_arcs(TransitionId{tr}))
                     {
+                        if (!arc.place.is_valid())
+                        {
+                            continue;
+                        }
                         const std::size_t prev_place = arc.place.index();
-                        if (is_lock_place_[prev_place] || seen_place[prev_place])
+                        if (prev_place >= num_places_ || is_lock_place_[prev_place] || seen_place[prev_place])
                         {
                             continue;
                         }
@@ -372,6 +448,40 @@ class ConeBuilder
                         }
                         info.control_places.push_back(prev_place);
                         queue.push_back(prev_place);
+                    }
+                }
+
+                // Soundness invariant: if a non-lock place has no producers but carries
+                // initial tokens (e.g. a shared initial Empty/control place), no producer
+                // forward-walk will ever visit it; explicitly pull in all competing
+                // consumers so token-stealing competitors cannot be dropped.
+                if (!is_lock_place_[place] && producers_[place].empty() && place < net_.initial_marking().size() &&
+                    net_.initial_marking()[place] > 0)
+                {
+                    for (const std::size_t cons : consumers_[place])
+                    {
+                        if (is_task_transition_[cons])
+                        {
+                            const int owner = transition_owner_[cons];
+                            if (owner >= 0 && static_cast<std::size_t>(owner) != task_index)
+                            {
+                                info.predecessors.push_back(static_cast<std::size_t>(owner));
+                            }
+                            continue;
+                        }
+                        if (release_owner_[cons] >= 0)
+                        {
+                            if (release_owner_[cons] != static_cast<int>(task_index))
+                            {
+                                info.predecessors.push_back(static_cast<std::size_t>(release_owner_[cons]));
+                            }
+                            continue;
+                        }
+                        if (!seen_transition[cons])
+                        {
+                            seen_transition[cons] = 1;
+                            info.control_transitions.push_back(cons);
+                        }
                     }
                 }
             }
@@ -428,6 +538,55 @@ class ConeBuilder
         }
     }
 
+    void add_control_core(std::deque<std::size_t> &work)
+    {
+        if (!control_core_competes_ || added_control_core_)
+        {
+            return;
+        }
+        added_control_core_ = true;
+        for (std::size_t tr = 0; tr < num_transitions_; ++tr)
+        {
+            const petri::Transition &trans = net_.transition(TransitionId{tr});
+            if (trans.core != kControlCore || trans.recovery_for.has_value())
+            {
+                continue;
+            }
+            if (is_task_transition_[tr])
+            {
+                if (transition_owner_[tr] >= 0)
+                {
+                    add_task(static_cast<std::size_t>(transition_owner_[tr]), work);
+                }
+                else
+                {
+                    add_control_transition(tr, work);
+                }
+            }
+            else if (release_owner_[tr] >= 0)
+            {
+                add_task(static_cast<std::size_t>(release_owner_[tr]), work);
+            }
+            else
+            {
+                add_control_transition(tr, work);
+            }
+        }
+    }
+
+    void keep_transition_and_check_control(std::size_t tr, std::deque<std::size_t> &work)
+    {
+        if (tr >= num_transitions_)
+        {
+            return;
+        }
+        keep_transition_[tr] = 1;
+        if (control_core_competes_ && net_.transition(TransitionId{tr}).core == kControlCore)
+        {
+            add_control_core(work);
+        }
+    }
+
     void add_control_transition(std::size_t tr, std::deque<std::size_t> &work)
     {
         if (tr >= num_transitions_ || expanded_control_[tr])
@@ -435,7 +594,7 @@ class ConeBuilder
             return;
         }
         expanded_control_[tr] = 1;
-        keep_transition_[tr] = 1;
+        keep_transition_and_check_control(tr, work);
 
         const int tr_core = net_.transition(TransitionId{tr}).core;
         if (tr_core >= 0)
@@ -443,12 +602,17 @@ class ConeBuilder
             add_core(tr_core, work);
         }
 
-        // Backward walk through non-task control places/transitions to pull in upstream tasks.
+        // Backward walk through non-task control places/transitions to pull in upstream tasks
+        // and any competing consumers of initially-marked producer-less control places.
         {
             std::vector<char> seen_place(num_places_, 0);
             std::deque<std::size_t> queue;
             for (const petri::PlaceArc &arc : net_.pre_arcs(TransitionId{tr}))
             {
+                if (!arc.place.is_valid())
+                {
+                    continue;
+                }
                 const std::size_t p = arc.place.index();
                 if (p >= num_places_ || is_lock_place_[p] || seen_place[p])
                 {
@@ -491,6 +655,30 @@ class ConeBuilder
                         add_control_transition(prod, work);
                     }
                 }
+                if (producers_[p].empty() && p < net_.initial_marking().size() && net_.initial_marking()[p] > 0)
+                {
+                    for (const std::size_t cons : consumers_[p])
+                    {
+                        if (is_task_transition_[cons])
+                        {
+                            const int owner = transition_owner_[cons];
+                            if (owner >= 0)
+                            {
+                                add_task(static_cast<std::size_t>(owner), work);
+                            }
+                            continue;
+                        }
+                        if (release_owner_[cons] >= 0)
+                        {
+                            add_task(static_cast<std::size_t>(release_owner_[cons]), work);
+                            continue;
+                        }
+                        if (!expanded_control_[cons])
+                        {
+                            add_control_transition(cons, work);
+                        }
+                    }
+                }
             }
         }
 
@@ -500,6 +688,10 @@ class ConeBuilder
             std::deque<std::size_t> queue;
             for (const petri::PlaceArc &arc : net_.post_arcs(TransitionId{tr}))
             {
+                if (!arc.place.is_valid())
+                {
+                    continue;
+                }
                 const std::size_t p = arc.place.index();
                 if (p >= num_places_ || is_lock_place_[p] || seen_place[p])
                 {
@@ -551,11 +743,17 @@ class ConeBuilder
 
         for (const PlaceId p : task.all_places)
         {
-            keep_place_[p.index()] = 1;
+            if (p.is_valid() && p.index() < num_places_)
+            {
+                keep_place_[p.index()] = 1;
+            }
         }
         for (const TransitionId t : task.all_transitions)
         {
-            keep_transition_[t.index()] = 1;
+            if (t.is_valid() && t.index() < num_transitions_)
+            {
+                keep_transition_and_check_control(t.index(), work);
+            }
         }
 
         if (task.core >= 0)
@@ -566,7 +764,8 @@ class ConeBuilder
         for (const std::string &lock : task.locks)
         {
             const auto lock_it = trace_.lock_places.find(lock);
-            if (lock_it != trace_.lock_places.end())
+            if (lock_it != trace_.lock_places.end() && lock_it->second.is_valid() &&
+                lock_it->second.index() < num_places_)
             {
                 keep_place_[lock_it->second.index()] = 1;
             }
@@ -591,37 +790,45 @@ class ConeBuilder
         }
         for (const std::size_t p : deps.control_places)
         {
-            keep_place_[p] = 1;
+            if (p < num_places_)
+            {
+                keep_place_[p] = 1;
+            }
         }
         for (const std::size_t t : deps.control_transitions)
         {
             add_control_transition(t, work);
         }
 
-        if (task.periodic_transition.has_value())
+        if (task.periodic_transition.has_value() && task.periodic_transition->is_valid() &&
+            task.periodic_transition->index() < num_transitions_)
         {
-            keep_transition_[task.periodic_transition->index()] = 1;
+            keep_transition_and_check_control(task.periodic_transition->index(), work);
         }
-        if (task.period_place.has_value())
+        if (task.period_place.has_value() && task.period_place->is_valid() &&
+            task.period_place->index() < num_places_)
         {
             keep_place_[task.period_place->index()] = 1;
         }
         for (const PlaceId rp : task.release_places)
         {
-            if (rp.is_valid())
+            if (rp.is_valid() && rp.index() < num_places_)
             {
                 keep_place_[rp.index()] = 1;
             }
         }
         for (const TransitionId rt : task.release_transitions)
         {
-            if (rt.is_valid())
+            if (rt.is_valid() && rt.index() < num_transitions_)
             {
-                keep_transition_[rt.index()] = 1;
+                keep_transition_and_check_control(rt.index(), work);
             }
         }
     }
 
+    /// Rebuilds dense place/transition indices and remaps every `LoweringTrace`
+    /// structure (tasks, lock spans, chains, core-aligned `cpu_places`,
+    /// heterogeneous core metadata, channels, and data edges).
     lower::LoweredSystem materialize()
     {
         lower::LoweredSystem out;
@@ -639,7 +846,10 @@ class ConeBuilder
             }
             const petri::Place &pl = net_.place(PlaceId{p});
             place_map[p] = out.net.add_place(pl.name, pl.capacity, pl.saturate);
-            out.net.set_initial_marking(place_map[p], net_.initial_marking()[p]);
+            if (p < net_.initial_marking().size())
+            {
+                out.net.set_initial_marking(place_map[p], net_.initial_marking()[p]);
+            }
         }
 
         std::vector<TransitionId> trans_map(num_transitions_, kInvalidTransition);
@@ -685,16 +895,20 @@ class ConeBuilder
                 continue;
             }
             const TransitionId new_t = trans_map[t];
+            if (!new_t.is_valid())
+            {
+                continue;
+            }
             for (const petri::PlaceArc &arc : net_.pre_arcs(TransitionId{t}))
             {
-                if (place_map[arc.place.index()].is_valid())
+                if (arc.place.is_valid() && arc.place.index() < num_places_ && place_map[arc.place.index()].is_valid())
                 {
                     pre_arcs.push_back(petri::ArcSpec{place_map[arc.place.index()], new_t, arc.weight});
                 }
             }
             for (const petri::PlaceArc &arc : net_.post_arcs(TransitionId{t}))
             {
-                if (place_map[arc.place.index()].is_valid())
+                if (arc.place.is_valid() && arc.place.index() < num_places_ && place_map[arc.place.index()].is_valid())
                 {
                     post_arcs.push_back(petri::ArcSpec{place_map[arc.place.index()], new_t, arc.weight});
                 }
@@ -702,6 +916,9 @@ class ConeBuilder
         }
         out.net.set_arcs(pre_arcs, post_arcs);
 
+        const auto remap_place = [&](PlaceId id) -> PlaceId {
+            return (id.is_valid() && id.index() < num_places_) ? place_map[id.index()] : kInvalidPlace;
+        };
         const auto remap_places = [&](const std::vector<PlaceId> &src) {
             std::vector<PlaceId> dst;
             dst.reserve(src.size());
@@ -735,10 +952,12 @@ class ConeBuilder
             }
             const lower::TaskTrace &src = trace_.tasks[ti];
             lower::TaskTrace dst = src;
-            dst.entry_place = src.entry_place.is_valid() ? place_map[src.entry_place.index()] : kInvalidPlace;
+            dst.entry_place = remap_place(src.entry_place);
             dst.entry_places = remap_places(src.entry_places);
-            dst.exit_place = src.exit_place.is_valid() ? place_map[src.exit_place.index()] : kInvalidPlace;
-            if (src.periodic_transition.has_value() && trans_map[src.periodic_transition->index()].is_valid())
+            dst.exit_place = remap_place(src.exit_place);
+            if (src.periodic_transition.has_value() && src.periodic_transition->is_valid() &&
+                src.periodic_transition->index() < num_transitions_ &&
+                trans_map[src.periodic_transition->index()].is_valid())
             {
                 dst.periodic_transition = trans_map[src.periodic_transition->index()];
             }
@@ -746,7 +965,8 @@ class ConeBuilder
             {
                 dst.periodic_transition.reset();
             }
-            if (src.period_place.has_value() && place_map[src.period_place->index()].is_valid())
+            if (src.period_place.has_value() && src.period_place->is_valid() &&
+                src.period_place->index() < num_places_ && place_map[src.period_place->index()].is_valid())
             {
                 dst.period_place = place_map[src.period_place->index()];
             }
@@ -767,7 +987,7 @@ class ConeBuilder
             dst.irq_mask_hold_places = remap_places(src.irq_mask_hold_places);
             for (lower::LockSpanTrace &span : dst.lock_spans)
             {
-                span.lock_place = span.lock_place.is_valid() ? place_map[span.lock_place.index()] : kInvalidPlace;
+                span.lock_place = remap_place(span.lock_place);
                 span.request_places = remap_places(span.request_places);
                 span.acquire_transitions = remap_transitions(span.acquire_transitions);
                 span.hold_places = remap_places(span.hold_places);
@@ -777,12 +997,29 @@ class ConeBuilder
         }
         out.trace.rebuild_index();
 
+        for (const lower::ChainTrace &chain : trace_.chains)
+        {
+            if (chain.tasks.empty())
+            {
+                continue;
+            }
+            const bool all_kept = std::all_of(chain.tasks.begin(), chain.tasks.end(), [&](const std::string &name) {
+                return out.trace.find_task(name) != nullptr;
+            });
+            if (all_kept)
+            {
+                out.trace.chains.push_back(chain);
+            }
+        }
+
         for (const auto &[name, span] : trace_.node_spans)
         {
-            const bool ok1 =
-                span.first.is_place() ? keep_place_[span.first.index] != 0 : keep_transition_[span.first.index] != 0;
-            const bool ok2 =
-                span.second.is_place() ? keep_place_[span.second.index] != 0 : keep_transition_[span.second.index] != 0;
+            const bool ok1 = span.first.is_place()
+                                 ? (span.first.index < num_places_ && place_map[span.first.index].is_valid())
+                                 : (span.first.index < num_transitions_ && trans_map[span.first.index].is_valid());
+            const bool ok2 = span.second.is_place()
+                                 ? (span.second.index < num_places_ && place_map[span.second.index].is_valid())
+                                 : (span.second.index < num_transitions_ && trans_map[span.second.index].is_valid());
             if (!ok1 || !ok2)
             {
                 continue;
@@ -801,12 +1038,21 @@ class ConeBuilder
                 out.trace.lock_places.emplace(lock, place_map[p.index()]);
             }
         }
-        for (const PlaceId p : trace_.cpu_places)
+        // Preserve core-index alignment in `cpu_places`: pruned lower core indices keep
+        // `kInvalidPlace` placeholders rather than compacting indices downward.
+        if (!trace_.cpu_places.empty())
         {
-            if (p.is_valid() && p.index() < num_places_ && place_map[p.index()].is_valid())
+            std::vector<PlaceId> mapped_cpus;
+            mapped_cpus.reserve(trace_.cpu_places.size());
+            for (const PlaceId p : trace_.cpu_places)
             {
-                out.trace.cpu_places.push_back(place_map[p.index()]);
+                mapped_cpus.push_back(remap_place(p));
             }
+            while (!mapped_cpus.empty() && !mapped_cpus.back().is_valid())
+            {
+                mapped_cpus.pop_back();
+            }
+            out.trace.cpu_places = std::move(mapped_cpus);
         }
 
         std::set<int> cores;
@@ -836,31 +1082,46 @@ class ConeBuilder
                 out.trace.cores.push_back(*ci);
             }
         }
+        // Align `out.trace.policy` for heterogeneous cones: if every kept real core
+        // shares one effective policy, promote it to `out.trace.policy` so an unrelated
+        // global policy (e.g. `FixedRestart` on a pruned core) does not leak into the cone.
+        if (!cores.empty())
+        {
+            std::optional<tdg::SchedulePolicy> uniform_policy;
+            bool all_same = true;
+            for (const int core : cores)
+            {
+                const tdg::SchedulePolicy cp = trace_.policy_for_core(core);
+                if (!uniform_policy.has_value())
+                {
+                    uniform_policy = cp;
+                }
+                else if (*uniform_policy != cp)
+                {
+                    all_same = false;
+                    break;
+                }
+            }
+            if (all_same && uniform_policy.has_value())
+            {
+                out.trace.policy = *uniform_policy;
+            }
+        }
         for (const lower::DataEdgeTrace &de : trace_.data_edges)
         {
             if (out.trace.find_task(de.source) != nullptr && out.trace.find_task(de.target) != nullptr)
             {
                 lower::DataEdgeTrace mapped = de;
-                if (de.tx_place.is_valid() && de.tx_place.index() < num_places_ &&
-                    place_map[de.tx_place.index()].is_valid())
+                mapped.tx_place = remap_place(de.tx_place);
+                if (de.commit_transition.has_value() && de.commit_transition->is_valid() &&
+                    de.commit_transition->index() < num_transitions_ &&
+                    trans_map[de.commit_transition->index()].is_valid())
                 {
-                    mapped.tx_place = place_map[de.tx_place.index()];
+                    mapped.commit_transition = trans_map[de.commit_transition->index()];
                 }
                 else
                 {
-                    mapped.tx_place = kInvalidPlace;
-                }
-                if (de.commit_transition.has_value())
-                {
-                    const std::size_t idx = de.commit_transition->index();
-                    if (idx < num_transitions_ && trans_map[idx].is_valid())
-                    {
-                        mapped.commit_transition = trans_map[idx];
-                    }
-                    else
-                    {
-                        mapped.commit_transition.reset();
-                    }
+                    mapped.commit_transition.reset();
                 }
                 out.trace.data_edges.push_back(std::move(mapped));
             }
@@ -872,15 +1133,7 @@ class ConeBuilder
             {
                 lower::ChannelTrace mapped = ch;
                 mapped.buffer_place = place_map[ch.buffer_place.index()];
-                if (ch.tx_place.is_valid() && ch.tx_place.index() < num_places_ &&
-                    place_map[ch.tx_place.index()].is_valid())
-                {
-                    mapped.tx_place = place_map[ch.tx_place.index()];
-                }
-                else
-                {
-                    mapped.tx_place = kInvalidPlace;
-                }
+                mapped.tx_place = remap_place(ch.tx_place);
                 out.trace.channels.push_back(std::move(mapped));
             }
         }
@@ -893,6 +1146,7 @@ class ConeBuilder
     std::size_t num_places_ = 0;
     std::size_t num_transitions_ = 0;
     std::size_t focus_ = 0;
+    bool control_core_competes_ = false;
 
     std::vector<int> place_owner_;
     std::vector<char> is_entry_place_;
@@ -910,6 +1164,7 @@ class ConeBuilder
     std::vector<char> keep_transition_;
     std::vector<char> expanded_control_;
     std::set<int> added_cores_;
+    bool added_control_core_ = false;
 };
 
 } // namespace

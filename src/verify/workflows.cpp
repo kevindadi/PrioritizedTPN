@@ -1,3 +1,28 @@
+// Verification workflow orchestration (`run_analysis_workflow`,
+// `run_net_workflow`, `record_analysis_diagnostics`).
+//
+// Soundness invariants maintained across reduction modes:
+//   - Symmetry (`WorkflowReduction::Symmetry`): pins observer/suspension-target
+//     tasks via `excluded_tasks`, disables unpermuted quotient Path-LP and
+//     lower-bound certification (`exact_wcrt = false`, `lb_valid = false`) when
+//     a nontrivial symmetry quotient is applied, and uses raw DBM dwell DP plus
+//     symmetric-orbit pooling.
+//   - Cone (`WorkflowReduction::Cone`): forwards `stop_on_miss` and matching-task
+//     `suspension_observer_transitions`, deduplicates overflow places and
+//     identical-cone deadlocks, and offsets per-cone deadlock vertex IDs so
+//     distinct cones never collide.
+//   - Screen (`WorkflowReduction::Screen`): Stage 1 (`UpperBound`) is an
+//     over-approximation whose uncertified deadlocks and overflows are NEVER
+//     retained directly; any Stage-1 deadlock or overflow forces exact Stage-2
+//     cone refinement over the covering tasks, and `deadlock_analysis_certified`
+//     is set only when all covering cones finish cleanly without truncation.
+//   - Focused response (`--priority-wcrt` / `--response-dominance`): guarded
+//     uniformly across both `run_analysis_workflow` and `run_net_workflow`.
+//   - Diagnostics (`record_analysis_diagnostics`): every `Unschedulable` report
+//     emits at least one `R-ANA-*` diagnostic (including non-deadline certified
+//     non-completion tasks/chains via `R-ANA-002` and CLI-threshold suspension
+//     violations via `R-ANA-006`).
+
 #include "verify/workflows.h"
 
 #include <algorithm>
@@ -6,6 +31,9 @@
 #include <set>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "lower/lower.h"
@@ -78,7 +106,14 @@ void add_hyperperiod_and_cores(const petri::Net &net, const lower::LoweringTrace
             {
                 continue;
             }
-            cm.util_min += static_cast<double>(task.bcet) / task.period;
+            const bool is_sporadic =
+                task.periodic_transition.has_value() && task.periodic_transition->is_valid() &&
+                task.periodic_transition->index() < net.num_transitions() &&
+                net.transition(*task.periodic_transition).time_interval.effective_latest() == kInfTime;
+            if (!is_sporadic)
+            {
+                cm.util_min += static_cast<double>(task.bcet) / task.period;
+            }
             cm.util_max += static_cast<double>(task.wcet) / task.period;
         }
         report.cores.push_back(std::move(cm));
@@ -105,8 +140,101 @@ void merge_channel_metrics(std::vector<ChannelMetrics> &dst, const std::vector<C
         {
             it->max_occupancy = std::max(it->max_occupancy, ch.max_occupancy);
             it->overflow = it->overflow || ch.overflow;
+            it->overflow_certified = it->overflow_certified || ch.overflow_certified;
         }
     }
+}
+
+/// Resolves the report's effective CRPD recovery cost consistently across full,
+/// cone, and screen modes. When the caller explicitly overrides `--recovery-cost`
+/// (including `--recovery-cost 0`) or supplies a positive value, that override
+/// takes precedence over TDG/trace `preemption_cost`.
+int effective_report_recovery_cost(const lower::LoweringTrace *trace, const AnalysisOptions &options)
+{
+    if (options.recovery_cost_explicit || options.recovery_cost > 0)
+    {
+        return std::max(0, options.recovery_cost);
+    }
+    int max_cost = 0;
+    if (trace != nullptr)
+    {
+        max_cost = std::max(max_cost, trace->default_preemption_cost);
+        for (const auto &tt : trace->tasks)
+        {
+            max_cost = std::max(max_cost, tt.preemption_cost);
+        }
+    }
+    return max_cost;
+}
+
+/// Validates focused-response option preconditions (`--priority-wcrt` and
+/// `--response-dominance`) consistently for both TDG and raw-net workflows.
+void validate_focused_response_options(const AnalysisOptions &options, petri::TieMode effective_tie)
+{
+    if (options.priority_wcrt_task.empty() && options.response_dominance_task.empty())
+    {
+        return;
+    }
+    if (!options.priority_wcrt_task.empty() && !options.response_dominance_task.empty() &&
+        options.priority_wcrt_task != options.response_dominance_task)
+    {
+        throw UnsupportedClassError("--priority-wcrt and --response-dominance cannot target different tasks ('" +
+                                        options.priority_wcrt_task + "' vs '" + options.response_dominance_task + "')",
+                                    "option:response-dominance");
+    }
+    const std::string option = options.response_dominance_task.empty() ? "priority-wcrt" : "response-dominance";
+    if (!options.run_analysis || options.reduction != WorkflowReduction::None || options.extrapolation ||
+        options.time_horizon.has_value() || !options.completion_observation || effective_tie != petri::TieMode::Fifo ||
+        options.canonicalization != engine::CanonicalizationMode::Equality)
+    {
+        throw UnsupportedClassError("--" + option + " requires exact equality exploration with FIFO ties",
+                                    "option:" + option);
+    }
+}
+
+/// Collects execution transition indices for `observer_task` within `trace`.
+/// Throws `UnsupportedClassError` if `observer_task` is absent from `trace`.
+std::vector<std::size_t> collect_suspension_observer_transitions(const lower::LoweringTrace &trace,
+                                                                 std::string_view observer_task)
+{
+    std::vector<std::size_t> transitions;
+    bool found = false;
+    for (const auto &tt : trace.tasks)
+    {
+        if (tt.name == observer_task)
+        {
+            found = true;
+            for (const TransitionId tid : tt.exec_transitions)
+            {
+                if (tid.is_valid())
+                {
+                    transitions.push_back(tid.index());
+                }
+            }
+        }
+    }
+    if (!found)
+    {
+        throw UnsupportedClassError("suspension observer target '" + std::string(observer_task) +
+                                        "' not found in analysis results",
+                                    "task:" + std::string(observer_task));
+    }
+    return transitions;
+}
+
+/// Canonical task-set key identifying a projected cone so identical cones do
+/// not double-count shared deadlock states.
+std::vector<std::string> cone_task_key(const lower::LoweringTrace &cone_trace)
+{
+    std::vector<std::string> key;
+    key.reserve(cone_trace.tasks.size());
+    for (const auto &tt : cone_trace.tasks)
+    {
+        key.push_back(tt.name);
+    }
+    std::sort(key.begin(), key.end());
+    key.erase(std::unique(key.begin(), key.end()), key.end());
+    return key;
 }
 
 bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &options, AnalysisWorkflowResult &out)
@@ -126,7 +254,12 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
     std::vector<TaskMetrics> task_metrics;
     task_metrics.reserve(system.trace.tasks.size());
     bool any_horizon_truncated = false;
+    bool any_max_states_truncated = false;
+    std::string budget_reason;
     std::size_t total_horizon_pruned = 0;
+    std::set<std::string> seen_overflow_places;
+    std::set<std::vector<std::string>> seen_deadlock_cones;
+    std::size_t cone_state_offset = 0;
 
     for (const auto &task_trace : system.trace.tasks)
     {
@@ -146,9 +279,15 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
         cfg.extrapolation = options.extrapolation;
         cfg.project_suspension_clocks = options.project_suspension_clocks;
         cfg.completion_observation = false;
+        cfg.stop_on_miss = options.stop_on_miss;
         cfg.time_horizon = options.time_horizon;
         cfg.max_states = options.max_states;
         cfg.budget = options.budget;
+        if (!options.suspension_observer_task.empty() && task_trace.name == options.suspension_observer_task)
+        {
+            cfg.suspension_observer_transitions =
+                collect_suspension_observer_transitions(cone.trace, options.suspension_observer_task);
+        }
 
         engine::StateClassExplorer explorer(cone.net, cfg,
                                             passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
@@ -157,7 +296,13 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
 
         const auto &stats = explorer.statistics();
         const bool cone_horizon_trunc = options.time_horizon.has_value() && stats.horizon_truncated;
+        const bool cone_max_states_trunc = stats.truncated && !stats.budget_exhausted && !stats.stopped_on_miss;
         any_horizon_truncated = any_horizon_truncated || cone_horizon_trunc;
+        any_max_states_truncated = any_max_states_truncated || cone_max_states_trunc;
+        if (stats.budget_exhausted && budget_reason.empty())
+        {
+            budget_reason = stats.budget_reason;
+        }
         total_horizon_pruned += stats.horizon_pruned_states;
         const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
                                 !options.extrapolation && !stats.truncated && !cone_horizon_trunc;
@@ -194,13 +339,28 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
         MetricsReport cone_report = analyzer.analyze();
 
         merged.bounded = merged.bounded && cone_report.bounded;
-        merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
-                                      cone_report.overflow_places.end());
-        merged.deadlock_states.insert(merged.deadlock_states.end(), cone_report.deadlock_states.begin(),
-                                      cone_report.deadlock_states.end());
+        for (const std::string &place_name : cone_report.overflow_places)
+        {
+            if (seen_overflow_places.insert(place_name).second)
+            {
+                merged.overflow_places.push_back(place_name);
+            }
+        }
+        if (!cone_report.deadlock_states.empty() && seen_deadlock_cones.insert(cone_task_key(cone.trace)).second)
+        {
+            for (const std::size_t local_v : cone_report.deadlock_states)
+            {
+                merged.deadlock_states.push_back(cone_state_offset + local_v);
+            }
+        }
+        cone_state_offset += std::max(stats.total_states, cone_report.states);
         merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
         merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
         merge_channel_metrics(merged.channels, cone_report.channels);
+        if (cone_report.target_ablation.evaluated && task_trace.name == options.ablate_target_task)
+        {
+            merged.target_ablation = cone_report.target_ablation;
+        }
 
         const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
                                      [&](const TaskMetrics &tm) { return tm.name == task_trace.name; });
@@ -214,12 +374,7 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
 
     merged.tasks = std::move(task_metrics);
     merged.time_unit = system.trace.time_unit;
-    int max_rec_cost = options.recovery_cost;
-    for (const auto &tt : system.trace.tasks)
-    {
-        max_rec_cost = std::max(max_rec_cost, tt.preemption_cost);
-    }
-    merged.recovery_cost = max_rec_cost;
+    merged.recovery_cost = effective_report_recovery_cost(&system.trace, options);
     add_hyperperiod_and_cores(system.net, system.trace, merged);
 
     merged.deadlock_analysis_certified = !merged.truncated && !any_horizon_truncated;
@@ -229,14 +384,21 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
     {
         if (ch.overflow)
         {
-            unschedulable = true;
+            if (ch.overflow_certified)
+            {
+                unschedulable = true;
+            }
+            else
+            {
+                unknown = true;
+            }
         }
     }
     for (const auto &tm : merged.tasks)
     {
         if (tm.local_deadlock || tm.non_completion_certified || (tm.has_deadline && tm.deadline_missed) ||
             (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Misses) ||
-            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+            (tm.observed && (tm.has_max_suspension_bound || tm.suspension.has_threshold) && tm.suspension.evaluated &&
              tm.suspension.verdict == SuspensionVerdict::Violated))
         {
             unschedulable = true;
@@ -244,7 +406,7 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
         }
         if ((tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown) ||
             (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Unknown) ||
-            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+            (tm.observed && (tm.has_max_suspension_bound || tm.suspension.has_threshold) && tm.suspension.evaluated &&
              tm.suspension.verdict == SuspensionVerdict::Undecided))
         {
             unknown = true;
@@ -273,8 +435,9 @@ bool run_cone_mode(const lower::LoweredSystem &system, const AnalysisOptions &op
 
     out.report = std::move(merged);
     out.exact = out.report->exact;
-    out.max_states_truncated = out.report->truncated;
+    out.max_states_truncated = any_max_states_truncated;
     out.horizon_truncated = any_horizon_truncated;
+    out.budget_reason = std::move(budget_reason);
     out.exploration_ms = elapsed_ms(start);
     return true;
 }
@@ -301,7 +464,9 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
                                       passes::build_job_probes(system.net, system.trace));
     stage1.build(options.max_states);
     const auto &stage1_stats = stage1.statistics();
-    bool any_horizon_truncated = options.time_horizon.has_value() && stage1_stats.horizon_truncated;
+    const bool stage1_horizon_trunc = options.time_horizon.has_value() && stage1_stats.horizon_truncated;
+    const bool stage1_max_states_trunc =
+        stage1_stats.truncated && !stage1_stats.budget_exhausted && !stage1_stats.stopped_on_miss;
     std::size_t total_horizon_pruned = stage1_stats.horizon_pruned_states;
 
     MetricsAnalyzer stage1_analyzer(stage1.graph(), system.net, stage1.initial_vertices(), &system.trace,
@@ -323,10 +488,52 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
     }
     MetricsReport merged = stage1_analyzer.analyze();
 
-    std::size_t cone_tasks_refined = 0;
-    bool all_observed_exact = !stage1_stats.truncated && !any_horizon_truncated && !options.extrapolation;
+    // Stage 1 runs over-approximate UpperBound zone merging: any deadlock or
+    // place/channel overflow observed in Stage 1 is UNCERTIFIED and may be
+    // spurious. Record covering tasks for exact Stage-2 cone refinement, then
+    // clear Stage-1 deadlocks/overflows so final verdicts come strictly from
+    // exact Stage-2 cones.
+    const bool stage1_had_deadlock = !merged.deadlock_states.empty();
+
+    std::unordered_map<std::string, std::vector<std::string>> place_name_to_tasks;
+    const auto bind_place_to_task = [&](PlaceId pid, const std::string &task_name) {
+        if (pid.is_valid() && pid.index() < system.net.num_places())
+        {
+            place_name_to_tasks[system.net.place(pid).name].push_back(task_name);
+        }
+    };
+    for (const auto &tt : system.trace.tasks)
+    {
+        for (const PlaceId p : tt.all_places)
+        {
+            bind_place_to_task(p, tt.name);
+        }
+        for (const PlaceId p : tt.release_places)
+        {
+            bind_place_to_task(p, tt.name);
+        }
+        if (tt.period_place.has_value())
+        {
+            bind_place_to_task(*tt.period_place, tt.name);
+        }
+        for (const std::string &lock : tt.locks)
+        {
+            if (const auto lit = system.trace.lock_places.find(lock); lit != system.trace.lock_places.end())
+            {
+                bind_place_to_task(lit->second, tt.name);
+            }
+        }
+    }
+    for (const auto &ch : system.trace.channels)
+    {
+        bind_place_to_task(ch.buffer_place, ch.source);
+        bind_place_to_task(ch.buffer_place, ch.target);
+        bind_place_to_task(ch.tx_place, ch.source);
+        bind_place_to_task(ch.tx_place, ch.target);
+    }
 
     std::set<std::string> stage1_overflow_tasks;
+    bool stage1_unowned_overflow = !merged.bounded && merged.overflow_places.empty();
     for (const auto &ch : merged.channels)
     {
         if (ch.overflow)
@@ -335,18 +542,49 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
             stage1_overflow_tasks.insert(ch.target);
         }
     }
+    for (const std::string &place_name : merged.overflow_places)
+    {
+        const auto pit = place_name_to_tasks.find(place_name);
+        if (pit != place_name_to_tasks.end() && !pit->second.empty())
+        {
+            stage1_overflow_tasks.insert(pit->second.begin(), pit->second.end());
+        }
+        else
+        {
+            stage1_unowned_overflow = true;
+        }
+    }
+
+    merged.deadlock_states.clear();
+    merged.overflow_places.clear();
+    merged.bounded = true;
+
+    std::size_t cone_tasks_refined = 0;
+    bool all_observed_exact = true;
+    bool stage2_truncated = false;
+    bool stage2_max_states_truncated = false;
+    bool stage2_horizon_truncated = false;
+    std::string stage2_budget_reason;
+    bool covering_refinement_clean = true;
     std::set<std::pair<std::string, std::string>> refined_channels;
+    std::set<std::string> seen_overflow_places;
+    std::set<std::vector<std::string>> seen_deadlock_cones;
+    std::size_t cone_state_offset = 0;
 
     for (TaskMetrics &tm : merged.tasks)
     {
+        const bool covers_stage1_structural =
+            stage1_had_deadlock || stage1_unowned_overflow || stage1_overflow_tasks.contains(tm.name);
         const bool needs_exact_refinement =
-            stage1_stats.truncated || any_horizon_truncated || tm.local_deadlock || tm.non_completion_certified ||
-            tm.wcrt.infinite || !tm.observed || stage1_overflow_tasks.contains(tm.name) ||
+            stage1_stats.truncated || stage1_horizon_trunc || covers_stage1_structural || tm.local_deadlock ||
+            tm.non_completion_certified || tm.wcrt.infinite || !tm.observed ||
             (tm.has_deadline && tm.verdict != DeadlineVerdict::Meets) ||
             (tm.has_max_response_jitter && tm.jitter_verdict != DeadlineVerdict::Meets) ||
             (tm.has_max_suspension_bound &&
              (!tm.suspension.evaluated || tm.suspension.verdict != SuspensionVerdict::Safe)) ||
-            options.check_max_suspension;
+            options.check_max_suspension ||
+            (!options.suspension_observer_task.empty() && tm.name == options.suspension_observer_task) ||
+            (!options.ablate_target_task.empty() && tm.name == options.ablate_target_task);
         if (!needs_exact_refinement)
         {
             continue;
@@ -368,9 +606,15 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
         cone_cfg.project_suspension_clocks = options.project_suspension_clocks;
         cone_cfg.extrapolation = options.extrapolation;
         cone_cfg.completion_observation = false;
+        cone_cfg.stop_on_miss = options.stop_on_miss;
         cone_cfg.time_horizon = options.time_horizon;
         cone_cfg.max_states = options.max_states;
         cone_cfg.budget = options.budget;
+        if (!options.suspension_observer_task.empty() && tm.name == options.suspension_observer_task)
+        {
+            cone_cfg.suspension_observer_transitions =
+                collect_suspension_observer_transitions(cone.trace, options.suspension_observer_task);
+        }
 
         engine::StateClassExplorer cone_explorer(
             cone.net, cone_cfg, passes::ext::make_scheduler_rule(cone.trace.policy, cone.net, &cone.trace),
@@ -378,12 +622,23 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
         cone_explorer.build(options.max_states);
         const auto &cone_stats = cone_explorer.statistics();
         const bool cone_horizon_trunc = options.time_horizon.has_value() && cone_stats.horizon_truncated;
-        any_horizon_truncated = any_horizon_truncated || cone_horizon_trunc;
+        const bool cone_max_states_trunc =
+            cone_stats.truncated && !cone_stats.budget_exhausted && !cone_stats.stopped_on_miss;
+        stage2_truncated = stage2_truncated || cone_stats.truncated;
+        stage2_max_states_truncated = stage2_max_states_truncated || cone_max_states_trunc;
+        stage2_horizon_truncated = stage2_horizon_truncated || cone_horizon_trunc;
+        if (cone_stats.budget_exhausted && stage2_budget_reason.empty())
+        {
+            stage2_budget_reason = cone_stats.budget_reason;
+        }
         total_horizon_pruned += cone_stats.horizon_pruned_states;
         const bool cone_exact = options.canonicalization == engine::CanonicalizationMode::Equality &&
                                 !options.extrapolation && !cone_stats.truncated && !cone_horizon_trunc;
+        if (covers_stage1_structural && !cone_exact)
+        {
+            covering_refinement_clean = false;
+        }
 
-        merged.truncated = merged.truncated || cone_stats.truncated;
         merged.states += cone_stats.total_states;
         merged.transitions += cone_stats.total_transitions;
 
@@ -415,16 +670,31 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
         MetricsReport cone_report = cone_analyzer.analyze();
 
         merged.bounded = merged.bounded && cone_report.bounded;
-        merged.overflow_places.insert(merged.overflow_places.end(), cone_report.overflow_places.begin(),
-                                      cone_report.overflow_places.end());
-        merged.deadlock_states.insert(merged.deadlock_states.end(), cone_report.deadlock_states.begin(),
-                                      cone_report.deadlock_states.end());
+        for (const std::string &place_name : cone_report.overflow_places)
+        {
+            if (seen_overflow_places.insert(place_name).second)
+            {
+                merged.overflow_places.push_back(place_name);
+            }
+        }
+        if (!cone_report.deadlock_states.empty() && seen_deadlock_cones.insert(cone_task_key(cone.trace)).second)
+        {
+            for (const std::size_t local_v : cone_report.deadlock_states)
+            {
+                merged.deadlock_states.push_back(cone_state_offset + local_v);
+            }
+        }
+        cone_state_offset += std::max(cone_stats.total_states, cone_report.states);
         merged.has_steady_cycle = merged.has_steady_cycle || cone_report.has_steady_cycle;
         merged.recurrent_scc_size = std::max(merged.recurrent_scc_size, cone_report.recurrent_scc_size);
         for (const ChannelMetrics &ch : cone_report.channels)
         {
             const bool first_exact = refined_channels.insert({ch.source, ch.target}).second;
             merge_channel_metrics(merged.channels, std::vector<ChannelMetrics>{ch}, first_exact);
+        }
+        if (cone_report.target_ablation.evaluated && tm.name == options.ablate_target_task)
+        {
+            merged.target_ablation = cone_report.target_ablation;
         }
 
         const auto it = std::find_if(cone_report.tasks.begin(), cone_report.tasks.end(),
@@ -439,35 +709,50 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
         {
             tm.jobs_per_hyperperiod = static_cast<int>(merged.hyperperiod / tm.period);
         }
-        if (!tm.wcrt_exact)
+        if (tm.observed && !tm.wcrt_exact)
         {
             all_observed_exact = false;
         }
         ++cone_tasks_refined;
     }
 
+    const bool all_tasks_refined = (cone_tasks_refined == merged.tasks.size());
+    const bool effective_truncated =
+        all_tasks_refined ? stage2_truncated : (stage1_stats.truncated || stage2_truncated);
+    const bool effective_max_states_truncated =
+        all_tasks_refined ? stage2_max_states_truncated : (stage1_max_states_trunc || stage2_max_states_truncated);
+    const bool effective_horizon_truncated =
+        all_tasks_refined ? stage2_horizon_truncated : (stage1_horizon_trunc || stage2_horizon_truncated);
+    const std::string effective_budget_reason =
+        all_tasks_refined ? stage2_budget_reason
+                          : (!stage2_budget_reason.empty() ? stage2_budget_reason : stage1_stats.budget_reason);
+
     merged.time_unit = system.trace.time_unit;
-    int max_rec_cost = options.recovery_cost;
-    for (const auto &tt : system.trace.tasks)
-    {
-        max_rec_cost = std::max(max_rec_cost, tt.preemption_cost);
-    }
-    merged.recovery_cost = max_rec_cost;
-    merged.deadlock_analysis_certified = !merged.truncated && !any_horizon_truncated;
+    merged.recovery_cost = effective_report_recovery_cost(&system.trace, options);
+    merged.truncated = effective_truncated;
+    merged.deadlock_analysis_certified =
+        !effective_truncated && !effective_horizon_truncated && covering_refinement_clean;
     bool unschedulable = !merged.deadlock_states.empty();
-    bool unknown = merged.truncated || any_horizon_truncated;
+    bool unknown = !merged.deadlock_analysis_certified;
     for (const auto &ch : merged.channels)
     {
         if (ch.overflow)
         {
-            unschedulable = true;
+            if (ch.overflow_certified)
+            {
+                unschedulable = true;
+            }
+            else
+            {
+                unknown = true;
+            }
         }
     }
     for (const auto &tm : merged.tasks)
     {
         if (tm.local_deadlock || tm.non_completion_certified || (tm.has_deadline && tm.deadline_missed) ||
             (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Misses) ||
-            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+            (tm.observed && (tm.has_max_suspension_bound || tm.suspension.has_threshold) && tm.suspension.evaluated &&
              tm.suspension.verdict == SuspensionVerdict::Violated))
         {
             unschedulable = true;
@@ -475,7 +760,7 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
         }
         if ((tm.has_deadline && tm.verdict == DeadlineVerdict::Unknown) ||
             (tm.observed && tm.has_max_response_jitter && tm.jitter_verdict == DeadlineVerdict::Unknown) ||
-            (tm.observed && tm.has_max_suspension_bound && tm.suspension.evaluated &&
+            (tm.observed && (tm.has_max_suspension_bound || tm.suspension.has_threshold) && tm.suspension.evaluated &&
              tm.suspension.verdict == SuspensionVerdict::Undecided))
         {
             unknown = true;
@@ -484,24 +769,25 @@ bool run_screen_mode(const lower::LoweredSystem &system, const AnalysisOptions &
     merged.schedulability = unschedulable ? Schedulability::Unschedulable
                                           : (unknown ? Schedulability::Unknown : Schedulability::Schedulable);
     merged.schedulable = merged.schedulability == Schedulability::Schedulable;
-    merged.exact = !merged.truncated && !any_horizon_truncated && cone_tasks_refined == merged.tasks.size() &&
+    merged.exact = !effective_truncated && !effective_horizon_truncated && all_tasks_refined &&
                    options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation;
     merged.wcrt_exact =
-        all_observed_exact && cone_tasks_refined == merged.tasks.size() && !merged.truncated && !any_horizon_truncated;
-    merged.wcrt_lb_valid = cone_tasks_refined == merged.tasks.size() &&
-                           options.canonicalization == engine::CanonicalizationMode::Equality && !options.extrapolation;
+        all_observed_exact && all_tasks_refined && !effective_truncated && !effective_horizon_truncated;
+    merged.wcrt_lb_valid = all_tasks_refined && options.canonicalization == engine::CanonicalizationMode::Equality &&
+                           !options.extrapolation;
     if (options.time_horizon.has_value())
     {
         merged.horizon.enabled = true;
         merged.horizon.bound = *options.time_horizon;
-        merged.horizon.truncated = any_horizon_truncated;
+        merged.horizon.truncated = effective_horizon_truncated;
         merged.horizon.pruned_states = total_horizon_pruned;
     }
 
     out.report = std::move(merged);
     out.exact = out.report->exact;
-    out.max_states_truncated = out.report->truncated;
-    out.horizon_truncated = any_horizon_truncated;
+    out.max_states_truncated = effective_max_states_truncated;
+    out.horizon_truncated = effective_horizon_truncated;
+    out.budget_reason = effective_budget_reason;
     out.exploration_ms = elapsed_ms(start);
     return true;
 }
@@ -536,7 +822,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
                 }
                 const auto &tr = net.transition(tid);
                 const int latest = tr.time_interval.effective_latest();
-                if (tr.suspendable && (latest == kInfTime || latest > 0))
+                if ((tr.suspendable || trace.has_interrupts()) && (latest == kInfTime || latest > 0))
                 {
                     net.add_recovery_transition(tr.name + "_recover", tid.index(), options.recovery_cost, tr.priority,
                                                 tr.core);
@@ -552,6 +838,11 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             response_dominance ? options.response_dominance_task : options.priority_wcrt_task;
         const bool focused_response = !response_task.empty();
 
+        if (focused_response)
+        {
+            validate_focused_response_options(options, net.tie_mode());
+        }
+
         if (options.certify_periodic && (!options.run_analysis || options.reduction != WorkflowReduction::None ||
                                          options.canonicalization != engine::CanonicalizationMode::Equality ||
                                          options.extrapolation || options.time_horizon.has_value() || focused_response))
@@ -565,6 +856,29 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             return Result<AnalysisWorkflowResult>::success(std::move(result));
         }
 
+        // Open time endpoints `(a, b)`, `[a, b)`, `(a, b]` are contracted to closed
+        // integer bounds `[a + 1, b - 1]` in the closed DBM domain (`interval.h`),
+        // which strictly under-approximates dense-time R>=0 semantics and would render
+        // WCRT upper bounds and `DeadlineVerdict::Meets` unsound. Fail closed until
+        // strict `<` bound bits are added to `engine::DBM`.
+        if (net.has_open_intervals())
+        {
+            throw UnsupportedClassError(
+                "open time intervals (left_open/right_open) are not supported for exact dense-time analysis "
+                "under closed integer DBMs",
+                "net:open_interval");
+        }
+
+        if (!options.suspension_observer_task.empty())
+        {
+            if (!has_trace)
+            {
+                throw UnsupportedClassError("--suspension-observer requires a lowered TDG trace",
+                                            "option:suspension-observer");
+            }
+            (void)collect_suspension_observer_transitions(trace, options.suspension_observer_task);
+        }
+
         if (options.reduction == WorkflowReduction::Screen && !options.build_scg_graph && has_trace)
         {
             if (run_screen_mode(result.system, options, result))
@@ -572,7 +886,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
                 if (result.report.has_value())
                 {
                     record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated,
-                                                result.horizon_truncated, options.max_states);
+                                                result.horizon_truncated, options.max_states, result.budget_reason);
                 }
                 return Result<AnalysisWorkflowResult>::success(std::move(result));
             }
@@ -586,7 +900,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
                 if (result.report.has_value())
                 {
                     record_analysis_diagnostics(diagnostics, *result.report, result.max_states_truncated,
-                                                result.horizon_truncated, options.max_states);
+                                                result.horizon_truncated, options.max_states, result.budget_reason);
                 }
                 return Result<AnalysisWorkflowResult>::success(std::move(result));
             }
@@ -600,7 +914,16 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
         engine::StateCanonicalizerFn canonicalizer;
         if (symmetry_requested && has_trace)
         {
-            symmetry = std::make_unique<passes::TaskSymmetry>(net, trace);
+            std::unordered_set<std::string> excluded_tasks;
+            if (!options.suspension_observer_task.empty())
+            {
+                excluded_tasks.insert(options.suspension_observer_task);
+            }
+            if (!options.max_suspension_task.empty())
+            {
+                excluded_tasks.insert(options.max_suspension_task);
+            }
+            symmetry = std::make_unique<passes::TaskSymmetry>(net, trace, std::move(excluded_tasks));
             if (symmetry->has_nontrivial_group())
             {
                 canonicalizer = symmetry->as_canonicalizer();
@@ -630,32 +953,8 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
         cfg.project_suspension_clocks = options.project_suspension_clocks;
         if (!options.suspension_observer_task.empty())
         {
-            if (!has_trace)
-            {
-                throw UnsupportedClassError("--suspension-observer requires a lowered TDG trace",
-                                            "option:suspension-observer");
-            }
-            bool found_obs = false;
-            for (const auto &tt : trace.tasks)
-            {
-                if (tt.name == options.suspension_observer_task)
-                {
-                    found_obs = true;
-                    for (const TransitionId tid : tt.exec_transitions)
-                    {
-                        if (tid.is_valid())
-                        {
-                            cfg.suspension_observer_transitions.push_back(tid.index());
-                        }
-                    }
-                }
-            }
-            if (!found_obs)
-            {
-                throw UnsupportedClassError("suspension observer target '" + options.suspension_observer_task +
-                                                "' not found in analysis results",
-                                            "task:" + options.suspension_observer_task);
-            }
+            cfg.suspension_observer_transitions =
+                collect_suspension_observer_transitions(trace, options.suspension_observer_task);
         }
         cfg.time_horizon = options.time_horizon;
         cfg.completion_observation = need_metrics && observation_exact_graph && has_trace && response_dominance;
@@ -693,13 +992,25 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
         if (need_metrics)
         {
             const auto metrics_start = Clock::now();
-            const bool lb_valid = !upper_bound_merging && !options.extrapolation &&
+            // Soundness on unlabeled symmetry-quotient edges:
+            // Quotient edges u --t--> pi(v) do not yet record the canonicalizing
+            // permutation `FiringEdge::sym_perm_id`. Evaluating unpermuted Path-LP
+            // across quotient edges is unsound in BOTH directions: it can reject
+            // valid quotient paths as LP-infeasible (invalidating upper bounds) and
+            // synthesize cross-task lower bounds (producing false deadline misses).
+            //
+            // Until Wave 2 adds permutation-labeled quotient edges and lifts Path-LP
+            // and window predicates along composed permutations Pi_k = pi_k o ... o pi_1,
+            // disable Path-LP (`exact_wcrt = false`) and lower-bound certification
+            // (`lb_valid = false`) whenever `result.symmetry_applied == true`, falling
+            // back to permutation-invariant raw DBM dwell DP plus orbit pooling.
+            const bool lb_valid = !upper_bound_merging && !options.extrapolation && !result.symmetry_applied &&
                                   options.canonicalization == engine::CanonicalizationMode::Equality;
             MetricsAnalyzer analyzer(explorer.graph(), net, explorer.initial_vertices(), trace_ptr, result.exact,
                                      lb_valid);
             analyzer.set_completion_observation(explorer.observation_active(),
                                                 /*saturate=*/!focused_response);
-            analyzer.set_exact_wcrt(options.completion_observation);
+            analyzer.set_exact_wcrt(options.completion_observation && !result.symmetry_applied);
             analyzer.set_graph_truncated(stats.truncated);
             analyzer.set_certified_deadlock_vertex(stats.certified_deadlock_vertex);
             analyzer.set_periodic_certification(options.certify_periodic);
@@ -726,16 +1037,7 @@ Result<AnalysisWorkflowResult> run_lowered_workflow(lower::LoweredSystem system,
             }
 
             MetricsReport report = analyzer.analyze();
-            int eff_rec_cost = options.recovery_cost;
-            if (eff_rec_cost <= 0 && has_trace)
-            {
-                eff_rec_cost = trace.default_preemption_cost;
-                for (const auto &tt : trace.tasks)
-                {
-                    eff_rec_cost = std::max(eff_rec_cost, tt.preemption_cost);
-                }
-            }
-            report.recovery_cost = eff_rec_cost;
+            report.recovery_cost = effective_report_recovery_cost(trace_ptr, options);
             if (focused_response)
             {
                 const auto target = std::find_if(report.tasks.begin(), report.tasks.end(),
@@ -804,15 +1106,7 @@ Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph &graph, co
     {
         try
         {
-            const std::string option = options.response_dominance_task.empty() ? "priority-wcrt" : "response-dominance";
-            if (!options.run_analysis || options.reduction != WorkflowReduction::None || options.extrapolation ||
-                options.time_horizon.has_value() || !options.completion_observation ||
-                effective_tie != petri::TieMode::Fifo ||
-                options.canonicalization != engine::CanonicalizationMode::Equality)
-            {
-                throw UnsupportedClassError("--" + option + " requires exact equality exploration with FIFO ties",
-                                            "option:" + option);
-            }
+            validate_focused_response_options(options, effective_tie);
             if (!options.priority_wcrt_task.empty())
             {
                 projection = passes::project_priority_wcrt(graph, options.priority_wcrt_task);
@@ -833,11 +1127,33 @@ Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph &graph, co
     lower::LowerOptions lower_opts;
     lower_opts.tie_mode = options.tie_mode;
     lower_opts.tie_mode_explicit = options.tie_mode_explicit;
-    if (options.recovery_cost > 0)
+    std::optional<tdg::Graph> overridden_graph;
+    if (options.recovery_cost_explicit && options.recovery_cost == 0)
+    {
+        // Explicit `--recovery-cost 0` clears TDG/JSON preemption costs before
+        // lowering so zero recovery transitions are generated and trace metadata
+        // stays consistent across full, cone, and screen modes.
+        overridden_graph = projection ? *projection : graph;
+        overridden_graph->platform.preemption_cost = 0;
+        for (tdg::CoreSpec &cs : overridden_graph->platform.cores)
+        {
+            cs.preemption_cost.reset();
+        }
+        for (tdg::Node &node : overridden_graph->nodes_mut())
+        {
+            if (tdg::TaskSpec *task = tdg::as_task(node))
+            {
+                task->preemption_cost.reset();
+            }
+        }
+        lower_opts.recovery_cost_override = 0;
+    }
+    else if (options.recovery_cost_explicit || options.recovery_cost > 0)
     {
         lower_opts.recovery_cost_override = options.recovery_cost;
     }
-    auto lowered = lower::try_lower_tdg(projection ? *projection : graph, lower_opts, diagnostics);
+    const tdg::Graph &lower_input = overridden_graph ? *overridden_graph : (projection ? *projection : graph);
+    auto lowered = lower::try_lower_tdg(lower_input, lower_opts, diagnostics);
     if (!lowered)
     {
         return Result<AnalysisWorkflowResult>::failure(lowered.error());
@@ -850,9 +1166,40 @@ Result<AnalysisWorkflowResult> run_net_workflow(const petri::Net &net, const low
 {
     lower::LoweredSystem system;
     system.net = net;
+    if (options.tie_mode_explicit)
+    {
+        system.net.set_tie_mode(options.tie_mode);
+    }
     if (trace != nullptr)
     {
         system.trace = *trace;
+    }
+
+    if (!options.priority_wcrt_task.empty() || !options.response_dominance_task.empty())
+    {
+        try
+        {
+            if (!options.priority_wcrt_task.empty())
+            {
+                throw UnsupportedClassError("--priority-wcrt requires a TDG model for priority-prefix projection",
+                                            "option:priority-wcrt");
+            }
+            if (trace == nullptr)
+            {
+                throw UnsupportedClassError("--response-dominance requires a lowered TDG trace",
+                                            "option:response-dominance");
+            }
+            validate_focused_response_options(options, system.net.tie_mode());
+        }
+        catch (const UnsupportedClassError &error)
+        {
+            spdlog::error("[WCRT] {}", error.what());
+            if (diagnostics != nullptr)
+            {
+                diagnostics->add("E-UNS-001", error.what(), error.subject());
+            }
+            return Result<AnalysisWorkflowResult>::failure(error.what());
+        }
     }
     return run_lowered_workflow(std::move(system), options, diagnostics, 0);
 }
@@ -921,6 +1268,14 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
                              "task:" + task.name, std::nullopt,
                              "adjust priorities, cores, or periods so the task can meet its deadline");
         }
+        else if (task.non_completion_certified)
+        {
+            any_deadline_miss = true;
+            diagnostics->add("R-ANA-002",
+                             "task '" + task.name + "' provably never completes (certified non-completion)",
+                             "task:" + task.name, std::nullopt,
+                             "adjust priorities, cores, or periods so the task can complete");
+        }
         if (task.observed && task.has_max_response_jitter && task.jitter_verdict == DeadlineVerdict::Misses)
         {
             any_jitter_violation = true;
@@ -932,8 +1287,8 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
                              "task:" + task.name, std::nullopt,
                              "reduce interference/blocking variance or relax max_response_jitter");
         }
-        if (task.observed && task.has_max_suspension_bound && task.suspension.evaluated &&
-            task.suspension.verdict == SuspensionVerdict::Violated)
+        if (task.observed && (task.has_max_suspension_bound || task.suspension.has_threshold) &&
+            task.suspension.evaluated && task.suspension.verdict == SuspensionVerdict::Violated)
         {
             any_suspension_violation = true;
             diagnostics->add("R-ANA-006",
@@ -961,12 +1316,20 @@ void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &
                              "chain:" + chain.id, std::nullopt,
                              "adjust priorities, cores, or periods so the chain can meet its deadline");
         }
+        else if (chain.observed && chain.non_completion_certified)
+        {
+            any_deadline_miss = true;
+            diagnostics->add("R-ANA-002",
+                             "chain '" + chain.id + "' provably never completes (certified non-completion)",
+                             "chain:" + chain.id, std::nullopt,
+                             "adjust priorities, cores, or periods so the chain can complete");
+        }
     }
 
     bool any_channel_overflow = false;
     for (const auto &ch : report.channels)
     {
-        if (ch.overflow)
+        if (ch.overflow && ch.overflow_certified)
         {
             any_channel_overflow = true;
             diagnostics->add("R-ANA-007",

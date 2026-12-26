@@ -1,5 +1,15 @@
+/// @file lp_solver.cpp
+/// @brief Implementation of the fail-closed HiGHS LP/MILP solver wrapper.
+///
+/// Reuses a silent, single-threaded `thread_local Highs` instance to avoid
+/// per-query solver initialization overhead across path-LP verification.
+/// Every non-conclusive HiGHS return status or model status is mapped strictly
+/// to `SolveResult::solver_error = true` rather than being conflated with
+/// `SolveResult::infeasible = true`.
+
 #include "verify/lp_solver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -11,6 +21,7 @@ namespace ptpn::verify
 namespace
 {
 
+/// Returns a thread-local silent single-threaded HiGHS instance.
 Highs &thread_local_highs()
 {
     thread_local Highs highs;
@@ -25,6 +36,7 @@ Highs &thread_local_highs()
     return highs;
 }
 
+/// Converts a row-sparse `LinearProgram` into a HiGHS `HighsModel`.
 HighsModel build_highs_model(const LinearProgram &program, bool maximize)
 {
     HighsModel model;
@@ -98,12 +110,14 @@ HighsModel build_highs_model(const LinearProgram &program, bool maximize)
     return model;
 }
 
+/// Runs the loaded HiGHS model and maps the result strictly into `{optimal, infeasible, unbounded, solver_error}`.
 SolveResult run_and_extract(Highs &highs)
 {
     SolveResult out;
     const HighsStatus run_status = highs.run();
     if (run_status != HighsStatus::kOk && run_status != HighsStatus::kWarning)
     {
+        out.solver_error = true;
         return out;
     }
 
@@ -111,20 +125,28 @@ SolveResult run_and_extract(Highs &highs)
     if (status == HighsModelStatus::kUnboundedOrInfeasible)
     {
         // Presolve could not separate unbounded vs infeasible; re-solve with presolve disabled
-        // so an infeasible LP is never mistaken for an unbounded one.
+        // so an infeasible LP is never mistaken for an unbounded one (nor vice versa).
         highs.setOptionValue("presolve", "off");
         const HighsStatus retry = highs.run();
-        if (retry == HighsStatus::kOk || retry == HighsStatus::kWarning)
-        {
-            status = highs.getModelStatus();
-        }
         highs.setOptionValue("presolve", "choose");
+        if (retry != HighsStatus::kOk && retry != HighsStatus::kWarning)
+        {
+            out.solver_error = true;
+            return out;
+        }
+        status = highs.getModelStatus();
     }
 
     if (status == HighsModelStatus::kOptimal)
     {
+        const double obj_val = highs.getInfo().objective_function_value;
+        if (!std::isfinite(obj_val))
+        {
+            out.solver_error = true;
+            return out;
+        }
         out.optimal = true;
-        out.objective = highs.getInfo().objective_function_value;
+        out.objective = obj_val;
         out.primal = highs.getSolution().col_value;
     }
     else if (status == HighsModelStatus::kInfeasible)
@@ -135,9 +157,17 @@ SolveResult run_and_extract(Highs &highs)
     {
         out.unbounded = true;
     }
+    else
+    {
+        // Any other status (kTimeLimit, kIterationLimit, kSolveError, kModelError,
+        // kUnknown, unresolved kUnboundedOrInfeasible, etc.) is non-conclusive and
+        // must fail closed rather than being misinterpreted as proven infeasibility.
+        out.solver_error = true;
+    }
     return out;
 }
 
+/// Evaluates row feasibility directly when `program.num_vars == 0` (`0 in [lower, upper]`).
 bool zero_var_rows_feasible(const LinearProgram &program) noexcept
 {
     for (const SparseRow &row : program.rows)
@@ -174,6 +204,7 @@ SolveResult solve_linear_program(const LinearProgram &program)
     const HighsStatus pass_status = highs.passModel(std::move(model));
     if (pass_status != HighsStatus::kOk && pass_status != HighsStatus::kWarning)
     {
+        out.solver_error = true;
         return out;
     }
     return run_and_extract(highs);
@@ -204,12 +235,15 @@ std::pair<SolveResult, SolveResult> solve_linear_program_min_max(const LinearPro
     const HighsStatus pass_status = highs.passModel(std::move(model));
     if (pass_status != HighsStatus::kOk && pass_status != HighsStatus::kWarning)
     {
+        min_out.solver_error = true;
+        max_out.solver_error = true;
         return {min_out, max_out};
     }
 
     min_out = run_and_extract(highs);
     if (!min_out.optimal && !min_out.unbounded)
     {
+        // Propagates either proven `infeasible` or `solver_error` consistently to both outputs.
         return {min_out, min_out};
     }
 
@@ -220,6 +254,7 @@ std::pair<SolveResult, SolveResult> solve_linear_program_min_max(const LinearPro
         const HighsStatus max_pass = highs.passModel(std::move(max_model));
         if (max_pass != HighsStatus::kOk && max_pass != HighsStatus::kWarning)
         {
+            max_out.solver_error = true;
             return {min_out, max_out};
         }
         max_out = run_and_extract(highs);
@@ -228,6 +263,7 @@ std::pair<SolveResult, SolveResult> solve_linear_program_min_max(const LinearPro
 
     if (highs.changeObjectiveSense(ObjSense::kMaximize) != HighsStatus::kOk)
     {
+        max_out.solver_error = true;
         return {min_out, max_out};
     }
     max_out = run_and_extract(highs);

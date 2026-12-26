@@ -1,3 +1,14 @@
+/// @file metrics.h
+/// @brief Symbolic State-Class Graph (SCG) verification report types and `MetricsAnalyzer`.
+///
+/// Computes formally sound verification metrics over `(ZoneGraph, petri::Net)`
+/// with optional `LoweringTrace` semantic provenance:
+/// - Structural boundedness, channel occupancy/overflow, and LP-certified deadlocks
+/// - Per-task and end-to-end chain exact polyhedral WCRT/BCRT/jitter/verdicts
+/// - Certified local deadlock / starvation SCCs (`compute_local_deadlocks`)
+/// - Continuous post-service suspension duration verification (`compute_suspension_metrics`)
+/// - Per-lock hold/contention bounds (`compute_locks`) and core utilization (`compute_utilisation`).
+
 #ifndef PTPN_VERIFY_METRICS_H
 #define PTPN_VERIFY_METRICS_H
 
@@ -7,6 +18,8 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "common/ids.h"
@@ -277,6 +290,16 @@ struct TaskMetrics
     WitnessDecomposition wcrt_decomposition;
 };
 
+/// Per-lock hold and contention timing bounds over the symbolic SCG.
+/// - `worst_hold`: longest contiguous hold duration (`avail < held_baseline`) via
+///   Tarjan SCC + DAG longest-path DP accumulating edge `dwell_max` (including split
+///   multi-segment critical sections and preemption while held; `inf` on hold cycles/sinks).
+/// - `total_hold`: graph-wide sum of per-state max dwells across held SCG states
+///   (aggregate coverage metric, bounded by `inf` whenever `worst_hold` is infinite;
+///   guaranteed `>= worst_hold`).
+/// - `total_wait`: longest contiguous contended-wait duration (`avail == 0` with at least
+///   one task at a `name`-specific request/spin-wait place from `TaskTrace::lock_spans`),
+///   computed via the same SCC + DAG longest-path DP so it is invariant to zone splitting.
 struct LockMetrics
 {
     std::string name;
@@ -305,6 +328,8 @@ struct ChannelMetrics
     int initial_tokens = 0;
     int max_occupancy = 0;
     bool overflow = false;
+    /// True iff `overflow` was certified on a non-over-approximated graph (and LP-verified on stopwatch nets).
+    bool overflow_certified = false;
     bool drop_on_full = false;
     std::optional<int> payload_bytes;
 };
@@ -506,6 +531,8 @@ class MetricsAnalyzer
         std::vector<std::string> locks;
         std::vector<std::size_t> lock_places;
         std::vector<std::size_t> lock_request_places;
+        /// Pairs `(lock_place, request_place)` from `TaskTrace::lock_spans` (both mutex & spinlock).
+        std::vector<std::pair<std::size_t, std::size_t>> lock_request_bindings;
         std::vector<std::size_t> all_places;
         std::vector<std::size_t> in_flight_places;
         std::vector<std::size_t> admitted_places;
@@ -565,6 +592,7 @@ class MetricsAnalyzer
         bool budget_exceeded = false;
         bool prefix_unverified = false;
         bool unverified_cycle = false;
+        bool has_deadlock_branch = false;
         std::size_t window_states = 0;
         std::size_t window_edges = 0;
     };
@@ -598,13 +626,29 @@ class MetricsAnalyzer
         std::vector<ScgPathStep> steps;
     };
 
+    struct CachedPrefixEntry
+    {
+        std::vector<CachedPrefix> prefixes;
+        /// True iff A* prefix search hit depth/count/expansion limits before exhausting all paths.
+        bool search_truncated = false;
+        /// True iff a cycle was encountered along vertices that can reach the target.
+        bool has_cycle_on_reach = false;
+    };
+
     std::size_t num_vertices_ = 0;
     std::vector<std::vector<Edge>> out_edges_;
     std::vector<const engine::DiscreteLayout *> discrete_of_;
     std::vector<std::size_t> scvertex_of_;
+    std::vector<std::size_t> initial_compact_ids_;
+    std::unordered_set<std::size_t> initial_compact_set_;
     mutable std::vector<std::vector<std::size_t>> graph_rev_adj_;
     mutable bool graph_rev_built_ = false;
-    mutable std::unordered_map<std::size_t, std::vector<CachedPrefix>> prefix_cache_;
+    mutable std::unordered_map<std::size_t, CachedPrefixEntry> prefix_cache_;
+    std::vector<bool> channel_overflow_certified_;
+    std::unordered_map<std::string, bool> task_bcrt_lb_complete_;
+    std::unordered_map<std::string, bool> task_bcrt_verified_;
+    std::unordered_map<std::string, long long> task_verified_bcrt_ub_;
+    bool pre_horizon_lb_valid_ = true;
     std::vector<TaskTopology> tasks_;
     std::vector<int> transition_task_;
     std::vector<bool> transition_is_exec_;
@@ -613,6 +657,9 @@ class MetricsAnalyzer
     {
         return !graph_truncated_ && !horizon_.truncated;
     }
+
+    [[nodiscard]] bool has_valid_zones() const noexcept;
+    [[nodiscard]] const CachedPrefixEntry &find_simple_prefixes(std::size_t target_v) const;
 
     void flatten_graph();
     void build_topology();
@@ -624,7 +671,9 @@ class MetricsAnalyzer
     [[nodiscard]] bool task_in_flight(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_pending(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_active(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool task_has_active_recovery(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_suspended(const TaskTopology &task, std::size_t v) const;
+    [[nodiscard]] bool task_interfered(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_waiting_initial(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool task_spinning(const TaskTopology &task, std::size_t v) const;
     [[nodiscard]] bool core_busy(int core, std::size_t v) const;
@@ -653,7 +702,8 @@ class MetricsAnalyzer
         bool verify_prefixes, bool certify_cycles, bool compute_branch_min = false, double stop_at_lb = -1.0,
         long long active_time_cap = -1, tdg::ChainSemantics semantics = tdg::ChainSemantics::Precedence,
         std::span<const std::optional<std::size_t>> commit_transitions = {},
-        bool start_wait_next_release = false, std::span<const char> hop_is_dataflow = {}) const;
+        bool start_wait_next_release = false, std::span<const char> hop_is_dataflow = {},
+        bool track_deadlocks = true) const;
 };
 
 } // namespace ptpn::verify

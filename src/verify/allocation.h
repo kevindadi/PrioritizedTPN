@@ -1,3 +1,13 @@
+/// @file allocation.h
+/// @brief Multicore task-to-core allocation synthesis backed by exact P-TPN verification.
+///
+/// Explores per-task `allowed_cores` domains using:
+/// - Sound capacity lower-bound pruning (`min_util_by_core[c] > core_cap`)
+/// - HiGHS MILP load/utilization-balanced seeding (normalizing utilization by
+///   each core's parallel slot capacity `core_cap` for fair heterogeneous scoring)
+/// - Full exact P-TPN state-class exploration + metrics verification per candidate
+/// - Multi-objective Pareto frontier tracking over `(max_wcrt, max_utilization, max_core_load)`.
+
 #ifndef PTPN_VERIFY_ALLOCATION_H
 #define PTPN_VERIFY_ALLOCATION_H
 
@@ -37,6 +47,9 @@ struct AllocationOptions
     bool require_certified_wcet = false;
 };
 
+/// Verification summary for a single candidate task-to-core assignment.
+/// `max_utilization` is normalized by per-core parallel slot capacity (`util / core_cap`)
+/// so heterogeneous multi-slot and single-slot cores are scored on a uniform `[0, 1]` scale.
 struct CandidateSummary
 {
     std::vector<std::pair<std::string, int>> assignment;

@@ -1,3 +1,20 @@
+/// @file metrics_deadlock.cpp
+/// @brief Tarjan SCC decomposition and certified local-deadlock (starvation) analysis.
+///
+/// Key formal invariants:
+/// - Unverified DBM-graph SCCs are NEVER blindly flagged as `local_deadlock = true`
+///   (`Schedulability::Unschedulable`), even when `periodic_certification_ == false`.
+/// - When `periodic_certification_ == true`, candidate starvation cycles are certified
+///   by exact integer point-state replay (`replay_cycle`) checking full discrete state
+///   equality (`marking`, `priority_enabled`, `interrupted_running`, `recovery_pending`).
+/// - When `periodic_certification_ == false`, a cyclic SCC is marked `local_deadlock = true`
+///   ONLY if either (a) `metrics.non_completion_certified` was already proven by
+///   `evaluate_window_lp`'s fixed-point LP + 3-unroll replay, or (b) `solve_scg_periodic_cycle_lp`
+///   (which internally validates fixed-point clock equality + 3-unroll concrete replay)
+///   certifies a candidate periodic cycle inside the SCC. Spurious stopwatch DBM cycles
+///   (e.g., jitter-cancellation artifacts) remain `local_deadlock = false` while preserving
+///   `candidate_scc_count > 0` so undecided cases fail closed to `Unknown` rather than false `Unschedulable`.
+
 #include "verify/metrics.h"
 
 #include <algorithm>
@@ -11,6 +28,7 @@
 #include "engine/explorer.h"
 #include "passes/ext_schedulers/factory.h"
 #include "passes/probes.h"
+#include "verify/path_witness_lp.h"
 
 namespace ptpn::verify
 {
@@ -80,14 +98,20 @@ std::optional<Path> shortest_word(const LabelledEdges &edges, const std::vector<
     return path;
 }
 
+/// Compares a concrete replayed point state against a symbolic ZoneGraph DiscreteLayout,
+/// including NMI-interrupted non-preemptive context (`interrupted_running`) and CRPD `recovery_pending`.
 bool same_discrete_state(const engine::StateClass &point, const engine::DiscreteLayout &symbolic)
 {
-    return point.marking == symbolic.marking && point.priority_enabled == symbolic.priority_enabled;
+    return point.marking == symbolic.marking && point.priority_enabled == symbolic.priority_enabled &&
+           point.interrupted_running == symbolic.interrupted_running &&
+           point.recovery_pending == symbolic.recovery_pending;
 }
 
+/// Compares two concrete replayed point states for full discrete cycle-anchor equality.
 bool same_discrete_pair(const engine::StateClass &left, const engine::StateClass &right)
 {
-    return left.marking == right.marking && left.priority_enabled == right.priority_enabled;
+    return left.marking == right.marking && left.priority_enabled == right.priority_enabled &&
+           left.interrupted_running == right.interrupted_running && left.recovery_pending == right.recovery_pending;
 }
 
 bool replay_step(const petri::Net &net, const engine::StateClassExplorer &replay, engine::StateClass &point,
@@ -495,54 +519,196 @@ void MetricsAnalyzer::compute_local_deadlocks(MetricsReport &report)
         }
 
         std::vector<char> progress_component(component_size.size(), 0);
+        const bool zones_ready = has_valid_zones();
+        std::size_t lp_queries = 0;
         std::size_t attempts = 0;
-        for (std::size_t v = 0; v < num_vertices_; ++v)
+
+        if (!periodic_certification_ && metrics.non_completion_certified)
         {
-            if (component[v] < 0)
+            // Non-completion was already proven by `evaluate_window_lp`'s fixed-point LP +
+            // 3-unroll concrete replay. Map the certified cycle anchor to its cyclic SCC.
+            bool mapped_scc = false;
+            if (metrics.non_completion_certificate.has_value())
             {
-                continue;
+                const auto &cert = *metrics.non_completion_certificate;
+                std::size_t cur_v = cert.initial_state;
+                bool walked = cur_v < num_vertices_;
+                for (const NonCompletionStep &step : cert.prefix)
+                {
+                    if (!walked)
+                    {
+                        break;
+                    }
+                    bool found = false;
+                    for (const Edge &e : out_edges_[cur_v])
+                    {
+                        if (e.transition_id >= 0 &&
+                            static_cast<std::size_t>(e.transition_id) == step.transition_id)
+                        {
+                            cur_v = e.target;
+                            found = true;
+                            break;
+                        }
+                    }
+                    walked = found && cur_v < num_vertices_;
+                }
+                if (walked && component[cur_v] >= 0)
+                {
+                    const std::size_t anchor_c = static_cast<std::size_t>(component[cur_v]);
+                    if (anchor_c < component_size.size() &&
+                        (component_size[anchor_c] > 1 || component_cyclic[anchor_c] != 0))
+                    {
+                        progress_component[anchor_c] = 1;
+                        mapped_scc = true;
+                    }
+                }
             }
-            const std::size_t c = static_cast<std::size_t>(component[v]);
-            for (const auto &[target, transition_id] : edges_with_labels[v])
+            if (!mapped_scc)
             {
-                if (component[target] != component[v])
+                // Fallback when the certified cycle lies in a cyclic pending SCC whose prefix
+                // had non-unique transition labels: mark any cyclic SCC carrying periodic progress,
+                // or otherwise every cyclic pending SCC.
+                bool any_periodic_scc = false;
+                for (std::size_t v = 0; v < num_vertices_; ++v)
                 {
-                    continue;
-                }
-                const std::size_t t = static_cast<std::size_t>(transition_id);
-                if (t >= net_.num_transitions() || all_periodic.count(t) == 0 || periodic_of_task.count(t) > 0)
-                {
-                    continue;
-                }
-                if (net_.transition(TransitionId{t}).time_interval.effective_earliest() > 0)
-                {
-                    if (!periodic_certification_)
+                    if (component[v] < 0)
                     {
-                        progress_component[c] = 1;
-                        break;
+                        continue;
                     }
-                    if (attempts++ == kCandidateLimit)
+                    const std::size_t c = static_cast<std::size_t>(component[v]);
+                    for (const auto &[target, transition_id] : edges_with_labels[v])
                     {
-                        break;
-                    }
-                    const auto prefix = shortest_word(prefix_edges, initials, v);
-                    const auto tail = shortest_word(edges_with_labels, {target}, v, &component);
-                    if (prefix && tail)
-                    {
-                        Word cycle{{target, transition_id}};
-                        cycle.insert(cycle.end(), tail->steps.begin(), tail->steps.end());
-                        metrics.periodic_certificate = replay_cycle(net_, *replay, *prefix, cycle, discrete_of_);
-                        if (metrics.periodic_certificate)
+                        if (component[target] != component[v])
+                        {
+                            continue;
+                        }
+                        const std::size_t t = static_cast<std::size_t>(transition_id);
+                        if (t < net_.num_transitions() && all_periodic.count(t) > 0 &&
+                            periodic_of_task.count(t) == 0 &&
+                            net_.transition(TransitionId{t}).time_interval.effective_earliest() > 0)
                         {
                             progress_component[c] = 1;
+                            any_periodic_scc = true;
                             break;
                         }
                     }
                 }
+                if (!any_periodic_scc)
+                {
+                    for (std::size_t c = 0; c < component_size.size(); ++c)
+                    {
+                        if (component_size[c] > 1 || component_cyclic[c] != 0)
+                        {
+                            progress_component[c] = 1;
+                        }
+                    }
+                }
             }
-            if (metrics.periodic_certificate || attempts >= kCandidateLimit)
+        }
+        else
+        {
+            constexpr std::size_t kMaxPrefixesPerCandidate = 4;
+            for (std::size_t v = 0; v < num_vertices_; ++v)
             {
-                break;
+                if (component[v] < 0)
+                {
+                    continue;
+                }
+                const std::size_t c = static_cast<std::size_t>(component[v]);
+                if (progress_component[c] != 0)
+                {
+                    continue;
+                }
+                for (const auto &[target, transition_id] : edges_with_labels[v])
+                {
+                    if (component[target] != component[v])
+                    {
+                        continue;
+                    }
+                    const std::size_t t = static_cast<std::size_t>(transition_id);
+                    if (t >= net_.num_transitions() || all_periodic.count(t) == 0 || periodic_of_task.count(t) > 0)
+                    {
+                        continue;
+                    }
+                    if (net_.transition(TransitionId{t}).time_interval.effective_earliest() <= 0)
+                    {
+                        continue;
+                    }
+                    if (attempts++ >= kCandidateLimit)
+                    {
+                        break;
+                    }
+
+                    if (periodic_certification_)
+                    {
+                        const auto prefix = shortest_word(prefix_edges, initials, v);
+                        const auto tail = shortest_word(edges_with_labels, {target}, v, &component);
+                        if (prefix && tail)
+                        {
+                            Word cycle{{target, transition_id}};
+                            cycle.insert(cycle.end(), tail->steps.begin(), tail->steps.end());
+                            metrics.periodic_certificate = replay_cycle(net_, *replay, *prefix, cycle, discrete_of_);
+                            if (metrics.periodic_certificate)
+                            {
+                                progress_component[c] = 1;
+                                break;
+                            }
+                        }
+                    }
+                    else if (zones_ready)
+                    {
+                        // Certify candidate DBM-SCC cycle via continuous periodic fixed-point LP
+                        // + 3-unroll concrete replay before flagging `local_deadlock = true`.
+                        const auto tail = shortest_word(edges_with_labels, {target}, v, &component);
+                        if (!tail)
+                        {
+                            continue;
+                        }
+                        std::vector<ScgPathStep> cycle_steps;
+                        cycle_steps.reserve(1 + tail->steps.size());
+                        cycle_steps.push_back(ScgPathStep{v, target, t});
+                        std::size_t cur_v = target;
+                        for (const auto &[next_v, tid_raw] : tail->steps)
+                        {
+                            cycle_steps.push_back(ScgPathStep{cur_v, next_v, static_cast<std::size_t>(tid_raw)});
+                            cur_v = next_v;
+                        }
+
+                        const CachedPrefixEntry &pref_entry = find_simple_prefixes(v);
+                        std::size_t tried_prefixes = 0;
+                        bool certified_here = false;
+                        for (const CachedPrefix &pref : pref_entry.prefixes)
+                        {
+                            if (tried_prefixes >= kMaxPrefixesPerCandidate || lp_queries >= lp_query_budget_)
+                            {
+                                break;
+                            }
+                            ++tried_prefixes;
+                            ++lp_queries;
+                            const PeriodicCycleLpResult lp_cert = solve_scg_periodic_cycle_lp(
+                                net_, graph_, trace_, pref.initial_id, pref.steps, cycle_steps, {}, scvertex_of_);
+                            if (lp_cert.certified)
+                            {
+                                progress_component[c] = 1;
+                                certified_here = true;
+                                break;
+                            }
+                            if (lp_cert.solver_error)
+                            {
+                                break;
+                            }
+                        }
+                        if (certified_here)
+                        {
+                            break;
+                        }
+                    }
+                }
+                if (metrics.periodic_certificate || attempts >= kCandidateLimit ||
+                    (!periodic_certification_ && lp_queries >= lp_query_budget_))
+                {
+                    break;
+                }
             }
         }
 

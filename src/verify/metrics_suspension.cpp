@@ -1,3 +1,15 @@
+/// @file metrics_suspension.cpp
+/// @brief Continuous post-service suspension duration verification over P-TPN ZoneGraphs.
+///
+/// Key formal invariants:
+/// - Distinguishes genuine post-service preemption (`H_before > 0`) from pure pre-service
+///   waiting (`H_before == 0`) via `solve_scg_suspension_episode_lp`.
+/// - Zero-duration merged re-preemption traversal (`dfs_zero_merge`) verifies intermediate-
+///   marking persistence (`net_.is_persistently_enabled`) so clock resets across newly
+///   enabled jobs are never falsely merged into a single suspension episode.
+/// - Fails closed (`budget_exhausted = true`, `verdict = Undecided`) whenever any LP query
+///   returns `solver_error == true` or hits prefix/zero-merge/LP-query caps.
+
 #include "verify/metrics.h"
 
 #include <algorithm>
@@ -531,6 +543,12 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                         const SuspensionEpisodeLpResult lp = solve_scg_suspension_episode_lp(
                             net_, graph_, trace_, pref.initial_id, full_steps, pref.prior_active_indices, off_abs, zm_abs,
                             sm.has_threshold ? std::optional<double>(sm.threshold) : std::nullopt, scvertex_of_);
+                        if (lp.solver_error)
+                        {
+                            budget_exhausted = true;
+                            sm.prefix_verified = false;
+                            break;
+                        }
                         if (!lp.feasible)
                         {
                             continue;
@@ -633,6 +651,12 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                         const PeriodicCycleLpResult cyc_res = solve_scg_periodic_cycle_lp(
                             net_, graph_, trace_, pref.initial_id, pre_cyc, cycle_steps, {}, scvertex_of_,
                             pref.prior_active_indices, zm_abs);
+                        if (cyc_res.solver_error)
+                        {
+                            budget_exhausted = true;
+                            sm.prefix_verified = false;
+                            break;
+                        }
                         if (cyc_res.certified)
                         {
                             sm.permanent_suspension_certified = true;
@@ -728,7 +752,15 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                                             {
                                                 break;
                                             }
-                                            if (e2.dwell_min != 0 || e2.transition_id == static_cast<int>(t))
+                                            if (e2.dwell_min != 0 || e2.transition_id < 0 ||
+                                                e2.transition_id == static_cast<int>(t))
+                                            {
+                                                continue;
+                                            }
+                                            if (!net_.is_persistently_enabled(
+                                                    discrete_of_[z_cur]->marking,
+                                                    TransitionId{static_cast<std::size_t>(e2.transition_id)},
+                                                    TransitionId{t}))
                                             {
                                                 continue;
                                             }

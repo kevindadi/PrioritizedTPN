@@ -1,3 +1,11 @@
+// High-level pure-memory verification workflows for TDG and PTPN inputs.
+//
+// Coordinates optional priority projection, TDG->PTPN lowering, symbolic
+// exploration under `None` / `UpperBound` / `Symmetry` / `Cone` / `Screen`
+// reduction strategies, metrics analysis, and structured diagnostic emission
+// (`R-ANA-001..007`, `E-PERF-001..004`, `E-UNS-001`) without touching JSON
+// serialization or the filesystem.
+
 #ifndef PTPN_VERIFY_WORKFLOWS_H
 #define PTPN_VERIFY_WORKFLOWS_H
 
@@ -17,6 +25,7 @@
 namespace ptpn::verify
 {
 
+/// Reachability-reduction strategy selected for a verification workflow run.
 enum class WorkflowReduction
 {
     None,
@@ -26,6 +35,7 @@ enum class WorkflowReduction
     Screen,
 };
 
+/// Configuration parameters for `run_analysis_workflow` and `run_net_workflow`.
 struct AnalysisOptions
 {
     bool run_analysis = true;
@@ -56,8 +66,12 @@ struct AnalysisOptions
     std::string suspension_observer_task;
     std::string ablate_target_task;
     int recovery_cost = 0;
+    /// When true, `recovery_cost` was explicitly supplied by the caller (e.g.
+    /// `--recovery-cost 0`) and overrides any TDG/JSON `preemption_cost`.
+    bool recovery_cost_explicit = false;
 };
 
+/// Result bundle returned by `run_analysis_workflow` and `run_net_workflow`.
 struct AnalysisWorkflowResult
 {
     lower::LoweredSystem system;
@@ -78,22 +92,23 @@ struct AnalysisWorkflowResult
     double scg_build_ms = 0.0;
 };
 
-// Pure-memory TDG verification workflow: lowers the TDG (with optional
-// priority-WCRT projection), executes full / upper-bound / symmetry / cone /
-// two-stage screen exploration, computes MetricsReport, and emits structured
-// diagnostics (without touching JSON or filesystem).
+/// Pure-memory TDG verification workflow: validates focused-response options,
+/// lowers the TDG (with optional priority-WCRT projection and explicit recovery
+/// cost override), executes full / upper-bound / symmetry / cone / two-stage
+/// screen exploration, computes `MetricsReport`, and emits structured diagnostics.
 Result<AnalysisWorkflowResult> run_analysis_workflow(const tdg::Graph &graph, const AnalysisOptions &options = {},
                                                      Diagnostics *diagnostics = nullptr);
 
-// Pure-memory PTPN verification workflow over an arbitrary (petri::Net,
-// optional LoweringTrace) pair. When `trace == nullptr`, structural analysis and
-// pure state-class exploration succeed cleanly without TDG metadata.
+/// Pure-memory PTPN verification workflow over an arbitrary `(petri::Net,
+/// optional LoweringTrace)` pair. Applies focused-response guards consistently;
+/// when `trace == nullptr`, structural analysis and pure state-class exploration
+/// succeed cleanly without TDG metadata.
 Result<AnalysisWorkflowResult> run_net_workflow(const petri::Net &net, const lower::LoweringTrace *trace,
                                                 const AnalysisOptions &options = {},
                                                 Diagnostics *diagnostics = nullptr);
 
-// Records analysis findings (R-ANA-001..004) and truncation/budget warnings
-// (E-PERF-001..004) into `diagnostics`. JSON attachment lives in io/.
+/// Records analysis findings (`R-ANA-001..007`) and truncation/budget warnings
+/// (`E-PERF-001..004`) into `diagnostics`. JSON attachment lives in `io/`.
 void record_analysis_diagnostics(Diagnostics *diagnostics, const MetricsReport &report, bool max_states_truncated,
                                  bool horizon_truncated, std::size_t max_states, const std::string &budget_reason = {});
 
