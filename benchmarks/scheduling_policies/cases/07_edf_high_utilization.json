@@ -1,0 +1,20 @@
+{
+  "graph": { "name": "Sched07EdfHighUtilization" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "policy": "edf",
+    "start": ["T1", "T2"],
+    "end": ["T1", "T2"],
+    "periodic": [
+      { "task": "T1", "period": 5 },
+      { "task": "T2", "period": 7 }
+    ]
+  },
+  "nodes": [
+    { "id": "T1", "type": "task", "core": 0, "deadline": 5, "time": [[2, 2]] },
+    { "id": "T2", "type": "task", "core": 0, "deadline": 7, "time": [[4, 4]] }
+  ],
+  "edges": []
+}

@@ -1,0 +1,44 @@
+{
+  "graph": { "name": "Lock08SrpMulticoreIsolation" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex_c0"],
+    "policy": "srp",
+    "start": ["C0_low", "C1_task"],
+    "end": ["C0_high", "C0_low", "C1_task"],
+    "periodic": [
+      { "task": "C0_high", "period": 40, "offset": 2 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "C0_high",
+      "type": "task",
+      "core": 0,
+      "priority": 30,
+      "deadline": 15,
+      "locks": ["mutex_c0"],
+      "time": [[1, 1], [2, 2], [1, 1]]
+    },
+    {
+      "id": "C0_low",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 25,
+      "locks": ["mutex_c0"],
+      "time": [[1, 1], [5, 5], [1, 1]]
+    },
+    {
+      "id": "C1_task",
+      "type": "task",
+      "core": 1,
+      "priority": 5,
+      "deadline": 10,
+      "time": [[3, 4]]
+    }
+  ],
+  "edges": []
+}

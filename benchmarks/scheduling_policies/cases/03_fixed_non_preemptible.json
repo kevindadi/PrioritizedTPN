@@ -1,0 +1,18 @@
+{
+  "graph": { "name": "Sched03FixedNonPreemptible" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["Low"],
+    "end": ["High", "Low"],
+    "periodic": [
+      { "task": "High", "period": 20, "offset": 2 }
+    ]
+  },
+  "nodes": [
+    { "id": "High", "type": "task", "core": 0, "priority": 20, "deadline": 10, "preemptible": false, "time": [[3, 4]] },
+    { "id": "Low", "type": "task", "core": 0, "priority": 10, "deadline": 15, "preemptible": false, "time": [[5, 6]] }
+  ],
+  "edges": []
+}

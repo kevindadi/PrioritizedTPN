@@ -1,0 +1,39 @@
+{
+  "graph": { "name": "Lower10HeteroCoresSpeedProfiles" },
+  "configuration": {
+    "cores": [
+      { "id": 0, "type": "big", "speed": 2.0, "policy": "fixed" },
+      { "id": 1, "type": "little", "speed": 1.0, "policy": "fixed" }
+    ],
+    "start": ["T_big", "T_little"],
+    "end": ["T_big", "T_little"],
+    "periodic": [
+      { "task": "T_big", "period": 20 },
+      { "task": "T_little", "period": 20 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "T_big",
+      "type": "task",
+      "core": 0,
+      "allowed_core_types": ["big"],
+      "priority": 20,
+      "deadline": 15,
+      "time": [[4, 6]]
+    },
+    {
+      "id": "T_little",
+      "type": "task",
+      "core": 1,
+      "allowed_core_types": ["big", "little"],
+      "priority": 10,
+      "deadline": 15,
+      "time_by_core_type": {
+        "big": [[2, 3]],
+        "little": [[5, 7]]
+      }
+    }
+  ],
+  "edges": []
+}

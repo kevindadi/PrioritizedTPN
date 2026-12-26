@@ -1,0 +1,41 @@
+{
+  "graph": { "name": "ScaleFanoutWide12T4C" },
+  "configuration": {
+    "num_cpus": 4,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["Src"],
+    "end": ["Sink"],
+    "periodic": [{ "task": "Src", "period": 80 }]
+  },
+  "nodes": [
+    { "id": "Src", "type": "task", "core": 0, "priority": 50, "time": [[2, 2]] },
+    { "id": "F0", "type": "fork" },
+    { "id": "W0", "type": "task", "core": 0, "priority": 30, "time": [[2, 3]] },
+    { "id": "W1", "type": "task", "core": 0, "priority": 20, "time": [[2, 3]] },
+    { "id": "W2", "type": "task", "core": 0, "priority": 10, "time": [[2, 3]] },
+    { "id": "W3", "type": "task", "core": 1, "priority": 30, "time": [[2, 4]] },
+    { "id": "W4", "type": "task", "core": 1, "priority": 20, "time": [[2, 3]] },
+    { "id": "W5", "type": "task", "core": 1, "priority": 10, "time": [[1, 2]] },
+    { "id": "W6", "type": "task", "core": 2, "priority": 30, "time": [[3, 4]] },
+    { "id": "W7", "type": "task", "core": 2, "priority": 20, "time": [[2, 3]] },
+    { "id": "W8", "type": "task", "core": 3, "priority": 30, "time": [[2, 3]] },
+    { "id": "W9", "type": "task", "core": 3, "priority": 20, "time": [[3, 4]] },
+    { "id": "J0", "type": "join" },
+    { "id": "Sink", "type": "task", "core": 0, "priority": 5, "deadline": 60, "time": [[2, 3]] }
+  ],
+  "edges": [
+    { "source": "Src", "target": "F0" },
+    { "source": "F0", "target": "W0" }, { "source": "F0", "target": "W1" },
+    { "source": "F0", "target": "W2" }, { "source": "F0", "target": "W3" },
+    { "source": "F0", "target": "W4" }, { "source": "F0", "target": "W5" },
+    { "source": "F0", "target": "W6" }, { "source": "F0", "target": "W7" },
+    { "source": "F0", "target": "W8" }, { "source": "F0", "target": "W9" },
+    { "source": "W0", "target": "J0" }, { "source": "W1", "target": "J0" },
+    { "source": "W2", "target": "J0" }, { "source": "W3", "target": "J0" },
+    { "source": "W4", "target": "J0" }, { "source": "W5", "target": "J0" },
+    { "source": "W6", "target": "J0" }, { "source": "W7", "target": "J0" },
+    { "source": "W8", "target": "J0" }, { "source": "W9", "target": "J0" },
+    { "source": "J0", "target": "Sink" }
+  ]
+}

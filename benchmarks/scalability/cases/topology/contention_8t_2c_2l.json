@@ -1,0 +1,30 @@
+{
+  "graph": { "name": "ScaleContention8T2C2L" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex0", "mutex1"],
+    "policy": "pip",
+    "start": ["A0", "B0"],
+    "end": ["A3", "B3"],
+    "periodic": [
+      { "task": "A0", "period": 60 },
+      { "task": "B0", "period": 60 }
+    ]
+  },
+  "nodes": [
+    { "id": "A0", "type": "task", "core": 0, "priority": 40, "locks": ["mutex0"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "A1", "type": "task", "core": 0, "priority": 30, "locks": ["mutex1"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "A2", "type": "task", "core": 0, "priority": 20, "locks": ["mutex0"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "A3", "type": "task", "core": 0, "priority": 10, "deadline": 50, "time": [[2, 2]] },
+    { "id": "B0", "type": "task", "core": 1, "priority": 35, "locks": ["mutex0"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "B1", "type": "task", "core": 1, "priority": 25, "locks": ["mutex1"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "B2", "type": "task", "core": 1, "priority": 15, "locks": ["mutex1"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "B3", "type": "task", "core": 1, "priority": 5, "deadline": 50, "time": [[2, 2]] }
+  ],
+  "edges": [
+    { "source": "A0", "target": "A1" }, { "source": "A1", "target": "A2" }, { "source": "A2", "target": "A3" },
+    { "source": "B0", "target": "B1" }, { "source": "B1", "target": "B2" }, { "source": "B2", "target": "B3" }
+  ]
+}

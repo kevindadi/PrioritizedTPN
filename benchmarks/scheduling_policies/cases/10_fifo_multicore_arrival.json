@@ -1,0 +1,22 @@
+{
+  "graph": { "name": "Sched10FifoMulticoreArrival" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "policy": "fifo",
+    "start": ["EarlyLow", "C1_job"],
+    "end": ["EarlyLow", "LateHigh", "C1_job"],
+    "periodic": [
+      { "task": "EarlyLow", "period": 20 },
+      { "task": "LateHigh", "period": 20, "offset": 1 },
+      { "task": "C1_job", "period": 20 }
+    ]
+  },
+  "nodes": [
+    { "id": "EarlyLow", "type": "task", "core": 0, "priority": 1, "deadline": 10, "time": [[4, 4]] },
+    { "id": "LateHigh", "type": "task", "core": 0, "priority": 99, "deadline": 12, "time": [[2, 2]] },
+    { "id": "C1_job", "type": "task", "core": 1, "priority": 5, "deadline": 10, "time": [[3, 4]] }
+  ],
+  "edges": []
+}

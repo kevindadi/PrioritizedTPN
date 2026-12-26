@@ -1,0 +1,114 @@
+{
+  "suite": "hw_mutations",
+  "description": "Systematic single-dimension mutations of the canonical hw.json motivating example",
+  "default_max_states": 50000,
+  "cases": [
+    {
+      "id": "01_hw_baseline",
+      "group": "baseline",
+      "file": "cases/01_hw_baseline.json",
+      "description": "Canonical hw.json baseline (A--1-->B, F=[2,10], P=20, resume)",
+      "focus_task": "F"
+    },
+    {
+      "id": "02_hw_zero_comm",
+      "group": "comm",
+      "file": "cases/02_hw_zero_comm.json",
+      "description": "Zero communication delay mutation (A--0-->B, direct arc fusion)",
+      "focus_task": "F"
+    },
+    {
+      "id": "03_hw_comm2",
+      "group": "comm",
+      "file": "cases/03_hw_comm2.json",
+      "description": "Increased fixed communication delay mutation (A--2-->B)",
+      "focus_task": "F"
+    },
+    {
+      "id": "04_hw_comm_interval",
+      "group": "comm",
+      "file": "cases/04_hw_comm_interval.json",
+      "description": "Non-deterministic interval communication delay (A--[1,3]-->B)",
+      "focus_task": "F"
+    },
+    {
+      "id": "05_hw_multi_preempt",
+      "group": "preemption",
+      "file": "cases/05_hw_multi_preempt.json",
+      "description": "Multi-preemption F=[12,14] exposing DBM=35 vs exact Path-LP=32 gap",
+      "focus_task": "F"
+    },
+    {
+      "id": "06_hw_prio_swap",
+      "group": "priority",
+      "file": "cases/06_hw_prio_swap.json",
+      "description": "Priority swap mutation (F=97 > A=96 while B=98 still preempts F)",
+      "focus_task": "F"
+    },
+    {
+      "id": "07_hw_jitter_cancel",
+      "group": "polyhedral",
+      "file": "cases/07_hw_jitter_cancel.json",
+      "description": "Polyhedral stopwatch jitter-cancellation counterexample (LP=[11,11] vs DBM=19)",
+      "focus_task": "L"
+    },
+    {
+      "id": "08_hw_release_jitter",
+      "group": "release",
+      "file": "cases/08_hw_release_jitter.json",
+      "description": "Baseline hw with periodic release jitter=2 on task A",
+      "focus_task": "F"
+    },
+    {
+      "id": "09_hw_restart_policy",
+      "group": "policy",
+      "file": "cases/09_hw_restart_policy.json",
+      "description": "Baseline hw under fixed_prior_with_restart preemption semantics",
+      "focus_task": "F"
+    },
+    {
+      "id": "10_hw_non_preemptible_f",
+      "group": "policy",
+      "file": "cases/10_hw_non_preemptible_f.json",
+      "description": "Baseline hw with F marked non-preemptible (blocks B once dispatched)",
+      "focus_task": "B"
+    },
+    {
+      "id": "11_hw_crpd_recovery",
+      "group": "crpd",
+      "file": "cases/11_hw_crpd_recovery.json",
+      "description": "Baseline hw with CRPD preemption_cost=1 cache-recovery overhead",
+      "focus_task": "F"
+    },
+    {
+      "id": "12_hw_starvation_tight_period",
+      "group": "starvation",
+      "file": "cases/12_hw_starvation_tight_period.json",
+      "description": "Tight periodic overload (A P=6, A=[4,4], B=[2,2]) certifying starvation of F",
+      "focus_task": "F",
+      "extra_args": ["--certify-periodic"]
+    },
+    {
+      "id": "13_hw_sporadic_release",
+      "group": "release",
+      "file": "cases/13_hw_sporadic_release.json",
+      "description": "Sporadic release mutation (A min_inter_arrival=20) with k-extrapolation",
+      "focus_task": "F",
+      "extra_args": ["--extrapolation"]
+    },
+    {
+      "id": "14_hw_shared_mutex_pip",
+      "group": "resource",
+      "file": "cases/14_hw_shared_mutex_pip.json",
+      "description": "Shared mutex1 between A and F under PIP priority inheritance",
+      "focus_task": "F"
+    },
+    {
+      "id": "15_hw_dual_core_offload",
+      "group": "platform",
+      "file": "cases/15_hw_dual_core_offload.json",
+      "description": "Dual-core offload mutation placing F on core 1 (zero interference baseline)",
+      "focus_task": "F"
+    }
+  ]
+}

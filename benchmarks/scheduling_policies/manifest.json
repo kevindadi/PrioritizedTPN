@@ -1,0 +1,98 @@
+{
+  "suite": "scheduling_policies",
+  "description": "Comparison of real-time scheduling policies (Fixed-Resume, Fixed-Restart, Non-Preemptible, RM, DM, EDF, LLF, FIFO, Tie-Modes, Heterogeneous Mixed + ISR)",
+  "default_max_states": 50000,
+  "cases": [
+    {
+      "id": "01_fixed_resume",
+      "group": "preemption",
+      "file": "cases/01_fixed_resume.json",
+      "description": "Preemptive fixed-priority resume semantics (stopwatch freezes on preemption)",
+      "focus_task": "Low"
+    },
+    {
+      "id": "02_fixed_restart",
+      "group": "preemption",
+      "file": "cases/02_fixed_restart.json",
+      "description": "Identical workload under fixed-priority restart semantics (work resets on preemption)",
+      "focus_task": "Low"
+    },
+    {
+      "id": "03_fixed_non_preemptible",
+      "group": "preemption",
+      "file": "cases/03_fixed_non_preemptible.json",
+      "description": "Identical workload with non-preemptible execution (High suffers blocking, Low never preempted)",
+      "focus_task": "High"
+    },
+    {
+      "id": "04_fixed_mixed_segments",
+      "group": "preemption",
+      "file": "cases/04_fixed_mixed_segments.json",
+      "description": "Mixed preemptible/non-preemptible segments with per-segment priority boost",
+      "focus_task": "Target"
+    },
+    {
+      "id": "05_rm_constrained_deadline",
+      "group": "static_prio",
+      "file": "cases/05_rm_constrained_deadline.json",
+      "description": "Rate Monotonic on constrained-deadline (D < P) task set (T_short_dl suffers interference)",
+      "focus_task": "T_short_dl"
+    },
+    {
+      "id": "06_dm_constrained_deadline",
+      "group": "static_prio",
+      "file": "cases/06_dm_constrained_deadline.json",
+      "description": "Identical constrained-deadline task set under Deadline Monotonic (meets deadline)",
+      "focus_task": "T_short_dl"
+    },
+    {
+      "id": "07_edf_high_utilization",
+      "group": "dynamic_prio",
+      "file": "cases/07_edf_high_utilization.json",
+      "description": "High-utilization (U = 0.971) periodic task set schedulable under EDF",
+      "focus_task": "T2"
+    },
+    {
+      "id": "08_edf_multicore_precedence",
+      "group": "dynamic_prio",
+      "file": "cases/08_edf_multicore_precedence.json",
+      "description": "2-core EDF with precedence-driven task chain",
+      "focus_task": "T_dst"
+    },
+    {
+      "id": "09_llf_laxity_preemption",
+      "group": "dynamic_prio",
+      "file": "cases/09_llf_laxity_preemption.json",
+      "description": "Least Laxity First dynamic laxity scheduling on deterministic segments",
+      "focus_task": "T2"
+    },
+    {
+      "id": "10_fifo_multicore_arrival",
+      "group": "fifo",
+      "file": "cases/10_fifo_multicore_arrival.json",
+      "description": "2-core non-preemptive FIFO scheduling honoring staggered arrival order",
+      "focus_task": "LateHigh"
+    },
+    {
+      "id": "11_tie_mode_fifo",
+      "group": "tie_mode",
+      "file": "cases/11_tie_mode_fifo.json",
+      "description": "Equal-priority contention under deterministic FIFO tie-breaking",
+      "focus_task": "B"
+    },
+    {
+      "id": "12_tie_mode_arbitrary",
+      "group": "tie_mode",
+      "file": "cases/12_tie_mode_arbitrary.json",
+      "description": "Identical equal-priority contention under arbitrary tie-breaking",
+      "focus_task": "B"
+    },
+    {
+      "id": "13_hetero_mixed_policies_isr",
+      "group": "hetero",
+      "file": "cases/13_hetero_mixed_policies_isr.json",
+      "description": "3-core heterogeneous speed scaling + per-core EDF/Fixed/FIFO policies + maskable ISR",
+      "focus_task": "C1_low"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "graph": { "name": "Sched13HeteroMixedPoliciesIsr" },
+  "configuration": {
+    "task_place_capacity": 1,
+    "cores": [
+      { "id": 0, "type": "big", "speed": 2.0, "policy": "edf" },
+      { "id": 1, "type": "little", "speed": 1.0, "policy": "fixed" },
+      { "id": 2, "type": "little", "speed": 1.0, "policy": "fifo" }
+    ],
+    "start": ["C0_fast", "C0_slow", "C1_low", "C2_first"],
+    "end": ["C0_fast", "C0_slow", "C1_low", "C2_second"],
+    "periodic": [
+      { "task": "C0_fast", "period": 12 },
+      { "task": "C0_slow", "period": 12 },
+      { "task": "C1_high", "period": 24, "offset": 2 },
+      { "task": "C2_second", "period": 24, "offset": 1 }
+    ]
+  },
+  "nodes": [
+    { "id": "C0_fast", "type": "task", "core": 0, "deadline": 6, "time": [[4, 4]] },
+    { "id": "C0_slow", "type": "task", "core": 0, "deadline": 12, "time": [[6, 6]] },
+    { "id": "C1_high", "type": "task", "core": 1, "priority": 20, "deadline": 10, "time": [[2, 2]] },
+    { "id": "C1_low", "type": "task", "core": 1, "priority": 10, "deadline": 20, "time": [[5, 5]] },
+    { "id": "C2_first", "type": "task", "core": 2, "priority": 5, "deadline": 12, "time": [[3, 3]] },
+    { "id": "C2_second", "type": "task", "core": 2, "priority": 50, "deadline": 12, "time": [[2, 2]] }
+  ],
+  "interrupts": [
+    {
+      "id": "IRQ_c1",
+      "core": 1,
+      "irq_priority": 100,
+      "maskable": true,
+      "period": 24,
+      "offset": 1,
+      "time": [[1, 1]]
+    }
+  ],
+  "edges": []
+}

@@ -1,0 +1,255 @@
+{
+  "suite": "scalability",
+  "description": "Multi-dimensional scalability benchmark across pipeline size (10T-100T), time scale (100-70000), symmetry reduction (4T-8T), and DAG/lock topology",
+  "default_max_states": 50000,
+  "cases": [
+    {
+      "id": "pipeline_10t_2c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_10t_2c.json",
+      "description": "1-lane pipeline: 10 tasks, 2 CPUs, 1 lock",
+      "focus_task": "T09",
+      "max_states": 10000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_20t_4c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_20t_4c.json",
+      "description": "2-lane pipeline: 20 tasks, 4 CPUs, 1 lock",
+      "focus_task": "T19",
+      "max_states": 15000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_30t_6c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_30t_6c.json",
+      "description": "3-lane pipeline: 30 tasks, 6 CPUs, 1 lock",
+      "focus_task": "T29",
+      "max_states": 20000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_40t_8c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_40t_8c.json",
+      "description": "4-lane pipeline: 40 tasks, 8 CPUs, 2 locks",
+      "focus_task": "T39",
+      "max_states": 30000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_40t_8c_5l",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_40t_8c_5l.json",
+      "description": "4-lane high-lock pipeline: 40 tasks, 8 CPUs, 5 locks",
+      "focus_task": "T39",
+      "max_states": 30000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_50t_10c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_50t_10c.json",
+      "description": "5-lane pipeline: 50 tasks, 10 CPUs, 2 locks",
+      "focus_task": "T49",
+      "max_states": 50000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_60t_12c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_60t_12c.json",
+      "description": "6-lane pipeline: 60 tasks, 12 CPUs, 3 locks",
+      "focus_task": "T59",
+      "max_states": 75000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_70t_14c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_70t_14c.json",
+      "description": "7-lane pipeline: 70 tasks, 14 CPUs, 3 locks",
+      "focus_task": "T69",
+      "max_states": 150000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_80t_16c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_80t_16c.json",
+      "description": "8-lane pipeline: 80 tasks, 16 CPUs, 4 locks",
+      "focus_task": "T79",
+      "max_states": 450000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_90t_18c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_90t_18c.json",
+      "description": "9-lane pipeline: 90 tasks, 18 CPUs, 4 locks",
+      "focus_task": "T89",
+      "max_states": 600000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "pipeline_100t_20c",
+      "group": "pipelines",
+      "file": "cases/pipelines/pipeline_100t_20c.json",
+      "description": "10-lane pipeline: 100 tasks, 20 CPUs, 5 locks",
+      "focus_task": "T99",
+      "max_states": 1500000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "scale_d100",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d100.json",
+      "description": "Time-scale sensitivity: period D=100",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d500",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d500.json",
+      "description": "Time-scale sensitivity: period D=500",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d1000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d1000.json",
+      "description": "Time-scale sensitivity: period D=1000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d2000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d2000.json",
+      "description": "Time-scale sensitivity: period D=2000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d3000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d3000.json",
+      "description": "Time-scale sensitivity: period D=3000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d4000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d4000.json",
+      "description": "Time-scale sensitivity: period D=4000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d10000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d10000.json",
+      "description": "Time-scale sensitivity: period D=10000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d30000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d30000.json",
+      "description": "Time-scale sensitivity: period D=30000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d50000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d50000.json",
+      "description": "Time-scale sensitivity: period D=50000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "scale_d70000",
+      "group": "time_scale",
+      "file": "cases/time_scale/scale_d70000.json",
+      "description": "Time-scale sensitivity: period D=70000",
+      "focus_task": "F",
+      "max_states": 10000
+    },
+    {
+      "id": "sym_4t_4c",
+      "group": "symmetry",
+      "file": "cases/symmetry/sym_4t_4c.json",
+      "description": "4 symmetric parallel tasks on 4 cores with symmetry quotient",
+      "focus_task": "T0",
+      "max_states": 20000,
+      "extra_args": ["--reduction", "symmetry"]
+    },
+    {
+      "id": "sym_6t_6c",
+      "group": "symmetry",
+      "file": "cases/symmetry/sym_6t_6c.json",
+      "description": "6 symmetric parallel tasks on 6 cores with symmetry quotient",
+      "focus_task": "T0",
+      "max_states": 20000,
+      "extra_args": ["--reduction", "symmetry"]
+    },
+    {
+      "id": "sym_8t_8c",
+      "group": "symmetry",
+      "file": "cases/symmetry/sym_8t_8c.json",
+      "description": "8 symmetric parallel tasks on 8 cores with symmetry quotient",
+      "focus_task": "T0",
+      "max_states": 20000,
+      "extra_args": ["--reduction", "symmetry"]
+    },
+    {
+      "id": "chain_deep_16t_2c",
+      "group": "topology",
+      "file": "cases/topology/chain_deep_16t_2c.json",
+      "description": "16-stage serial precedence chain across 2 cores",
+      "focus_task": "T15",
+      "max_states": 20000
+    },
+    {
+      "id": "chain_deep_32t_4c",
+      "group": "topology",
+      "file": "cases/topology/chain_deep_32t_4c.json",
+      "description": "32-stage serial precedence chain across 4 cores",
+      "focus_task": "T31",
+      "max_states": 20000
+    },
+    {
+      "id": "fanout_wide_12t_4c",
+      "group": "topology",
+      "file": "cases/topology/fanout_wide_12t_4c.json",
+      "description": "Wide 10-way parallel AND-fork/join across 4 cores",
+      "focus_task": "Sink",
+      "max_states": 50000,
+      "extra_args": ["--no-exact-wcrt"]
+    },
+    {
+      "id": "contention_8t_2c_2l",
+      "group": "topology",
+      "file": "cases/topology/contention_8t_2c_2l.json",
+      "description": "Dense lock contention: 8 tasks, 2 cores, 2 mutexes under PIP",
+      "focus_task": "A3",
+      "max_states": 50000
+    },
+    {
+      "id": "contention_12t_4c_4l",
+      "group": "topology",
+      "file": "cases/topology/contention_12t_4c_4l.json",
+      "description": "Ring lock contention: 12 tasks, 4 cores, 4 mutexes under PIP",
+      "focus_task": "L0_2",
+      "max_states": 50000,
+      "extra_args": ["--no-exact-wcrt"]
+    }
+  ]
+}

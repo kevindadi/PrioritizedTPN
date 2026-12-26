@@ -1,0 +1,25 @@
+{
+  "graph": { "name": "Lower08DataflowRegisterAndChains" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["Writer", "Reader"],
+    "end": ["Writer", "Reader"],
+    "periodic": [
+      { "task": "Writer", "period": 10 },
+      { "task": "Reader", "period": 5 }
+    ],
+    "chains": [
+      { "id": "data_age_wr", "tasks": ["Writer", "Reader"], "deadline": 15, "semantics": "data_age" },
+      { "id": "reaction_wr", "tasks": ["Writer", "Reader"], "deadline": 20, "semantics": "reaction_time" }
+    ]
+  },
+  "nodes": [
+    { "id": "Writer", "type": "task", "core": 0, "priority": 20, "deadline": 10, "time": [[2, 2]] },
+    { "id": "Reader", "type": "task", "core": 1, "priority": 15, "deadline": 5, "time": [[1, 1]] }
+  ],
+  "edges": [
+    { "source": "Writer", "target": "Reader", "kind": "dataflow", "delay": [0, 0] }
+  ]
+}

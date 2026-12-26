@@ -1,0 +1,44 @@
+{
+  "graph": { "name": "Lower07ExplicitSegmentsSelfSuspend" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "shared_locks": ["mutex1", "mutex2"],
+    "start": ["T_io", "T_hoh"],
+    "end": ["T_io", "T_hoh"]
+  },
+  "nodes": [
+    {
+      "id": "T_io",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 25,
+      "segments": [
+        { "kind": "compute", "min": 1, "max": 2 },
+        { "kind": "acquire", "lock": "mutex1" },
+        { "kind": "compute", "min": 2, "max": 2 },
+        { "kind": "release", "lock": "mutex1" },
+        { "kind": "suspend", "min": 3, "max": 4 },
+        { "kind": "compute", "min": 1, "max": 2 }
+      ]
+    },
+    {
+      "id": "T_hoh",
+      "type": "task",
+      "core": 1,
+      "priority": 15,
+      "deadline": 25,
+      "segments": [
+        { "kind": "acquire", "lock": "mutex1" },
+        { "kind": "compute", "min": 1, "max": 2 },
+        { "kind": "acquire", "lock": "mutex2" },
+        { "kind": "release", "lock": "mutex1" },
+        { "kind": "compute", "min": 2, "max": 3 },
+        { "kind": "release", "lock": "mutex2" }
+      ]
+    }
+  ],
+  "edges": []
+}

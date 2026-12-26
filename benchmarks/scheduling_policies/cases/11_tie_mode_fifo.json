@@ -1,0 +1,21 @@
+{
+  "graph": { "name": "Sched11TieModeFifo" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "tie_mode": "fifo",
+    "start": ["Blocker"],
+    "end": ["Blocker", "A", "B"],
+    "periodic": [
+      { "task": "A", "period": 30, "offset": 1 },
+      { "task": "B", "period": 30, "offset": 2 }
+    ]
+  },
+  "nodes": [
+    { "id": "Blocker", "type": "task", "core": 0, "priority": 20, "deadline": 10, "time": [[4, 4]] },
+    { "id": "A", "type": "task", "core": 0, "priority": 10, "deadline": 15, "time": [[3, 3]] },
+    { "id": "B", "type": "task", "core": 0, "priority": 10, "deadline": 15, "time": [[2, 2]] }
+  ],
+  "edges": []
+}

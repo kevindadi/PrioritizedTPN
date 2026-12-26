@@ -1,0 +1,45 @@
+{
+  "graph": { "name": "Lock01MutexPlainPriorityInversion" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex1"],
+    "policy": "fixed",
+    "start": ["L"],
+    "end": ["H", "M", "L"],
+    "periodic": [
+      { "task": "H", "period": 50, "offset": 2 },
+      { "task": "M", "period": 50, "offset": 4 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "H",
+      "type": "task",
+      "core": 0,
+      "priority": 30,
+      "deadline": 10,
+      "locks": ["mutex1"],
+      "time": [[1, 1], [2, 2], [1, 1]]
+    },
+    {
+      "id": "M",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 20,
+      "time": [[5, 5]]
+    },
+    {
+      "id": "L",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 30,
+      "locks": ["mutex1"],
+      "time": [[1, 1], [4, 4], [1, 1]]
+    }
+  ],
+  "edges": []
+}

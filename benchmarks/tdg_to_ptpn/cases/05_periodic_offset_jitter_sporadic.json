@@ -1,0 +1,23 @@
+{
+  "graph": { "name": "Lower05PeriodicOffsetJitterSporadic" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["T_per"],
+    "end": ["T_per", "T_jit", "T_spo"],
+    "periodic": [
+      { "task": "T_per", "period": 20 },
+      { "task": "T_jit", "period": 20, "offset": 3, "jitter": 2 }
+    ],
+    "sporadic": [
+      { "task": "T_spo", "min_inter_arrival": 20, "offset": 2 }
+    ]
+  },
+  "nodes": [
+    { "id": "T_per", "type": "task", "core": 0, "priority": 30, "deadline": 20, "time": [[2, 3]] },
+    { "id": "T_jit", "type": "task", "core": 0, "priority": 20, "deadline": 20, "time": [[3, 4]] },
+    { "id": "T_spo", "type": "task", "core": 1, "priority": 10, "deadline": 20, "time": [[2, 4]] }
+  ],
+  "edges": []
+}

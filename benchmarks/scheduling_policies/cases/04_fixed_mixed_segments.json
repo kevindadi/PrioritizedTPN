@@ -1,0 +1,29 @@
+{
+  "graph": { "name": "Sched04FixedMixedSegments" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["Target", "Mixed"],
+    "end": ["Target", "Mixed", "High"],
+    "periodic": [
+      { "task": "High", "period": 30, "offset": 2 }
+    ]
+  },
+  "nodes": [
+    { "id": "High", "type": "task", "core": 0, "priority": 30, "deadline": 12, "time": [[2, 3]] },
+    { "id": "Target", "type": "task", "core": 0, "priority": 15, "deadline": 20, "time": [[3, 4]] },
+    {
+      "id": "Mixed",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 25,
+      "segments": [
+        { "kind": "compute", "min": 2, "max": 2, "preemptible": false, "priority": 25 },
+        { "kind": "compute", "min": 3, "max": 3, "preemptible": true, "priority": 10 }
+      ]
+    }
+  ],
+  "edges": []
+}

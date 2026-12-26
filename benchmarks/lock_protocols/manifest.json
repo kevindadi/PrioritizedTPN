@@ -1,0 +1,77 @@
+{
+  "suite": "lock_protocols",
+  "description": "Comparison of real-time lock protocols (plain mutex, PIP, PCP, SRP, spinlock, IRQ-spinlock, semaphore, hand-over-hand)",
+  "default_max_states": 30000,
+  "cases": [
+    {
+      "id": "01_mutex_plain_priority_inversion",
+      "group": "inversion",
+      "file": "cases/01_mutex_plain_priority_inversion.json",
+      "description": "3-task priority inversion baseline under plain fixed-priority mutex (M preempts L while H waits)",
+      "focus_task": "H"
+    },
+    {
+      "id": "02_pip_direct_inheritance",
+      "group": "inversion",
+      "file": "cases/02_pip_direct_inheritance.json",
+      "description": "Identical 3-task workload under PIP: L inherits H priority and eliminates M inversion",
+      "focus_task": "H"
+    },
+    {
+      "id": "03_pip_transitive_chain",
+      "group": "pip",
+      "file": "cases/03_pip_transitive_chain.json",
+      "description": "Transitive PIP inheritance across two mutexes (H -> m1 -> M1 -> m2 -> L) blocking BG",
+      "focus_task": "H"
+    },
+    {
+      "id": "04_pip_low_segment_override",
+      "group": "pip",
+      "file": "cases/04_pip_low_segment_override.json",
+      "description": "PIP inheritance when holder critical-section segment lowers priority below base_priority",
+      "focus_task": "H"
+    },
+    {
+      "id": "05_fixed_crossed_locks_deadlock",
+      "group": "deadlock",
+      "file": "cases/05_fixed_crossed_locks_deadlock.json",
+      "description": "Crossed nested locks (m1->m2 vs m2->m1) under plain fixed policy producing deadlock",
+      "focus_task": "T1"
+    },
+    {
+      "id": "06_pcp_crossed_locks_deadlock_free",
+      "group": "deadlock",
+      "file": "cases/06_pcp_crossed_locks_deadlock_free.json",
+      "description": "Identical crossed nested locks under PCP preventing circular wait deadlock",
+      "focus_task": "T1"
+    },
+    {
+      "id": "07_srp_single_core_ceiling",
+      "group": "srp",
+      "file": "cases/07_srp_single_core_ceiling.json",
+      "description": "Identical 3-task contention topology under SRP admission-time ceiling blocking",
+      "focus_task": "H"
+    },
+    {
+      "id": "08_srp_multicore_isolation",
+      "group": "srp",
+      "file": "cases/08_srp_multicore_isolation.json",
+      "description": "2-core SRP verifying core-0 ceiling isolation from unrelated core-1 task",
+      "focus_task": "C1_task"
+    },
+    {
+      "id": "09_spinlock_and_irq_spinlock",
+      "group": "spinlock",
+      "file": "cases/09_spinlock_and_irq_spinlock.json",
+      "description": "Multicore non-preemptible spinlock busy-waiting and disable_irq ISR masking",
+      "focus_task": "Spinner"
+    },
+    {
+      "id": "10_semaphore_and_hand_over_hand",
+      "group": "resources",
+      "file": "cases/10_semaphore_and_hand_over_hand.json",
+      "description": "Capacity-2 counting semaphore + explicit-segment hand-over-hand lock coupling",
+      "focus_task": "Worker3"
+    }
+  ]
+}

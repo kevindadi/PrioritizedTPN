@@ -1,0 +1,38 @@
+{
+  "graph": { "name": "ScaleContention12T4C4L" },
+  "configuration": {
+    "num_cpus": 4,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex0", "mutex1", "mutex2", "mutex3"],
+    "policy": "pip",
+    "start": ["L0_0", "L1_0", "L2_0", "L3_0"],
+    "end": ["L0_2", "L1_2", "L2_2", "L3_2"],
+    "periodic": [
+      { "task": "L0_0", "period": 80 },
+      { "task": "L1_0", "period": 80 },
+      { "task": "L2_0", "period": 80 },
+      { "task": "L3_0", "period": 80 }
+    ]
+  },
+  "nodes": [
+    { "id": "L0_0", "type": "task", "core": 0, "priority": 40, "locks": ["mutex0"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L0_1", "type": "task", "core": 0, "priority": 30, "locks": ["mutex1"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L0_2", "type": "task", "core": 0, "priority": 20, "deadline": 60, "time": [[2, 2]] },
+    { "id": "L1_0", "type": "task", "core": 1, "priority": 40, "locks": ["mutex1"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L1_1", "type": "task", "core": 1, "priority": 30, "locks": ["mutex2"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L1_2", "type": "task", "core": 1, "priority": 20, "deadline": 60, "time": [[2, 2]] },
+    { "id": "L2_0", "type": "task", "core": 2, "priority": 40, "locks": ["mutex2"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L2_1", "type": "task", "core": 2, "priority": 30, "locks": ["mutex3"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L2_2", "type": "task", "core": 2, "priority": 20, "deadline": 60, "time": [[2, 2]] },
+    { "id": "L3_0", "type": "task", "core": 3, "priority": 40, "locks": ["mutex3"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L3_1", "type": "task", "core": 3, "priority": 30, "locks": ["mutex0"], "time": [[1, 1], [2, 2], [1, 1]] },
+    { "id": "L3_2", "type": "task", "core": 3, "priority": 20, "deadline": 60, "time": [[2, 2]] }
+  ],
+  "edges": [
+    { "source": "L0_0", "target": "L0_1" }, { "source": "L0_1", "target": "L0_2" },
+    { "source": "L1_0", "target": "L1_1" }, { "source": "L1_1", "target": "L1_2" },
+    { "source": "L2_0", "target": "L2_1" }, { "source": "L2_1", "target": "L2_2" },
+    { "source": "L3_0", "target": "L3_1" }, { "source": "L3_1", "target": "L3_2" }
+  ]
+}

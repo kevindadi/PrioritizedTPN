@@ -1,0 +1,20 @@
+{
+  "graph": { "name": "Lower02SerialChainZeroVsDelay" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["T0"],
+    "end": ["T2"],
+    "periodic": [{ "task": "T0", "period": 30 }]
+  },
+  "nodes": [
+    { "id": "T0", "type": "task", "core": 0, "priority": 20, "deadline": 10, "time": [[2, 3]] },
+    { "id": "T1", "type": "task", "core": 0, "priority": 15, "deadline": 10, "time": [[3, 4]] },
+    { "id": "T2", "type": "task", "core": 1, "priority": 10, "deadline": 15, "time": [[2, 5]] }
+  ],
+  "edges": [
+    { "source": "T0", "target": "T1", "delay": [0, 0] },
+    { "source": "T1", "target": "T2", "delay": [2, 4] }
+  ]
+}

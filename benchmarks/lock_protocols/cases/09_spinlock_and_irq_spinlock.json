@@ -1,0 +1,53 @@
+{
+  "graph": { "name": "Lock09SpinlockAndIrqSpinlock" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "resources": [
+      { "id": "spin_irq", "kind": "spin", "disable_irq": true }
+    ],
+    "start": ["Holder", "Spinner", "LocalBg"],
+    "end": ["Holder", "Spinner", "LocalBg"]
+  },
+  "nodes": [
+    {
+      "id": "Holder",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 20,
+      "locks": ["spin_irq"],
+      "time": [[1, 1], [4, 4], [1, 1]]
+    },
+    {
+      "id": "Spinner",
+      "type": "task",
+      "core": 1,
+      "priority": 20,
+      "deadline": 20,
+      "locks": ["spin_irq"],
+      "time": [[2, 2], [2, 2], [1, 1]]
+    },
+    {
+      "id": "LocalBg",
+      "type": "task",
+      "core": 1,
+      "priority": 5,
+      "deadline": 25,
+      "time": [[3, 3]]
+    }
+  ],
+  "interrupts": [
+    {
+      "id": "IRQ_c0",
+      "core": 0,
+      "irq_priority": 100,
+      "maskable": true,
+      "period": 40,
+      "offset": 2,
+      "time": [[2, 2]]
+    }
+  ],
+  "edges": []
+}

@@ -1,0 +1,36 @@
+{
+  "graph": { "name": "Lock06PcpCrossedLocksDeadlockFree" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex1", "mutex2"],
+    "policy": "pcp",
+    "start": ["T2"],
+    "end": ["T1", "T2"],
+    "periodic": [
+      { "task": "T1", "period": 50, "offset": 2 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "T1",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 25,
+      "locks": ["mutex1", "mutex2"],
+      "time": [[1, 1], [1, 1], [2, 2], [1, 1], [1, 1]]
+    },
+    {
+      "id": "T2",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 30,
+      "locks": ["mutex2", "mutex1"],
+      "time": [[1, 1], [2, 2], [2, 2], [1, 1], [1, 1]]
+    }
+  ],
+  "edges": []
+}

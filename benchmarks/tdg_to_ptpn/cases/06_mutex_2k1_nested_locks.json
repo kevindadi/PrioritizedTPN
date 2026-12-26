@@ -1,0 +1,32 @@
+{
+  "graph": { "name": "Lower06Mutex2k1NestedLocks" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "shared_locks": ["mutex1", "mutex2"],
+    "start": ["T_single", "T_nested"],
+    "end": ["T_single", "T_nested"]
+  },
+  "nodes": [
+    {
+      "id": "T_single",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 20,
+      "locks": ["mutex1"],
+      "time": [[1, 2], [2, 3], [1, 1]]
+    },
+    {
+      "id": "T_nested",
+      "type": "task",
+      "core": 1,
+      "priority": 10,
+      "deadline": 25,
+      "locks": ["mutex1", "mutex2"],
+      "time": [[1, 1], [1, 2], [2, 3], [1, 1], [1, 2]]
+    }
+  ],
+  "edges": []
+}

@@ -1,0 +1,55 @@
+{
+  "graph": { "name": "Lower11IsrMaskableNmiOverlay" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["T_main"],
+    "end": ["T_main", "BH_work"]
+  },
+  "nodes": [
+    {
+      "id": "T_main",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 25,
+      "segments": [
+        { "kind": "compute", "min": 2, "max": 2, "disable_irq": true },
+        { "kind": "compute", "min": 4, "max": 4 }
+      ]
+    },
+    {
+      "id": "BH_work",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 15,
+      "time": [[2, 2]]
+    }
+  ],
+  "interrupts": [
+    {
+      "id": "IRQ_timer",
+      "core": 0,
+      "irq_priority": 100,
+      "maskable": true,
+      "nested": false,
+      "period": 30,
+      "offset": 1,
+      "time": [[2, 2]],
+      "triggers": ["BH_work"]
+    },
+    {
+      "id": "IRQ_nmi",
+      "core": 0,
+      "irq_priority": 200,
+      "maskable": false,
+      "nested": false,
+      "period": 40,
+      "offset": 1,
+      "time": [[1, 1]]
+    }
+  ],
+  "edges": []
+}

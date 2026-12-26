@@ -27,25 +27,32 @@ All C++ dependencies (`nlohmann/json`, `CLI11`, `spdlog`, `fmt`, `unordered_dens
 
 ## Quick Start (`run.py`)
 
-Clone with submodules and use the unified root script [`run.py`](run.py):
+Clone with submodules and use the unified root script [`run.py`](run.py). All build variants are placed under `builds/` (e.g. `builds/release/bin/`, `builds/debug/bin/`, `builds/<variant>/bin/`):
 
 ```bash
 git clone --recurse-submodules <repo-url>
 cd PrioritizedTPN
 
-# One-click: build Release, run unit tests, CLI smoke checks, tool probe, and core TDG suites
+# Default automated build: configure + build Release into builds/release/ and run core unit tests
 python run.py
+
+# Build Debug variant into builds/debug/ and run tests
+python run.py --build-type Debug
 ```
 
 Common subcommands:
 
 ```bash
-# Configure, build, and run unit tests
+# Configure, build into builds/<build-type>/ (or builds/<variant>/), and run unit tests
 python run.py build --test
+python run.py build --variant custom --build-type RelWithDebInfo --test
 
-# Run unit tests only (optional CTest regex filter)
+# Run core formal-semantics unit tests (optional CTest regex filter)
 python run.py test
-python run.py test -R PipelineGolden
+python run.py test -R Firing
+
+# Full pipeline: build, unit tests, CLI smoke checks, tool probe, and core benchmarks
+python run.py all
 
 # Run CLI smoke checks
 python run.py smoke
@@ -53,16 +60,20 @@ python run.py smoke
 # Probe ptpn and pinned external Petri net tools under benchmarks/tools/
 python run.py probe
 
-# Run core TDG benchmark suites (outputs written to out/suites/)
-python run.py suites
-python run.py suites --suites p-bench s-bench t-bench
-python run.py suites --skip-suites --reviewer-case
+# Run isolated benchmark suites (outputs written to out/benchmarks/<suite>/)
+python run.py bench --list
+python run.py bench tdg_to_ptpn
+python run.py bench lock_protocols
+python run.py bench scheduling_policies
+python run.py bench scalability --group topology symmetry
+python run.py bench hw_mutations
+python run.py bench all
 
-# Run cross-tool benchmarks
-python run.py hw --case hw_jitter_cancel
-python run.py round3 --all --results-dir out/round3
+# Run multi-tool comparison benchmarks
+python run.py bench multi_tool_hw --case hw_jitter_cancel
+python run.py bench multi_tool_eval --all
 
-# Clean generated outputs (add --build to also remove build directories)
+# Clean generated outputs (add --build to also remove builds/)
 python run.py clean
 ```
 
@@ -71,12 +82,12 @@ python run.py clean
 ## Manual Build & Test
 
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j 8
-ctest --test-dir build --output-on-failure
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
 ```
 
-*(Windows Ninja presets are also defined in [`CMakePresets.json`](CMakePresets.json).)*
+*(Cross-platform Ninja presets targeting `builds/release` and `builds/debug` are defined in [`CMakePresets.json`](CMakePresets.json).)*
 
 ---
 
@@ -84,13 +95,13 @@ ctest --test-dir build --output-on-failure
 
 ```bash
 # 1. Validate TDG JSON (allows pending WCET intervals)
-./build/ptpn check -f benchmarks/fixtures/introduction/demo-pending.json --diagnostics json
+./builds/release/bin/ptpn check -f benchmarks/examples/demo-pending.json --diagnostics json
 
 # 2. Inspect resolved priorities, cores, lock segments, and fork/join semantics
-./build/ptpn inspect -f benchmarks/fixtures/introduction/demo.json
+./builds/release/bin/ptpn inspect -f benchmarks/examples/demo.json
 
 # 3. Lower and analyze a TDG JSON model, exporting Mermaid, DOT, and metrics JSON
-./build/ptpn analyze -f benchmarks/fixtures/motivating-examples/hw.json \
+./builds/release/bin/ptpn analyze -f benchmarks/hw_mutations/cases/01_hw_baseline.json \
   --export-tdg hw.mmd \
   --export-ptpn hw.ptpn.dot \
   --export-scg hw.scg.dot \
@@ -98,10 +109,10 @@ ctest --test-dir build --output-on-failure
   --diagnostics json
 
 # 4. Search multi-core allocations
-./build/ptpn allocate -f benchmarks/fixtures/introduction/demo.json -o allocation.json --objective max-wcrt
+./builds/release/bin/ptpn allocate -f benchmarks/examples/demo.json -o allocation.json --objective max-wcrt
 
 # 5. Look up diagnostic codes (E-SYN-*, E-VAL-*, E-UNS-*, R-ANA-*, E-PERF-*)
-./build/ptpn explain E-VAL-015
+./builds/release/bin/ptpn explain E-VAL-015
 ```
 
 Common flags on `ptpn analyze` (alias `ptpn tdg`):
@@ -135,7 +146,7 @@ docker run --rm \
 
 # Run P-TPN CLI directly inside the container
 docker run --rm --entrypoint ptpn prioritized-tpn:bench \
-  analyze -f /workspace/benchmarks/fixtures/motivating-examples/hw.json --diagnostics json
+  analyze -f /workspace/benchmarks/hw_mutations/cases/01_hw_baseline.json --diagnostics json
 ```
 
 See [`benchmarks/README.md`](benchmarks/README.md) for per-tool environment variables (`TINA_HOME`, `ROMEO_HOME`, `UPPAAL_HOME`, `ORIS_HOME`, `PTOPNER_BIN`, etc.) and official download URLs.

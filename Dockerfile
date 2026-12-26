@@ -12,7 +12,7 @@
 #   git submodule update --init --recursive
 #   docker build -t prioritized-tpn:bench .
 #
-# Probe P-TPN + configured external tools (default entrypoint: benchmarks/round3_evaluation/run_all.py):
+# Probe P-TPN + configured external tools (default entrypoint: benchmarks/multi_tool_eval/run_all.py):
 #   docker run --rm prioritized-tpn:bench --probe
 #
 # Option 1: Mount a Linux tools root (/opt/tools/{uppaal,oris,romeo,tina,ptopner}) and results volume:
@@ -40,9 +40,9 @@
 #
 # Run the unified one-click script or P-TPN CLI directly:
 #   docker run --rm --entrypoint python3 -v "$PWD/out:/results" prioritized-tpn:bench \
-#     run.py suites --out-dir /results/suites
+#     run.py bench all --out-dir /results/benchmarks
 #   docker run --rm --entrypoint ptpn prioritized-tpn:bench \
-#     analyze -f /workspace/benchmarks/fixtures/l-bench/pipeline-40t-8c-5l.json
+#     analyze -f /workspace/benchmarks/scalability/cases/pipelines/pipeline_40t_8c_5l.json
 
 # syntax=docker/dockerfile:1
 
@@ -58,25 +58,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
     ninja-build \
+    python3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY CMakeLists.txt ./
+COPY CMakeLists.txt run.py ./
 COPY third_party ./third_party
 COPY src ./src
 COPY benchmarks/tools/ptopner ./benchmarks/tools/ptopner
 
-RUN cmake -S . -B /build -G Ninja \
-      -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}" \
-      -DBUILD_TESTING=OFF \
-      -DPTPN_ENABLE_AVX2=ON \
-    && cmake --build /build --target ptpn -j "$(nproc)" \
-    && strip /build/ptpn \
-    && cmake -S benchmarks/tools/ptopner -B /build-ptopner -G Ninja \
+RUN python3 run.py build \
+      --build-dir /src/builds/release \
+      --build-type "${CMAKE_BUILD_TYPE}" \
+      --no-tests \
+      --target ptpn \
+      --no-init-submodules \
+    && strip /src/builds/release/bin/ptpn \
+    && cmake -S benchmarks/tools/ptopner -B /src/builds/ptopner -G Ninja \
       -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}" \
       -DPTOPNER_BUILD_TESTING=OFF \
-    && cmake --build /build-ptopner --target ptopner -j "$(nproc)" \
-    && strip /build-ptopner/ptopner
+    && cmake --build /src/builds/ptopner --target ptopner -j "$(nproc)" \
+    && strip /src/builds/ptopner/ptopner
 
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
 
@@ -91,16 +93,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     default-jdk-headless \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /build/ptpn /usr/local/bin/ptpn
-COPY --from=builder /build-ptopner/ptopner /usr/local/bin/ptopner
+COPY --from=builder /src/builds/release/bin/ptpn /usr/local/bin/ptpn
+COPY --from=builder /src/builds/ptopner/ptopner /usr/local/bin/ptopner
 
 WORKDIR /workspace
 COPY run.py ./
 COPY benchmarks/README.md ./benchmarks/README.md
-COPY benchmarks/fixtures ./benchmarks/fixtures
-COPY benchmarks/hw_comparison ./benchmarks/hw_comparison
+COPY benchmarks/_common ./benchmarks/_common
+COPY benchmarks/examples ./benchmarks/examples
+COPY benchmarks/tdg_to_ptpn ./benchmarks/tdg_to_ptpn
+COPY benchmarks/lock_protocols ./benchmarks/lock_protocols
+COPY benchmarks/scheduling_policies ./benchmarks/scheduling_policies
+COPY benchmarks/scalability ./benchmarks/scalability
+COPY benchmarks/hw_mutations ./benchmarks/hw_mutations
+COPY benchmarks/multi_tool_hw ./benchmarks/multi_tool_hw
+COPY benchmarks/multi_tool_eval ./benchmarks/multi_tool_eval
 COPY benchmarks/tools ./benchmarks/tools
-COPY benchmarks/round3_evaluation ./benchmarks/round3_evaluation
 
 RUN mkdir -p /opt/tools /results
 
@@ -122,5 +130,5 @@ ENV PTPN_ROOT=/workspace \
     UPPAAL_HOME="" \
     PYTHONUNBUFFERED=1
 
-ENTRYPOINT ["python3", "benchmarks/round3_evaluation/run_all.py"]
+ENTRYPOINT ["python3", "benchmarks/multi_tool_eval/run_all.py"]
 CMD ["--probe"]

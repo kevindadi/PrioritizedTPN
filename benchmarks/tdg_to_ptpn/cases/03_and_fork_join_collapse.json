@@ -1,0 +1,38 @@
+{
+  "graph": { "name": "Lower03AndForkJoinCollapse" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["Src"],
+    "end": ["Sink"],
+    "periodic": [{ "task": "Src", "period": 40 }]
+  },
+  "nodes": [
+    { "id": "Src", "type": "task", "core": 0, "priority": 30, "time": [[2, 2]] },
+    { "id": "ForkZero", "type": "fork" },
+    { "id": "B1", "type": "task", "core": 0, "priority": 20, "time": [[3, 4]] },
+    { "id": "B2", "type": "task", "core": 1, "priority": 20, "time": [[2, 5]] },
+    { "id": "JoinZero", "type": "join" },
+    { "id": "Mid", "type": "task", "core": 0, "priority": 15, "time": [[2, 3]] },
+    { "id": "ForkDelayed", "type": "fork", "time": [[1, 2]] },
+    { "id": "C1", "type": "task", "core": 0, "priority": 10, "time": [[2, 2]] },
+    { "id": "C2", "type": "task", "core": 1, "priority": 10, "time": [[3, 3]] },
+    { "id": "JoinDelayed", "type": "join", "time": [[1, 1]] },
+    { "id": "Sink", "type": "task", "core": 1, "priority": 5, "deadline": 35, "time": [[1, 2]] }
+  ],
+  "edges": [
+    { "source": "Src", "target": "ForkZero" },
+    { "source": "ForkZero", "target": "B1" },
+    { "source": "ForkZero", "target": "B2" },
+    { "source": "B1", "target": "JoinZero" },
+    { "source": "B2", "target": "JoinZero" },
+    { "source": "JoinZero", "target": "Mid" },
+    { "source": "Mid", "target": "ForkDelayed" },
+    { "source": "ForkDelayed", "target": "C1" },
+    { "source": "ForkDelayed", "target": "C2" },
+    { "source": "C1", "target": "JoinDelayed" },
+    { "source": "C2", "target": "JoinDelayed" },
+    { "source": "JoinDelayed", "target": "Sink" }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "graph": { "name": "Lower04XorBranchChoice" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["Dispatch"],
+    "end": ["Merge"],
+    "periodic": [{ "task": "Dispatch", "period": 30 }]
+  },
+  "nodes": [
+    { "id": "Dispatch", "type": "task", "core": 0, "priority": 30, "time": [[1, 2]] },
+    { "id": "FastPath", "type": "task", "core": 0, "priority": 20, "time": [[2, 3]] },
+    { "id": "SlowPath", "type": "task", "core": 1, "priority": 20, "time": [[5, 7]] },
+    { "id": "Merge", "type": "task", "core": 0, "priority": 10, "deadline": 20, "join_policy": "or", "time": [[2, 2]] }
+  ],
+  "edges": [
+    { "source": "Dispatch", "target": "FastPath", "kind": "branch" },
+    { "source": "Dispatch", "target": "SlowPath", "kind": "branch", "delay": [1, 1] },
+    { "source": "FastPath", "target": "Merge" },
+    { "source": "SlowPath", "target": "Merge" }
+  ]
+}

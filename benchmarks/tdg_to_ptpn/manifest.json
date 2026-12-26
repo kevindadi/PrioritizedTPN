@@ -1,0 +1,92 @@
+{
+  "suite": "tdg_to_ptpn",
+  "description": "TDG-to-P-TPN isomorphic lowering compactness, feature coverage, and lowering latency benchmark",
+  "default_max_states": 20000,
+  "cases": [
+    {
+      "id": "01_single_task_baseline",
+      "group": "core_dag",
+      "file": "cases/01_single_task_baseline.json",
+      "description": "Minimal 1-task periodic L_min baseline (2P/2T)",
+      "focus_task": "T0"
+    },
+    {
+      "id": "02_serial_chain_zero_vs_delay",
+      "group": "core_dag",
+      "file": "cases/02_serial_chain_zero_vs_delay.json",
+      "description": "Zero-delay arc fusion vs delayed inter-task edge lowering",
+      "focus_task": "T2"
+    },
+    {
+      "id": "03_and_fork_join_collapse",
+      "group": "core_dag",
+      "file": "cases/03_and_fork_join_collapse.json",
+      "description": "Lossless collapse of [0,0] AND-fork/join vs explicit delayed fork/join",
+      "focus_task": "Sink"
+    },
+    {
+      "id": "04_xor_branch_choice",
+      "group": "control_flow",
+      "file": "cases/04_xor_branch_choice.json",
+      "description": "XOR branch choice edges merging via OR-join",
+      "focus_task": "Merge"
+    },
+    {
+      "id": "05_periodic_offset_jitter_sporadic",
+      "group": "releases",
+      "file": "cases/05_periodic_offset_jitter_sporadic.json",
+      "description": "Periodic, phase-locked offset+jitter, and sporadic arrival generators",
+      "focus_task": "T_jit",
+      "extra_args": ["--extrapolation"]
+    },
+    {
+      "id": "06_mutex_2k1_nested_locks",
+      "group": "resources",
+      "file": "cases/06_mutex_2k1_nested_locks.json",
+      "description": "Single-lock (3-seg) and 2-lock LIFO nested (5-seg) lowering",
+      "focus_task": "T_nested"
+    },
+    {
+      "id": "07_explicit_segments_self_suspend",
+      "group": "resources",
+      "file": "cases/07_explicit_segments_self_suspend.json",
+      "description": "Explicit compute/suspend/acquire/release segments with off-CPU self-suspension",
+      "focus_task": "T_io"
+    },
+    {
+      "id": "08_dataflow_register_and_chains",
+      "group": "communication",
+      "file": "cases/08_dataflow_register_and_chains.json",
+      "description": "Non-blocking register dataflow (0-delay & delayed commit) + DataAge/Reaction chains",
+      "focus_task": "Reader"
+    },
+    {
+      "id": "09_bounded_fifo_channels",
+      "group": "communication",
+      "file": "cases/09_bounded_fifo_channels.json",
+      "description": "Bounded FIFO channel places with initial_tokens and drop vs queue overrun",
+      "focus_task": "Cons_drop"
+    },
+    {
+      "id": "10_hetero_cores_speed_profiles",
+      "group": "platform",
+      "file": "cases/10_hetero_cores_speed_profiles.json",
+      "description": "Heterogeneous big/little speed scaling and time_by_core_type resolution",
+      "focus_task": "T_little"
+    },
+    {
+      "id": "11_isr_maskable_nmi_overlay",
+      "group": "platform",
+      "file": "cases/11_isr_maskable_nmi_overlay.json",
+      "description": "Maskable ISR, NMI, disable_irq section, and ISR-triggered bottom-half",
+      "focus_task": "T_main"
+    },
+    {
+      "id": "12_crpd_preemption_recovery",
+      "group": "platform",
+      "file": "cases/12_crpd_preemption_recovery.json",
+      "description": "CRPD preemption_cost automatic recovery-transition attachment",
+      "focus_task": "Low"
+    }
+  ]
+}

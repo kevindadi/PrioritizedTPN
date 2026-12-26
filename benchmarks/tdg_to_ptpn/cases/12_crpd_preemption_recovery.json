@@ -1,0 +1,17 @@
+{
+  "graph": { "name": "Lower12CrpdPreemptionRecovery" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "preemption_cost": 2,
+    "start": ["Low"],
+    "end": ["High", "Low"],
+    "periodic": [{ "task": "High", "period": 30, "offset": 2 }]
+  },
+  "nodes": [
+    { "id": "High", "type": "task", "core": 0, "priority": 20, "deadline": 10, "time": [[3, 3]] },
+    { "id": "Low", "type": "task", "core": 0, "priority": 10, "deadline": 20, "time": [[6, 6]] }
+  ],
+  "edges": []
+}

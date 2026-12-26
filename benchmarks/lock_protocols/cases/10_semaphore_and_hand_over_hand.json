@@ -1,0 +1,60 @@
+{
+  "graph": { "name": "Lock10SemaphoreAndHandOverHand" },
+  "configuration": {
+    "num_cpus": 3,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "resources": [
+      { "id": "sem_pool", "kind": "semaphore", "capacity": 2, "initial_tokens": 2 },
+      { "id": "m_a", "kind": "mutex" },
+      { "id": "m_b", "kind": "mutex" }
+    ],
+    "start": ["Worker1", "Worker2", "Worker3", "HoH"],
+    "end": ["Worker1", "Worker2", "Worker3", "HoH"]
+  },
+  "nodes": [
+    {
+      "id": "Worker1",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 15,
+      "locks": ["sem_pool"],
+      "time": [[1, 1], [3, 3], [1, 1]]
+    },
+    {
+      "id": "Worker2",
+      "type": "task",
+      "core": 1,
+      "priority": 15,
+      "deadline": 15,
+      "locks": ["sem_pool"],
+      "time": [[1, 1], [3, 3], [1, 1]]
+    },
+    {
+      "id": "Worker3",
+      "type": "task",
+      "core": 2,
+      "priority": 10,
+      "deadline": 20,
+      "locks": ["sem_pool"],
+      "time": [[1, 1], [2, 2], [1, 1]]
+    },
+    {
+      "id": "HoH",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 25,
+      "segments": [
+        { "kind": "acquire", "lock": "m_a" },
+        { "kind": "compute", "min": 2, "max": 2 },
+        { "kind": "acquire", "lock": "m_b" },
+        { "kind": "release", "lock": "m_a" },
+        { "kind": "compute", "min": 2, "max": 3 },
+        { "kind": "release", "lock": "m_b" }
+      ]
+    }
+  ],
+  "edges": []
+}

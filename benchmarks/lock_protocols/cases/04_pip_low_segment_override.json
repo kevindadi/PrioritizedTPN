@@ -1,0 +1,49 @@
+{
+  "graph": { "name": "Lock04PipLowSegmentOverride" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex1"],
+    "policy": "pip",
+    "start": ["Holder"],
+    "end": ["H", "Med", "Holder"],
+    "periodic": [
+      { "task": "H", "period": 50, "offset": 2 },
+      { "task": "Med", "period": 50, "offset": 3 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "H",
+      "type": "task",
+      "core": 0,
+      "priority": 15,
+      "deadline": 15,
+      "locks": ["mutex1"],
+      "time": [[1, 1], [2, 2], [1, 1]]
+    },
+    {
+      "id": "Med",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 25,
+      "time": [[5, 5]]
+    },
+    {
+      "id": "Holder",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 30,
+      "locks": ["mutex1"],
+      "time": [
+        { "min": 1, "max": 1 },
+        { "min": 4, "max": 4, "priority": 5 },
+        { "min": 1, "max": 1 }
+      ]
+    }
+  ],
+  "edges": []
+}

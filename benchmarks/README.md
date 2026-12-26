@@ -1,92 +1,79 @@
 # PrioritizedTPN Benchmarks
 
-All TDG benchmark suites, cross-tool comparison models, evaluation scripts, and external Petri net tool directories are unified under `benchmarks/`.
+All benchmark suites, cross-tool comparison suites, CLI examples, and external tool drop-in folders are organized under `benchmarks/` with **strict per-suite isolation**:
+
+- Every benchmark owns its own `cases/` (or `inputs/`), `manifest.json`, standalone runner (`run.py` / `run_benchmarks.ps1` / `run_all.py`), and `README.md`.
+- Suites never depend on another suite's input files or share mutable state.
+- All generated artifacts are written exclusively to `out/benchmarks/<suite>/` (untracked by Git).
+
+---
 
 ## Directory Layout
 
 ```text
 benchmarks/
-├── fixtures/           # TDG JSON benchmark suites & examples (moved from test/fixtures/)
-│   ├── diagnostics/    # Diagnostic & deadline-miss examples
-│   ├── introduction/   # Quick-start TDG demos
-│   ├── motivating-examples/  # Canonical hw.json motivating example
-│   ├── p-bench/        # Priority / preemption / core-binding variants (P1–P6)
-│   ├── s-bench/        # Scheduling / structural variants (a–f)
-│   ├── t-bench/        # Time-scale horizon variants (d-100 .. d-70000)
-│   ├── l-bench/        # Multi-lane pipeline scalability suite (10T/2C .. 100T/20C) + manifest.json
-│   └── symmetry/       # Symmetric multi-core task graphs
-├── hw_comparison/      # 6-case aligned models & comparison report against 5 external tools
-├── round3_evaluation/  # Comprehensive E1–E4 evaluation runner, model generators & verification gates
-└── tools/              # External Petri net tool drop-in folders (gitignored; Windows binaries locally)
+├── _common/                  # Shared lightweight runner library (no benchmark data)
+├── examples/                 # Minimal CLI & smoke examples (demo, demo-pending, deadline-miss)
+├── tools/                    # External Petri net tool drop-in folders (gitignored; Windows binaries locally)
+│
+├── tdg_to_ptpn/              # [Core] TDG -> P-TPN lowering compactness, feature coverage & latency (12 cases)
+├── lock_protocols/           # [Core] Lock & resource protocols: mutex, PIP, PCP, SRP, spinlock, semaphore (10 cases)
+├── scheduling_policies/      # [Core] Scheduling policies: Resume/Restart/Non-Preempt, RM, DM, EDF, LLF, FIFO, Hetero+ISR (13 cases)
+├── scalability/              # [Core] Multi-dimensional scalability: pipelines (10T-100T), time_scale, symmetry, topology (29 cases)
+├── hw_mutations/             # [Core] Systematic single-dimension mutations of hw.json (15 cases)
+│
+├── multi_tool_hw/            # [Multi-Tool] 6-case aligned cross-tool comparison vs UPPAAL / Oris / Romeo / PToPNer / TINA
+└── multi_tool_eval/          # [Multi-Tool] Comprehensive E1–E4 multi-tool evaluation + Verification Gates 1–6
 ```
 
-> **Note on Generated Results:** Experiment outputs (`out/`, `benchmarks/round3_evaluation/{csv,json,models,raw_logs,manifest.json,SUMMARY_REPORT.md,PAPER_TABLES_READY.md}`) are generated on demand and are not tracked in Git.
+---
 
-## Quick Start (One-Click `run.py`)
+## Quick Start (`run.py` or Standalone Suite Runners)
 
-Run everything from the repository root via [`../run.py`](../run.py):
+Each suite can be run either through the root unified runner [`../run.py`](../run.py) or completely standalone:
 
 ```bash
-# Default: build Release, run unit tests, probe tools, and run core TDG suites (p/s/t/l-bench)
-python run.py
+# List all isolated benchmark suites
+python run.py bench --list
 
-# Individual workflows
-python run.py build --test
-python run.py probe
-python run.py suites --suites p-bench s-bench t-bench
-python run.py suites --skip-suites --lbench-cases pipeline-40t-8c-5l
-python run.py hw --case hw_jitter_cancel
-python run.py round3 --all --results-dir out/round3
+# Run individual core P-TPN benchmark suites (outputs -> out/benchmarks/<suite>/)
+python run.py bench tdg_to_ptpn
+python run.py bench lock_protocols
+python run.py bench scheduling_policies
+python run.py bench scalability --group topology symmetry
+python run.py bench hw_mutations
+
+# Run all 5 core suites sequentially
+python run.py bench all
+
+# Or execute any suite standalone with full filtering
+python benchmarks/tdg_to_ptpn/run.py --lower-only
+python benchmarks/lock_protocols/run.py --group inversion deadlock
+python benchmarks/scheduling_policies/run.py --group static_prio dynamic_prio
+python benchmarks/scalability/run.py --group time_scale
+python benchmarks/hw_mutations/run.py --case 01_hw_baseline 05_hw_multi_preempt 07_hw_jitter_cancel
+
+# Run multi-tool comparison suites (existing suites, renamed & isolated)
+python run.py bench multi_tool_hw --case hw_jitter_cancel
+python run.py bench multi_tool_eval --probe
+python run.py bench multi_tool_eval --all
+
+# Clean generated outputs (add --build to also remove builds/)
 python run.py clean
 ```
 
+---
+
 ## External Petri Net Tools (Pinned Versions & Download URLs)
 
-The benchmark scripts are verified against the **pinned tool versions** below. Local folders under `benchmarks/tools/` are populated with **Windows x64** binaries (plus `tina-4.0.0-amd64-linux.tgz` for Linux Docker TINA) and are excluded from Git via `.gitignore`.
-
-If you are on **Linux/macOS**, running inside **Docker**, or wish to test **other tool versions**, download the matching platform distribution from the official URLs below:
+The multi-tool suites (`multi_tool_hw` and `multi_tool_eval`) are verified against the **pinned tool versions** below. Local folders under `benchmarks/tools/` are excluded from Git via `.gitignore`.
 
 | Tool | Local Folder | Pinned Version | Bundled Local Platform | Official Download URL (Other OS / Versions) | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **UPPAAL** | `benchmarks/tools/uppaal/` | **5.0.0** | Windows x64 (`bin/verifyta.exe`) | <https://uppaal.org/downloads/> | Requires a free academic/non-commercial license key from <https://uppaal.org/>. Activate via `uppaal.jar` or `bin/lease-update.ps1`. |
-| **Oris / Sirio** | `benchmarks/tools/oris/` | **Sirio 2.0.5** (Oris 2.x) | JVM JARs (`sirio-2.0.5.jar`, cross-platform) | Oris: <https://www.oris-tool.org/><br>Sirio GitHub: <https://github.com/oris-tool/sirio><br>Maven Central: <https://central.sonatype.com/artifact/org.oristool/sirio> | Prebuilt JARs target **Java 24+** (`class version 68`). Install JDK 24+ from <https://adoptium.net/> or <https://bell-sw.com/pages/downloads/> and set `JDK24_HOME` (or `JAVA_HOME`). |
-| **Roméo** | `benchmarks/tools/romeo/` | **3.10.13** (`3.10.x`) | Windows x64 (`bin/romeo-cli.exe`) | <https://romeo.ls2n.fr/download.php><br>Home: <https://romeo.ls2n.fr/> | Headless `.cts` scripts use `romeo-cli.exe` / `romeo-cli`. |
-| **TINA** | `benchmarks/tools/tina/` | **4.0.0** | Windows x64 (`bin/tina.exe`) + Linux archive (`tina-4.0.0-amd64-linux.tgz`) | <https://projects.laas.fr/tina/download.php><br>Home: <https://projects.laas.fr/tina/> | Windows `tina.exe -W` crashes on polyhedral stopwatch analysis; use the Linux build (natively or via Docker container `ubuntu-test`). |
-| **PToPNer** | `benchmarks/tools/ptopner/` | **Vendored local C++17 source** | Bundled source (auto-built by `run.py` / `Dockerfile`) | <https://github.com/kevindadi/PToPNer> | Detached local copy of PToPNer under `benchmarks/tools/ptopner/`; built offline via `python run.py build` or CMake (`-DPTOPNER_BUILD_TESTING=OFF`). |
+| **UPPAAL** | `benchmarks/tools/uppaal/` | **5.0.0** | Windows x64 (`bin/verifyta.exe`) | <https://uppaal.org/downloads/> | Requires a free academic/non-commercial license key from <https://uppaal.org/>. |
+| **Oris / Sirio** | `benchmarks/tools/oris/` | **Sirio 2.0.5** (Oris 2.x) | JVM JARs (`sirio-2.0.5.jar`) | Oris: <https://www.oris-tool.org/><br>Sirio: <https://github.com/oris-tool/sirio> | Targets **Java 24+**. Set `JDK24_HOME` (or `JAVA_HOME`). |
+| **Roméo** | `benchmarks/tools/romeo/` | **3.10.13** (`3.10.x`) | Windows x64 (`bin/romeo-cli.exe`) | <https://romeo.ls2n.fr/download.php> | Headless `.cts` scripts use `romeo-cli`. |
+| **TINA** | `benchmarks/tools/tina/` | **4.0.0** | Windows x64 + Linux archive (`tina-4.0.0-amd64-linux.tgz`) | <https://projects.laas.fr/tina/download.php> | Windows `tina.exe -W` crashes on polyhedral stopwatches; use Linux TINA (natively or via Docker). |
+| **PToPNer** | `benchmarks/tools/ptopner/` | **Vendored C++17 source** | Bundled source | <https://github.com/kevindadi/PToPNer> | Built into `builds/ptopner/` via `python run.py build --with-ptopner`. |
 
-> **Version Compatibility Warning:** Using versions other than the pinned versions above may change CLI flags, output formats, or state-space parsing in `benchmarks/round3_evaluation/` and `benchmarks/hw_comparison/`. Run `python run.py probe` to inspect detected tool versions and compatibility status.
-
-## Docker Usage (Linux Tool Paths Required)
-
-Because the local pre-populated executables in `benchmarks/tools/` are **Windows** builds, `.dockerignore` excludes `benchmarks/tools/*/*` from the Docker build context. When running the Linux container built from [`../Dockerfile`](../Dockerfile), mount your own **Linux** tool binaries and configure their paths via environment variables or a JSON config file:
-
-```bash
-# Build image (compiles PrioritizedTPN in Release mode offline from third_party/)
-docker build -t prioritized-tpn:bench .
-
-# Option 1: Mount a Linux tools root containing uppaal/, oris/, romeo/, tina/, ptopner/
-docker run --rm \
-  -v /path/to/linux-tools:/opt/tools:ro \
-  -v "$(pwd)/out:/results" \
-  -e BENCH_TOOLS_ROOT=/opt/tools \
-  -e PTPN_RESULTS_DIR=/results \
-  prioritized-tpn:bench --all
-
-# Option 2: Override individual tool paths explicitly
-docker run --rm \
-  -v /host/tina-4.0.0:/opt/tina:ro \
-  -v /host/romeo:/opt/romeo:ro \
-  -v /host/uppaal:/opt/uppaal:ro \
-  -v /host/oris:/opt/oris:ro \
-  -v /host/ptopner:/opt/ptopner:ro \
-  -v "$(pwd)/out:/results" \
-  -e TINA_HOME=/opt/tina \
-  -e ROMEO_HOME=/opt/romeo \
-  -e UPPAAL_HOME=/opt/uppaal \
-  -e ORIS_HOME=/opt/oris \
-  -e PTOPNER_BIN=/opt/ptopner/ptopner \
-  -e PTPN_RESULTS_DIR=/results \
-  prioritized-tpn:bench --probe
-```
-
-See [tools/README.md](./tools/README.md), [hw_comparison/README.md](./hw_comparison/README.md), and [round3_evaluation/README.md](./round3_evaluation/README.md) for detailed configuration variables and suite documentation.
+Run `python run.py probe` to inspect detected tool versions and paths. See each suite's local `README.md` and [tools/README.md](./tools/README.md) for details.

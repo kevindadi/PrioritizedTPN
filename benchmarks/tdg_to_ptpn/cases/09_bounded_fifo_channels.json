@@ -1,0 +1,24 @@
+{
+  "graph": { "name": "Lower09BoundedFifoChannels" },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "policy": "fixed",
+    "start": ["Prod_drop", "Prod_q"],
+    "end": ["Cons_drop", "Cons_q"],
+    "periodic": [
+      { "task": "Prod_drop", "period": 10 },
+      { "task": "Prod_q", "period": 12 }
+    ]
+  },
+  "nodes": [
+    { "id": "Prod_drop", "type": "task", "core": 0, "priority": 30, "time": [[2, 2]] },
+    { "id": "Cons_drop", "type": "task", "core": 0, "priority": 10, "deadline": 15, "time": [[3, 4]] },
+    { "id": "Prod_q", "type": "task", "core": 1, "priority": 25, "time": [[2, 2]] },
+    { "id": "Cons_q", "type": "task", "core": 1, "priority": 15, "deadline": 15, "time": [[2, 3]] }
+  ],
+  "edges": [
+    { "source": "Prod_drop", "target": "Cons_drop", "kind": "channel", "buffer_size": 2, "initial_tokens": 1, "overrun_policy": "drop" },
+    { "source": "Prod_q", "target": "Cons_q", "kind": "channel", "buffer_size": 3, "delay": [1, 2], "overrun_policy": "queue" }
+  ]
+}

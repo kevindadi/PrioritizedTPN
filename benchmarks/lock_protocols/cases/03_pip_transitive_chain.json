@@ -1,0 +1,55 @@
+{
+  "graph": { "name": "Lock03PipTransitiveChain" },
+  "configuration": {
+    "num_cpus": 1,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutex1", "mutex2"],
+    "policy": "pip",
+    "start": ["L"],
+    "end": ["H", "M1", "BG", "L"],
+    "periodic": [
+      { "task": "M1", "period": 60, "offset": 2 },
+      { "task": "H", "period": 60, "offset": 5 },
+      { "task": "BG", "period": 60, "offset": 7 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "H",
+      "type": "task",
+      "core": 0,
+      "priority": 40,
+      "deadline": 15,
+      "locks": ["mutex1"],
+      "time": [[1, 1], [2, 2], [1, 1]]
+    },
+    {
+      "id": "BG",
+      "type": "task",
+      "core": 0,
+      "priority": 30,
+      "deadline": 30,
+      "time": [[6, 6]]
+    },
+    {
+      "id": "M1",
+      "type": "task",
+      "core": 0,
+      "priority": 20,
+      "deadline": 30,
+      "locks": ["mutex1", "mutex2"],
+      "time": [[1, 1], [1, 1], [2, 2], [1, 1], [1, 1]]
+    },
+    {
+      "id": "L",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "deadline": 40,
+      "locks": ["mutex2"],
+      "time": [[1, 1], [4, 4], [1, 1]]
+    }
+  ],
+  "edges": []
+}
