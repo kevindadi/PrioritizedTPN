@@ -1,6 +1,119 @@
+// ============================================================================
+// Module: lower/lower.cpp
+// Role:   Minimal Isomorphic Lowering (L_min) translating a validated
+//         tdg::Graph into a pure mathematical petri::Net paired with its
+//         semantic LoweringTrace across four stages:
+//
+// 1. Node conversion (TDG node -> P-T chain):
+//    - 0-lock 1-segment task (and 1-step non-Acquire explicit-segment task):
+//        <id>_ready (cap=kappa, sat=true) -> <id>_exec [a0, b0]
+//        (sink tasks have an empty post-set; no synthetic _consume or _idle;
+//        single-transition firing already serializes jobs 1-by-1).
+//    - Multi-segment task (legacy k >= 1 LIFO locks OR explicit `segments`
+//      with first_transition != completion_transition):
+//        Adds a task-level busy/idle serialization semaphore place
+//        `<id>_idle` (cap=1, sat=true, M0=1) with pre-arc
+//        `<id>_idle -> first_transition` and post-arc
+//        `completion_transition -> <id>_idle` (excluded from `all_places`,
+//        `in_flight_places`, and `admitted_places`). Enforces the strict
+//        P-invariant `M(<id>_idle) + sum_{p in admitted_places} M(p) == 1`,
+//        so internal admitted places are 1-safe (`cap=1, sat=true`) and
+//        queued/channel-buffered jobs wait cleanly in `entry_places` without
+//        intra-task concurrency, overtaking, self-lock contention, or silent
+//        message destruction.
+//      * Legacy k-lock task (2k+1 segments, LIFO lock release):
+//          <id>_ready -> <id>_exec_1 -> <id>_req_1 -> <id>_acq_1 [0,0,susp=false]
+//            -> <id>_hold_1 -> ... -> <id>_exec_{k+1} (rel L_k) -> <id>_seg_{k+1}_done
+//            -> ... -> <id>_exec_{2k+1} (returns token to <id>_idle).
+//          Lock j is held over segments [j+1, 2k-1-j]. Segment suspendability
+//          (T_S vs T_NS) is forced false inside any spinlock or `disable_irq`
+//          span; else ISR nesting -> segment -> task -> core policy.
+//      * Explicit `segments` task (compute / suspend / acquire / release):
+//          Lowers an arbitrary balanced step sequence into a linear P-T chain
+//          supporting sequential/non-nested locks and off-CPU self-suspension
+//          (`suspend` runs on kControlCore=-1, freeing the CPU core and
+//          resetting `last_prio` back to the task's base priority). Consecutive
+//          `release` steps without an explicit `step.priority` immediately
+//          following a `compute`/`suspend` fuse onto its post-arcs; `acquire`
+//          and non-fused `release` honor `step.priority`.
+//    - Sync nodes (fork / join / empty):
+//        Pure [0,0] control-only (core=-1) fork (Task -> fork -> Tasks) or join
+//        (Tasks -> join -> clean Task) with [0,0] precedence edges collapses
+//        losslessly into direct arcs / conjunctive entry places. Otherwise
+//        lowers to `ForkN` / `JoinN` transitions (guarded against orphan
+//        in_degree == 0 Zeno transitions) or `EmptyN` place with effective
+//        platform sync capacity (`sync_buf_cap`) and `saturate` matching
+//        `eff_platform_overrun == Drop`.
+//
+// 2. Edge conversion (self-loops and dashed edges are ignored):
+//    - Zero-delay [0,0] precedence: fused directly onto producer post-arcs
+//      (multi-edge = AND-broadcast).
+//    - Delayed [a,b] precedence: `<src>_to_<dst>_buf -> <src>_to_<dst> ([a,b],
+//      core=-1) -> dst entry`.
+//    - `Empty` multi-outgoing precedence (or mixed precedence + branch): emits
+//      a single `[0,0]` broadcast transition `<empty_id>_bcast` (core=-1)
+//      consuming `EmptyN` and fanning out to all outgoing targets (single
+//      outgoing precedence or pure-branch `Empty` stays minimal).
+//    - XOR branch (`kind="branch"`):
+//      * When ALL outgoing branches of a source node have `[0,0]` delay:
+//        shared `<src>_branch` (or `EmptyN`) -> direct competing `[0,0]`
+//        transitions `<src>_branch_<dst>_<i>` (core=-1).
+//      * When ANY outgoing branch of a source node has non-zero delay:
+//        `<src>_branch` (or `EmptyN`) -> competing `[0,0]` immediate choice
+//        transitions `<src>_choose_<dst>_<i>` -> per-branch buffer places
+//        `<src>_branch_<dst>_<i>_buf` -> branch delay transitions
+//        `<src>_branch_<dst>_<i> [a_i, b_i]` -> destination (preventing
+//        strong-time urgency from starving slower branches).
+//    - Register dataflow (`kind="dataflow"`): non-blocking overwrite
+//      communication (zero places when delay=[0,0]; single-server decoupled
+//      `<tag>_tx (cap=1, sat=true) -> <tag>_commit [a,b]` monitor when delayed).
+//    - Bounded FIFO channel (`kind="channel"`): bounded buffer place
+//      (`cap=buffer_size, M0=initial_tokens, sat=drop_on_full`), fused directly
+//      onto consumer `entry_places` for pure channel consumers; optional
+//      single-server transfer delay `<tag>_tx -> <tag>_delay [a,b] -> buf`
+//      (combined occupancy `M(tx_place) + M(buffer_place)` monitored downstream).
+//    - AND-join (`join_policy="and"` or collapsed join): N conjunctive entry
+//      places `<id>_in_1..N` feeding `first_transition` (combining AND-join
+//      with `start` or `periodic` is rejected rather than silently downgraded).
+//
+// 3. Release & start bindings:
+//    - `start`: adds `start.tokens` (clamped to place capacity) on each task
+//      entry place (or `Empty` place) and syncs `ChannelTrace::initial_tokens`.
+//    - `periodic` / `sporadic`: `<id>_period (cap=1, sat=true) <-> <id>_fire`
+//      (`[P,P]` for periodic, `[P,inf)` for sporadic, core=-1).
+//      * `jitter > 0` (BOTH periodic and sporadic, requiring `0 < jitter < P`):
+//        routes through `<id>_jitter_p (cap=1, sat=true) -> <id>_jitter [0,J]
+//        -> entry`, realizing the exact arrival curve `ceil((Delta + J) / P)`
+//        with zero token overlap inside `_jitter_p`.
+//      * `offset == 0`: `_period` starts marked (`M0=1`), so the first `_fire`
+//        occurs at `t = P` (periodic) or `t >= P` (sporadic); a `start` binding
+//        represents an already-arrived initial job at `t = 0` without jitter.
+//      * `offset > 0`: `M0(_period)=0`, adds `_offset_p (M0=1) -> _offset_fire`
+//        (`[O,O]` for periodic so `_period` stays phase-locked and jitter
+//        applies once; `[O,inf)` for sporadic).
+//
+// 4. Shared resources, heterogeneous cores, interrupts & CRPD recovery:
+//    - Emits one place `<name>` (`cap=capacity, M0=initial_tokens`) ONLY for
+//      locks actually referenced by lowered task `lock_spans` (avoiding unused
+//      orphan lock places that conflict with EDF/FIFO/LLF).
+//    - `spin_lock_irqsave` (`disable_irq=true`): records BOTH `request_places`
+//      (spin-wait) and `hold_places` in `irq_mask_hold_places`, and includes
+//      `acquire_transitions` in `irq_masked_transitions` (both deduplicated).
+//    - Heterogeneous core specs resolve per-core execution profiles / exact
+//      conservative speed scaling, per-core CRPD `preemption_cost`, per-core
+//      policies, and per-core parallelism via `Net::set_core_parallelism`.
+//    - Tasks with effective `preemption_cost > 0` (reflecting any positive
+//      `options.recovery_cost_override` in `LoweringTrace`) attach per-segment
+//      CRPD recovery transitions on `exec_transitions` whenever
+//      `tr.suspendable || has_interrupts`.
+//    - Structural verification (`options.verify_structure`) fails closed by
+//      throwing `std::runtime_error` on any malformed net.
+// ============================================================================
+
 #include "lower/lower.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -15,61 +128,6 @@
 
 #include "lower/policy_priorities.h"
 
-// Minimal Isomorphic Lowering (L_min):
-// Translates a validated tdg::Graph into a pure petri::Net paired with a
-// semantic LoweringTrace across four stages:
-//
-// 1. Node conversion (TDG node -> P-T chain):
-//    - 0-lock task:
-//        <id>_ready (cap=kappa, sat=true) -> <id>_exec [a0, b0]
-//        (sink tasks simply have an empty post-set; no synthetic _consume)
-//    - k-lock task (2k+1 segments, LIFO lock release):
-//        <id>_ready -> <id>_exec_1 -> <id>_req_1 -> <id>_acq_1 [0,0,susp=false]
-//          -> <id>_hold_1 -> ... -> <id>_exec_{k+1} (rel L_k) -> <id>_seg_{k+1}_done
-//          -> ... -> <id>_exec_{2k+1}
-//        Lock j is held over segments [j+1, 2k-1-j]. Segment suspendability (T_S vs T_NS)
-//        is forced false inside any spinlock span; else segment -> task -> core policy
-//        (false for fifo/unknown, true otherwise).
-//    - Explicit `segments` task (compute / suspend / acquire / release):
-//        Lowers an arbitrary balanced step sequence into a linear P-T chain supporting
-//        sequential/non-nested locks and off-CPU self-suspension (`suspend` transitions
-//        run on kControlCore=-1, freeing the task's CPU core). Consecutive `release` steps
-//        immediately following a `compute`/`suspend` fuse onto its post-arcs.
-//    - Sync nodes (fork / join / empty):
-//        Pure [0,0] control-only (core=-1) fork (Task -> fork -> Tasks) or join
-//        (Tasks -> join -> clean Task) with [0,0] precedence edges collapses losslessly
-//        into direct arcs / conjunctive entry places. Otherwise lowers to ForkN / JoinN
-//        transitions or EmptyN place (cap=1).
-//
-// 2. Edge conversion (self-loops and dashed edges are ignored):
-//    - Zero-delay [0,0] precedence: fused directly onto producer post-arcs (multi-edge = broadcast).
-//    - Delayed [a,b] precedence: <src>_to_<dst>_buf -> <src>_to_<dst> ([a,b], core=-1) -> dst entry.
-//    - XOR branch (kind="branch"): shared <src>_branch place -> competing <src>_branch_<dst>_<idx> (core=-1).
-//    - Register dataflow (kind="dataflow"): non-blocking overwrite communication (zero places when
-//      delay=[0,0]; optional decoupled <src>_reg_<dst>_tx -> _commit [a,b] monitor when delay>0).
-//    - Bounded FIFO channel (kind="channel"): bounded buffer place (cap=buffer_size, M0=initial_tokens,
-//      saturate=drop_on_full) with optional [a,b] transfer delay, tracking occupancy & overflow.
-//    - AND-join (join_policy="and" or collapsed join): N entry places <id>_in_1..N feeding <id>_exec[_1].
-//    - Non-collapsed sync/empty edges: insert _buf (and delay transition + _ready if non-zero).
-//
-// 3. Release & start bindings:
-//    - start: sets M0 = start.tokens on each entry place of the task (or Empty place).
-//    - periodic / sporadic: <id>_period (cap=1, sat=true) <-> <id>_fire ([P,P] or [P,inf), core=-1).
-//        * jitter > 0 (periodic): routes through <id>_jitter_p -> <id>_jitter [0,J] -> entry.
-//        * offset > 0: M0(<id>_period)=0, adds <id>_offset_p (M0=1) -> <id>_offset_fire
-//          ([O,O] for periodic so _period stays phase-locked and jitter applies once; [O,inf) for sporadic).
-//
-// 4. Shared resources, heterogeneous cores, interrupts & native core attachment:
-//    - Each resource gets one place <name> (cap=capacity, M0=initial_tokens; 1/1 for mutex/spin,
-//      K/init for counting semaphores) pre-arced to <id>_acq_* and post-arced from releases.
-//    - Heterogeneous core specs resolve per-core execution profiles / speed scaling, per-core
-//      CRPD preemption_cost, per-core policies, and per-core parallelism via Net::set_core_parallelism.
-//    - Hardware interrupts (is_isr=true) lower as task chains annotated with IRQ priority/maskable/
-//      nested metadata in LoweringTrace, enforced by InterruptOverlayRule above all task policies.
-//    - Tasks with preemption_cost > 0 attach per-segment recovery transitions on suspendable execs.
-//    - Task transitions carry core=task.core and effective priority (RM/DM pre-resolved);
-//      all control helpers (_fire/_jitter/_offset_fire/_to_/_branch_/_susp_) run on kControlCore (-1).
-
 namespace ptpn::lower
 {
 
@@ -79,6 +137,61 @@ namespace
 petri::TimeInterval immediate_interval()
 {
     return petri::TimeInterval(0, 0);
+}
+
+template <typename T> void dedup_preserve_order(std::vector<T> &values)
+{
+    std::vector<T> unique;
+    unique.reserve(values.size());
+    for (const T &v : values)
+    {
+        if (std::find(unique.begin(), unique.end(), v) == unique.end())
+        {
+            unique.push_back(v);
+        }
+    }
+    values = std::move(unique);
+}
+
+int checked_finite_int_sum(long long total, std::string_view label, const std::string &task_id)
+{
+    if (total < 0 || total >= kInfTime)
+    {
+        throw std::overflow_error("Cumulative " + std::string(label) + " for task '" + task_id +
+                                  "' overflows kInfTime (" + std::to_string(total) + ")");
+    }
+    return static_cast<int>(total);
+}
+
+tdg::OverrunPolicy effective_platform_overrun_policy(const tdg::Graph &graph) noexcept
+{
+    if (graph.platform.has_overrun_policy)
+    {
+        return graph.platform.overrun_policy;
+    }
+    if (graph.platform.queue_depth.has_value())
+    {
+        return *graph.platform.queue_depth > 1 ? tdg::OverrunPolicy::Queue : tdg::OverrunPolicy::Drop;
+    }
+    if (graph.platform.task_place_capacity > 1)
+    {
+        return tdg::OverrunPolicy::Queue;
+    }
+    return tdg::OverrunPolicy::Drop;
+}
+
+int effective_platform_sync_capacity(const tdg::Graph &graph) noexcept
+{
+    const tdg::OverrunPolicy overrun = effective_platform_overrun_policy(graph);
+    if (overrun == tdg::OverrunPolicy::Drop || overrun == tdg::OverrunPolicy::Abort)
+    {
+        return 1;
+    }
+    if (graph.platform.queue_depth.has_value())
+    {
+        return std::max(1, *graph.platform.queue_depth);
+    }
+    return std::max(2, graph.platform.task_place_capacity);
 }
 
 struct SupportedClassFeatures
@@ -116,7 +229,8 @@ const SupportedClassFeatures *supported_class_features(tdg::SchedulePolicy polic
 }
 
 void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::string &name,
-                                           tdg::SchedulePolicy target_policy, const SupportedClassFeatures &features)
+                                           tdg::SchedulePolicy target_policy, const SupportedClassFeatures &features,
+                                           const std::optional<int> &recovery_cost_override)
 {
     if (graph.platform.num_cpus < 1)
     {
@@ -134,12 +248,6 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
                 "config:cores_per_cpu");
         }
     }
-    if (graph.platform.task_place_capacity != 1)
-    {
-        throw UnsupportedClassError(name + " requires task_place_capacity == 1 (one in-flight job per task), got " +
-                                        std::to_string(graph.platform.task_place_capacity),
-                                    "config:task_place_capacity");
-    }
 
     std::map<std::string, int> period_of;
     for (const tdg::PeriodicBinding &binding : graph.periodic_bindings)
@@ -154,15 +262,17 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
     }
 
     std::set<std::string> started;
+    std::map<std::string, long long> start_tokens_of;
     for (const tdg::StartBinding &start : graph.start_bindings)
     {
-        if (start.tokens < 0 || start.tokens > 1)
+        if (start.tokens < 0)
         {
-            throw UnsupportedClassError(name + " requires at most one initial job per task; start binding for '" +
+            throw UnsupportedClassError(name + " requires non-negative initial tokens; start binding for '" +
                                             start.task + "' requests " + std::to_string(start.tokens) + " tokens",
                                         "task:" + start.task);
         }
-        if (start.tokens == 1)
+        start_tokens_of[start.task] += start.tokens;
+        if (start.tokens > 0)
         {
             started.insert(start.task);
         }
@@ -181,19 +291,18 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
     {
         if (const auto *sync = tdg::as_sync(node))
         {
-            if (!features.allow_dependencies)
-            {
-                if (graph.policy == target_policy && graph.core_policies.empty())
-                {
-                    throw UnsupportedClassError(
-                        name + " supported class does not include fork/join nodes: " + tdg::node_id(node),
-                        "node:" + tdg::node_id(node));
-                }
-            }
-            else if (sync->has_core && sync->core >= 0 && graph.policy_for_core(sync->core) == target_policy)
+            // Core-bound sync nodes on a target_policy core are always disallowed,
+            // even under heterogeneous core_policies (including FIFO).
+            if (sync->has_core && sync->core >= 0 && graph.policy_for_core(sync->core) == target_policy)
             {
                 throw UnsupportedClassError(
                     name + " supported class does not include core-bound fork/join nodes: " + tdg::node_id(node),
+                    "node:" + tdg::node_id(node));
+            }
+            if (!features.allow_dependencies && graph.policy == target_policy && graph.core_policies.empty())
+            {
+                throw UnsupportedClassError(
+                    name + " supported class does not include fork/join nodes: " + tdg::node_id(node),
                     "node:" + tdg::node_id(node));
             }
             continue;
@@ -217,11 +326,21 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
                     "' has capacity " + std::to_string(graph.effective_place_capacity(*task)),
                 "task:" + task->id);
         }
-        if (graph.effective_preemption_cost(*task) > 0)
+        if (const auto st_it = start_tokens_of.find(task->id); st_it != start_tokens_of.end() && st_it->second > 1)
+        {
+            throw UnsupportedClassError(name + " requires at most one initial job per task; start binding for '" +
+                                            task->id + "' requests " + std::to_string(st_it->second) + " tokens",
+                                        "task:" + task->id);
+        }
+        const int eff_preemption_cost =
+            (recovery_cost_override.has_value() && *recovery_cost_override > 0)
+                ? *recovery_cost_override
+                : graph.effective_preemption_cost(*task, task->core);
+        if (eff_preemption_cost > 0)
         {
             throw UnsupportedClassError(
                 name + " supported class does not support preemption_cost recovery transitions; task '" + task->id +
-                    "' sets preemption_cost = " + std::to_string(graph.effective_preemption_cost(*task)),
+                    "' has effective preemption_cost = " + std::to_string(eff_preemption_cost),
                 "task:" + task->id);
         }
         if (!graph.effective_used_locks(*task, task->core).empty())
@@ -368,25 +487,20 @@ void validate_independent_tasks_for_policy(const tdg::Graph &graph, const std::s
 }
 
 void validate_supported_class(const tdg::Graph &graph, tdg::SchedulePolicy policy,
-                              const SupportedClassFeatures &features)
+                              const SupportedClassFeatures &features,
+                              const std::optional<int> &recovery_cost_override)
 {
     const std::string name = tdg::to_string(policy);
     if (features.independent_tasks)
     {
-        validate_independent_tasks_for_policy(graph, name, policy, features);
+        validate_independent_tasks_for_policy(graph, name, policy, features, recovery_cost_override);
     }
     if (features.single_job_chain)
     {
-        if (graph.platform.task_place_capacity != 1)
-        {
-            throw UnsupportedClassError(name + " requires task_place_capacity == 1 (one in-flight job per task), got " +
-                                            std::to_string(graph.platform.task_place_capacity),
-                                        "config:task_place_capacity");
-        }
         for (const tdg::Node &node : graph.nodes())
         {
             const auto *task = tdg::as_task(node);
-            if (task != nullptr && graph.effective_place_capacity(*task) != 1)
+            if (task != nullptr && !task->is_isr && graph.effective_place_capacity(*task) != 1)
             {
                 throw UnsupportedClassError(name + " requires unit task capacity (one in-flight job per task); task '" +
                                                 task->id + "' has capacity " +
@@ -408,13 +522,24 @@ void validate_supported_class(const tdg::Graph &graph, tdg::SchedulePolicy polic
                     "edge:" + edge.source + "->" + edge.target);
             }
         }
+        std::map<std::string, long long> start_tokens_of;
         for (const tdg::StartBinding &start : graph.start_bindings)
         {
-            if (start.tokens < 0 || start.tokens > 1)
+            if (start.tokens < 0)
             {
-                throw UnsupportedClassError(name + " requires at most one initial job per task; start binding for '" +
+                throw UnsupportedClassError(name + " requires non-negative initial tokens; start binding for '" +
                                                 start.task + "' requests " + std::to_string(start.tokens) + " tokens",
                                             "task:" + start.task);
+            }
+            start_tokens_of[start.task] += start.tokens;
+        }
+        for (const auto &[task_name, tokens] : start_tokens_of)
+        {
+            if (tokens > 1)
+            {
+                throw UnsupportedClassError(name + " requires at most one initial job per task; start binding for '" +
+                                                task_name + "' requests " + std::to_string(tokens) + " tokens",
+                                            "task:" + task_name);
             }
         }
     }
@@ -446,8 +571,8 @@ bool parse_time_bound(std::string_view token, int &out)
     try
     {
         std::size_t consumed = 0;
-        const long parsed = std::stol(value, &consumed);
-        if (consumed != value.size() || parsed < 0)
+        const long long parsed = std::stoll(value, &consumed);
+        if (consumed != value.size() || parsed < 0 || parsed >= kInfTime)
         {
             return false;
         }
@@ -686,6 +811,9 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
     std::vector<EmittedStep> emitted;
     std::set<std::string> held;
     int last_prio = tr.priority;
+    long long bcet_acc = 0;
+    long long wcet_acc = 0;
+    long long suspend_min_acc = 0;
     std::size_t exec_num = 0;
     std::size_t susp_num = 0;
     std::size_t acq_num = 0;
@@ -710,8 +838,8 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
             const std::string name = task.id + "_exec_" + std::to_string(++exec_num);
             const TransitionId tid =
                 net.add_transition(name, petri::TimeInterval(step.min, step.max), seg_prio, task.core, susp);
-            tr.bcet += step.min;
-            tr.wcet += step.max;
+            bcet_acc += step.min;
+            wcet_acc += step.max;
             record.exec_transitions.push_back(tid);
             tr.exec_transitions.push_back(tid);
             tr.all_transitions.push_back(tid);
@@ -726,7 +854,10 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
             const std::string name = task.id + "_susp_" + std::to_string(++susp_num);
             const TransitionId tid =
                 net.add_transition(name, petri::TimeInterval(step.min, step.max), 0, kControlCore, false);
-            tr.suspend_min += step.min;
+            suspend_min_acc += step.min;
+            // Reset running segment priority across off-CPU self-suspension so an
+            // earlier segment's override cannot leak into post-wakeup lock steps.
+            last_prio = tr.priority;
             tr.suspend_transitions.push_back(tid);
             tr.all_transitions.push_back(tid);
             emitted.push_back(EmittedStep{tid, false, true, false, {}, {}, held});
@@ -737,11 +868,12 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
                 return graph.lock_disables_irq(lk);
             });
             const int acq_prio = task.is_isr ? tr.irq_priority : step.priority.value_or(last_prio);
+            last_prio = acq_prio;
             const std::string name = task.id + "_acq_" + std::to_string(++acq_num);
             const TransitionId tid =
                 net.add_transition(name, immediate_interval(), acq_prio, task.core, /*suspendable=*/false);
             tr.all_transitions.push_back(tid);
-            if (!task.is_isr && in_irq_disabled_lock)
+            if (!task.is_isr && (in_irq_disabled_lock || graph.lock_disables_irq(step.lock)))
             {
                 tr.irq_masked_transitions.push_back(tid);
             }
@@ -754,7 +886,8 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
                 return graph.lock_disables_irq(lk);
             });
             held.erase(step.lock);
-            const bool can_fuse = !emitted.empty() && (emitted.back().is_compute || emitted.back().is_suspend);
+            const bool can_fuse =
+                !emitted.empty() && (emitted.back().is_compute || emitted.back().is_suspend) && !step.priority.has_value();
             if (can_fuse)
             {
                 emitted.back().release_locks.push_back(step.lock);
@@ -762,9 +895,11 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
             }
             else
             {
+                const int rel_prio = task.is_isr ? tr.irq_priority : step.priority.value_or(last_prio);
+                last_prio = rel_prio;
                 const std::string name = task.id + "_rel_" + std::to_string(++rel_num);
                 const TransitionId tid =
-                    net.add_transition(name, immediate_interval(), last_prio, task.core, /*suspendable=*/false);
+                    net.add_transition(name, immediate_interval(), rel_prio, task.core, /*suspendable=*/false);
                 tr.all_transitions.push_back(tid);
                 if (!task.is_isr && was_irq_disabled_lock)
                 {
@@ -779,6 +914,10 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
     {
         throw std::runtime_error("Task explicit segments produced no transitions: " + task.id);
     }
+
+    tr.bcet = checked_finite_int_sum(bcet_acc, "BCET", task.id);
+    tr.wcet = checked_finite_int_sum(wcet_acc, "WCET", task.id);
+    tr.suspend_min = checked_finite_int_sum(suspend_min_acc, "suspend_min", task.id);
 
     std::unordered_map<std::string, std::size_t> span_index;
     const auto get_span = [&](const std::string &lock_name) -> LockSpanTrace & {
@@ -795,6 +934,8 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
         return tr.lock_spans[it->second];
     };
 
+    // Internal admitted places are strictly 1-safe under the `<id>_idle` P-invariant.
+    constexpr int kInternalCap = 1;
     PlaceId prev_place = kInvalidPlace;
     for (std::size_t i = 0; i < emitted.size(); ++i)
     {
@@ -806,7 +947,7 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
                 const int enter_prio = net.transition(cur.tid).priority;
                 const TransitionId enter = net.add_transition(task.id + "_enter", immediate_interval(), enter_prio,
                                                               task.core, /*suspendable=*/false);
-                const PlaceId req0 = net.add_place(task.id + "_req_0", capacity, saturate);
+                const PlaceId req0 = net.add_place(task.id + "_req_0", kInternalCap, saturate);
                 tr.all_transitions.push_back(enter);
                 tr.all_places.push_back(req0);
                 tr.in_flight_places.push_back(req0);
@@ -867,7 +1008,7 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
             {
                 pname = task.id + "_seg_" + std::to_string(i + 1) + "_done";
             }
-            const PlaceId next_p = net.add_place(pname, capacity, saturate);
+            const PlaceId next_p = net.add_place(pname, kInternalCap, saturate);
             post_arcs.push_back(petri::ArcSpec{next_p, cur.tid, 1});
             tr.all_places.push_back(next_p);
             tr.in_flight_places.push_back(next_p);
@@ -887,6 +1028,37 @@ TaskLoweringRecord lower_explicit_segments_task(petri::Net &net, const tdg::Grap
             tr.completion_transitions.push_back(cur.tid);
             record.completion_transition = cur.tid;
         }
+    }
+
+    // Multi-segment task job serialization semaphore (`<id>_idle`): guarantees at most
+    // one admitted job across internal stages while queued/channel tokens wait in `entry_places`.
+    // Excluded from `all_places`/`in_flight_places`/`admitted_places`.
+    if (record.first_transition != record.completion_transition)
+    {
+        const PlaceId idle = net.add_place(task.id + "_idle", 1, /*saturate=*/true);
+        net.set_initial_marking(idle, 1);
+        pre_arcs.push_back(petri::ArcSpec{idle, record.first_transition, 1});
+        post_arcs.push_back(petri::ArcSpec{idle, record.completion_transition, 1});
+    }
+
+    // For `spin_lock_irqsave` (`disable_irq == true`), mask local IRQs during both
+    // spin-waiting (`request_places`, `acquire_transitions`) and lock-holding (`hold_places`).
+    if (!task.is_isr)
+    {
+        for (const LockSpanTrace &span : tr.lock_spans)
+        {
+            if (graph.lock_disables_irq(span.lock_name))
+            {
+                tr.irq_mask_hold_places.insert(tr.irq_mask_hold_places.end(), span.request_places.begin(),
+                                               span.request_places.end());
+                tr.irq_mask_hold_places.insert(tr.irq_mask_hold_places.end(), span.hold_places.begin(),
+                                               span.hold_places.end());
+                tr.irq_masked_transitions.insert(tr.irq_masked_transitions.end(), span.acquire_transitions.begin(),
+                                                 span.acquire_transitions.end());
+            }
+        }
+        dedup_preserve_order(tr.irq_mask_hold_places);
+        dedup_preserve_order(tr.irq_masked_transitions);
     }
 
     return record;
@@ -960,13 +1132,17 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
     std::vector<TransitionId> acq_transitions(k, kInvalidTransition);
     std::vector<std::vector<PlaceId>> active_hold_stack;
 
+    // Internal admitted places are strictly 1-safe under the `<id>_idle` P-invariant.
+    constexpr int kInternalCap = 1;
+    long long bcet_acc = 0;
+    long long wcet_acc = 0;
     PlaceId current_place = record.entry_places.front();
 
     for (std::size_t seg_idx = 0; seg_idx < eff_time.size(); ++seg_idx)
     {
         const tdg::TimeSegment &seg = eff_time[seg_idx];
-        tr.bcet += seg.min;
-        tr.wcet += seg.max;
+        bcet_acc += seg.min;
+        wcet_acc += seg.max;
 
         const std::string exec_name =
             eff_time.size() == 1 ? (task.id + "_exec") : (task.id + "_exec_" + std::to_string(seg_idx + 1));
@@ -1000,13 +1176,13 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         if (seg_idx < k)
         {
             const PlaceId req_place =
-                net.add_place(task.id + "_req_" + std::to_string(seg_idx + 1), capacity, saturate);
+                net.add_place(task.id + "_req_" + std::to_string(seg_idx + 1), kInternalCap, saturate);
             const int acq_prio = task.is_isr ? tr.irq_priority : seg.priority.value_or(task.priority);
             const TransitionId acq =
                 net.add_transition(task.id + "_acq_" + std::to_string(seg_idx + 1), immediate_interval(), acq_prio,
                                    task.core, /*suspendable=*/false);
             const PlaceId hold_place =
-                net.add_place(task.id + "_hold_" + std::to_string(seg_idx + 1), capacity, saturate);
+                net.add_place(task.id + "_hold_" + std::to_string(seg_idx + 1), kInternalCap, saturate);
 
             post_arcs.push_back(petri::ArcSpec{req_place, exec, 1});
             pre_arcs.push_back(petri::ArcSpec{req_place, acq, 1});
@@ -1038,7 +1214,7 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         else if (!is_last)
         {
             const PlaceId seg_done =
-                net.add_place(task.id + "_seg_" + std::to_string(seg_idx + 1) + "_done", capacity, saturate);
+                net.add_place(task.id + "_seg_" + std::to_string(seg_idx + 1) + "_done", kInternalCap, saturate);
             post_arcs.push_back(petri::ArcSpec{seg_done, exec, 1});
             const std::size_t releasing_lock = 2 * k - 1 - seg_idx;
             for (std::size_t outer = 0; outer < releasing_lock; ++outer)
@@ -1058,6 +1234,19 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         }
     }
 
+    tr.bcet = checked_finite_int_sum(bcet_acc, "BCET", task.id);
+    tr.wcet = checked_finite_int_sum(wcet_acc, "WCET", task.id);
+
+    // Multi-segment task job serialization semaphore (`<id>_idle`) for k >= 1 lock tasks.
+    // Keeps 0-lock 1-segment tasks minimal (1 place + 1 transition).
+    if (record.first_transition != record.completion_transition)
+    {
+        const PlaceId idle = net.add_place(task.id + "_idle", 1, /*saturate=*/true);
+        net.set_initial_marking(idle, 1);
+        pre_arcs.push_back(petri::ArcSpec{idle, record.first_transition, 1});
+        post_arcs.push_back(petri::ArcSpec{idle, record.completion_transition, 1});
+    }
+
     for (std::size_t j = 0; j < k; ++j)
     {
         const std::size_t release_seg = 2 * k - 1 - j;
@@ -1071,11 +1260,23 @@ TaskLoweringRecord lower_minimal_task(petri::Net &net, const tdg::Graph &graph, 
         span.hold_places = std::move(active_hold_stack[j]);
         if (!task.is_isr && graph.lock_disables_irq(task.locks[j]))
         {
+            // `spin_lock_irqsave` disables local IRQs before spinning on the lock,
+            // so both spin-wait request places/acquire transitions and hold places mask IRQs.
+            tr.irq_mask_hold_places.insert(tr.irq_mask_hold_places.end(), span.request_places.begin(),
+                                           span.request_places.end());
             tr.irq_mask_hold_places.insert(tr.irq_mask_hold_places.end(), span.hold_places.begin(),
                                            span.hold_places.end());
+            tr.irq_masked_transitions.insert(tr.irq_masked_transitions.end(), span.acquire_transitions.begin(),
+                                             span.acquire_transitions.end());
         }
         span.release_transitions.push_back(record.exec_transitions[release_seg]);
         tr.lock_spans.push_back(std::move(span));
+    }
+
+    if (!task.is_isr)
+    {
+        dedup_preserve_order(tr.irq_mask_hold_places);
+        dedup_preserve_order(tr.irq_masked_transitions);
     }
 
     return record;
@@ -1179,6 +1380,12 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         }
     }
 
+    if (options.recovery_cost_override.has_value() &&
+        (*options.recovery_cost_override < 0 || *options.recovery_cost_override >= kInfTime))
+    {
+        throw std::invalid_argument("recovery_cost_override must be in [0, kInfTime-1]");
+    }
+
     configured = resolve_policy_priorities(configured);
 
     std::set<tdg::SchedulePolicy> active_policies{configured.policy};
@@ -1191,9 +1398,14 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     {
         if (const SupportedClassFeatures *supported = supported_class_features(pol); supported != nullptr)
         {
-            validate_supported_class(configured, pol, *supported);
+            validate_supported_class(configured, pol, *supported, options.recovery_cost_override);
         }
     }
+
+    const tdg::OverrunPolicy eff_platform_overrun = effective_platform_overrun_policy(configured);
+    const int sync_buf_cap = effective_platform_sync_capacity(configured);
+    const bool empty_saturate = (eff_platform_overrun == tdg::OverrunPolicy::Drop);
+    const bool has_rec_override = options.recovery_cost_override.has_value() && *options.recovery_cost_override > 0;
 
     LoweredSystem out;
     petri::TieMode effective_tie = options.tie_mode;
@@ -1206,7 +1418,8 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     out.trace.policy = configured.policy;
     out.trace.core_policies = configured.core_policies;
     out.trace.time_unit = configured.platform.time_unit;
-    out.trace.default_preemption_cost = configured.platform.preemption_cost;
+    out.trace.default_preemption_cost =
+        has_rec_override ? *options.recovery_cost_override : configured.platform.preemption_cost;
     for (int cpu = 0; cpu < configured.platform.num_cpus; ++cpu)
     {
         CoreTraceInfo ci;
@@ -1214,7 +1427,11 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         ci.type = configured.core_type_of(cpu);
         ci.speed = configured.core_speed_of(cpu);
         ci.capacity = configured.core_capacity_of(cpu);
-        if (const tdg::CoreSpec *cs = configured.core_spec(cpu); cs != nullptr && cs->preemption_cost.has_value())
+        if (has_rec_override)
+        {
+            ci.preemption_cost = *options.recovery_cost_override;
+        }
+        else if (const tdg::CoreSpec *cs = configured.core_spec(cpu); cs != nullptr && cs->preemption_cost.has_value())
         {
             ci.preemption_cost = std::max(0, *cs->preemption_cost);
         }
@@ -1376,6 +1593,12 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         if (const auto *task = tdg::as_task(node))
         {
             const int task_cap = configured.effective_place_capacity(*task);
+            if (task->join_policy == tdg::JoinPolicy::And && started_or_periodic.contains(task->id))
+            {
+                throw std::runtime_error("Task '" + task->id +
+                                         "' cannot combine join_policy='and' with start or periodic/sporadic "
+                                         "release bindings");
+            }
             std::vector<EntryPlaceConfig> entry_configs;
             const auto ch_it = in_channels.find(task->id);
             const bool has_ch = ch_it != in_channels.end() && !ch_it->second.empty();
@@ -1407,8 +1630,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                 {
                     conjunctive_inputs = std::max<std::size_t>(1, in_edges[cj_it->second].size());
                 }
-                else if (task->join_policy == tdg::JoinPolicy::And && in_edges[task->id].size() >= 2 &&
-                         !started_or_periodic.contains(task->id))
+                else if (task->join_policy == tdg::JoinPolicy::And && in_edges[task->id].size() >= 2)
                 {
                     conjunctive_inputs = in_edges[task->id].size();
                 }
@@ -1430,6 +1652,11 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             }
             if (sync.kind == tdg::SyncNodeSpec::Kind::Fork)
             {
+                if (in_edges[sync.id].empty())
+                {
+                    throw std::runtime_error("Orphan fork node '" + sync.id +
+                                             "' has no incoming control edges (would emit unguarded Zeno transition)");
+                }
                 const TransitionId t = out.net.add_transition("Fork" + std::to_string(node_index++),
                                                               petri::TimeInterval(sync.time.min, sync.time.max),
                                                               sync.priority, sync.core, false);
@@ -1439,6 +1666,11 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             }
             else if (sync.kind == tdg::SyncNodeSpec::Kind::Join)
             {
+                if (in_edges[sync.id].empty())
+                {
+                    throw std::runtime_error("Orphan join node '" + sync.id +
+                                             "' has no incoming control edges (would emit unguarded Zeno transition)");
+                }
                 const TransitionId t = out.net.add_transition("Join" + std::to_string(node_index++),
                                                               petri::TimeInterval(sync.time.min, sync.time.max),
                                                               sync.priority, sync.core, false);
@@ -1448,11 +1680,58 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             }
             else
             {
-                const PlaceId p = out.net.add_place("Empty" + std::to_string(node_index++), 1);
+                const PlaceId p =
+                    out.net.add_place("Empty" + std::to_string(node_index++), sync_buf_cap, empty_saturate);
                 const NetNodeRef ref = NetNodeRef::of(p);
                 out.trace.node_spans.emplace(sync.id, std::make_pair(ref, ref));
                 sync_places.emplace(sync.id, p);
             }
+        }
+    }
+
+    // Precompute outgoing branch-delay presence per source node and broadcast needs
+    // for `Empty` sync nodes (which lower to places rather than transitions).
+    std::unordered_map<std::string, bool> src_has_delayed_branch;
+    std::unordered_map<std::string, std::size_t> empty_out_prec_count;
+    std::unordered_map<std::string, std::size_t> empty_out_branch_count;
+    for (const tdg::EdgeSpec *edge : active_edges)
+    {
+        if (collapsed_forks.contains(edge->source) || collapsed_forks.contains(edge->target) ||
+            collapsed_joins.contains(edge->source) || collapsed_joins.contains(edge->target))
+        {
+            continue;
+        }
+        if (edge->kind == tdg::EdgeKind::Branch)
+        {
+            if (!is_zero_interval(resolve_edge_interval(*edge)))
+            {
+                src_has_delayed_branch[edge->source] = true;
+            }
+            if (sync_places.contains(edge->source))
+            {
+                ++empty_out_branch_count[edge->source];
+            }
+        }
+        else if (sync_places.contains(edge->source))
+        {
+            ++empty_out_prec_count[edge->source];
+        }
+    }
+
+    // An `Empty` place with >= 2 outgoing Precedence edges (or mixed Precedence + Branch)
+    // requires a single [0,0] broadcast transition so AND-fanout does not collapse into XOR.
+    // Single-outgoing Precedence and pure-Branch `Empty` nodes stay minimal without `_bcast`.
+    std::unordered_map<std::string, TransitionId> empty_bcast_transitions;
+    for (const auto &[empty_id, empty_place] : sync_places)
+    {
+        const std::size_t p_cnt = empty_out_prec_count[empty_id];
+        const std::size_t b_cnt = empty_out_branch_count[empty_id];
+        if (p_cnt >= 2 || (p_cnt >= 1 && b_cnt >= 1))
+        {
+            const TransitionId bcast =
+                out.net.add_transition(empty_id + "_bcast", immediate_interval(), 0, kControlCore, false);
+            add_pre(empty_place, bcast, 1);
+            empty_bcast_transitions.emplace(empty_id, bcast);
         }
     }
 
@@ -1486,10 +1765,12 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         const auto dst_sync_t = sync_transitions.find(dst_id);
         const auto src_sync_p = sync_places.find(src_id);
         const auto dst_sync_p = sync_places.find(dst_id);
+        const auto src_bcast_t = empty_bcast_transitions.find(src_id);
 
-        const bool src_is_trans = (src_task_it != task_records.end()) || (src_sync_t != sync_transitions.end());
+        const bool src_is_trans = (src_task_it != task_records.end()) || (src_sync_t != sync_transitions.end()) ||
+                                  (src_bcast_t != empty_bcast_transitions.end());
         const bool dst_is_trans = (dst_sync_t != sync_transitions.end());
-        const bool src_is_place = (src_sync_p != sync_places.end());
+        const bool src_is_place = !src_is_trans && (src_sync_p != sync_places.end());
         const bool dst_is_place = (dst_task_it != task_records.end()) || (dst_sync_p != sync_places.end());
 
         if ((!src_is_trans && !src_is_place) || (!dst_is_trans && !dst_is_place))
@@ -1497,10 +1778,27 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             throw std::runtime_error("Node mapping not found for edge: " + src_id + " -> " + dst_id);
         }
 
-        if (kind == tdg::EdgeKind::Branch && src_is_trans)
+        const auto resolve_src_trans = [&]() -> TransitionId {
+            if (src_task_it != task_records.end())
+            {
+                return src_task_it->second.completion_transition;
+            }
+            if (src_sync_t != sync_transitions.end())
+            {
+                return src_sync_t->second;
+            }
+            return src_bcast_t->second;
+        };
+
+        if (kind == tdg::EdgeKind::Branch)
         {
             PlaceId bp = kInvalidPlace;
-            if (src_task_it != task_records.end())
+            if (src_is_place)
+            {
+                // Pure-branch `Empty` sync node serves directly as the XOR choice place.
+                bp = src_sync_p->second;
+            }
+            else if (src_task_it != task_records.end())
             {
                 TaskLoweringRecord &src_rec = src_task_it->second;
                 if (!src_rec.branch_place.has_value())
@@ -1519,8 +1817,8 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                 auto bp_it = sync_branch_places.find(src_id);
                 if (bp_it == sync_branch_places.end())
                 {
-                    bp = out.net.add_place(src_id + "_branch", configured.platform.task_place_capacity, true);
-                    add_post(src_sync_t->second, bp, 1);
+                    bp = out.net.add_place(src_id + "_branch", sync_buf_cap, true);
+                    add_post(resolve_src_trans(), bp, 1);
                     sync_branch_places.emplace(src_id, bp);
                 }
                 else
@@ -1528,18 +1826,46 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                     bp = bp_it->second;
                 }
             }
-            const TransitionId br = out.net.add_transition(
-                src_id + "_branch_" + dst_id + "_" + std::to_string(node_index++), interval, 0, kControlCore, false);
-            add_pre(bp, br, 1);
-            if (dst_is_place)
+
+            const std::size_t br_idx = node_index++;
+            const std::string br_suffix = dst_id + "_" + std::to_string(br_idx);
+            const bool split_delayed_xor = src_has_delayed_branch[src_id];
+            const int branch_buf_cap = (dst_task_it != task_records.end())
+                                           ? configured.effective_place_capacity(*dst_task_it->second.spec)
+                                           : sync_buf_cap;
+
+            TransitionId final_br = kInvalidTransition;
+            if (split_delayed_xor)
             {
-                add_post(br, allocate_target_place(dst_id), 1);
+                // Decouple XOR choice ([0,0] immediate selection from `bp`) from branch delay
+                // `[a_i, b_i]` so strong-time urgency on a faster branch cannot starve a slower one.
+                const TransitionId choose = out.net.add_transition(
+                    src_id + "_choose_" + br_suffix, immediate_interval(), 0, kControlCore, false);
+                const PlaceId br_buf =
+                    out.net.add_place(src_id + "_branch_" + br_suffix + "_buf", branch_buf_cap, true);
+                final_br = out.net.add_transition(src_id + "_branch_" + br_suffix, interval, 0, kControlCore, false);
+                add_pre(bp, choose, 1);
+                add_post(choose, br_buf, 1);
+                add_pre(br_buf, final_br, 1);
             }
             else
             {
-                const PlaceId buf = out.net.add_place(src_id + "_branch_" + dst_id + "_buf",
-                                                      configured.platform.task_place_capacity, true);
-                add_post(br, buf, 1);
+                // All outgoing branches from `src_id` have [0,0] delay: keep minimal direct choice.
+                final_br = out.net.add_transition(src_id + "_branch_" + br_suffix, interval, 0, kControlCore, false);
+                add_pre(bp, final_br, 1);
+            }
+
+            if (dst_is_place)
+            {
+                add_post(final_br, allocate_target_place(dst_id), 1);
+            }
+            else
+            {
+                const std::string ready_name =
+                    split_delayed_xor ? (src_id + "_branch_" + br_suffix + "_ready")
+                                      : (src_id + "_branch_" + br_suffix + "_buf");
+                const PlaceId buf = out.net.add_place(ready_name, sync_buf_cap, true);
+                add_post(final_br, buf, 1);
                 add_pre(buf, dst_sync_t->second, 1);
             }
             return;
@@ -1547,19 +1873,18 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
 
         if (src_is_trans && dst_is_place)
         {
-            const TransitionId src_t =
-                (src_task_it != task_records.end()) ? src_task_it->second.completion_transition : src_sync_t->second;
+            const TransitionId src_t = resolve_src_trans();
             const PlaceId dst_p = allocate_target_place(dst_id);
             if (is_zero_interval(interval))
             {
-                // Lossless zero-delay arc fusion directly onto the completion transition!
+                // Lossless zero-delay arc fusion directly onto the completion/sync transition!
                 add_post(src_t, dst_p, 1);
             }
             else
             {
                 const int buf_cap = (dst_task_it != task_records.end())
                                         ? configured.effective_place_capacity(*dst_task_it->second.spec)
-                                        : configured.platform.task_place_capacity;
+                                        : sync_buf_cap;
                 const PlaceId buf = out.net.add_place(src_id + "_to_" + dst_id + "_buf", buf_cap, true);
                 const TransitionId bridge =
                     out.net.add_transition(src_id + "_to_" + dst_id, interval, 0, kControlCore, false);
@@ -1578,8 +1903,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             }
             else
             {
-                const PlaceId buf = out.net.add_place(src_id + "_to_" + dst_id + "_ready",
-                                                      configured.platform.task_place_capacity, true);
+                const PlaceId buf = out.net.add_place(src_id + "_to_" + dst_id + "_ready", sync_buf_cap, true);
                 const TransitionId delay =
                     out.net.add_transition(src_id + "_to_" + dst_id, interval, 0, kControlCore, false);
                 add_pre(src_sync_p->second, delay, 1);
@@ -1600,11 +1924,9 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         }
 
         // Transition -> non-collapsed Fork/Join transition: insert a buffer place.
-        const TransitionId src_t =
-            (src_task_it != task_records.end()) ? src_task_it->second.completion_transition : src_sync_t->second;
+        const TransitionId src_t = resolve_src_trans();
         const TransitionId dst_t = dst_sync_t->second;
-        const PlaceId buf =
-            out.net.add_place(src_id + "_to_" + dst_id + "_buf", configured.platform.task_place_capacity, true);
+        const PlaceId buf = out.net.add_place(src_id + "_to_" + dst_id + "_buf", sync_buf_cap, true);
         add_post(src_t, buf, 1);
         if (is_zero_interval(interval))
         {
@@ -1612,8 +1934,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         }
         else
         {
-            const PlaceId buf2 =
-                out.net.add_place(src_id + "_to_" + dst_id + "_ready", configured.platform.task_place_capacity, true);
+            const PlaceId buf2 = out.net.add_place(src_id + "_to_" + dst_id + "_ready", sync_buf_cap, true);
             const TransitionId delay =
                 out.net.add_transition(src_id + "_to_" + dst_id, interval, 0, kControlCore, false);
             add_pre(buf, delay, 1);
@@ -1651,6 +1972,14 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     }
 
     // Stage 2b: Lower non-blocking register dataflow edges (`kind="dataflow"`).
+    // Limitation note for delayed register dataflow (`dmax > 0`):
+    //   `<tag>_tx (cap=1, sat=true) -> <tag>_commit [dmin, dmax]` is a single-server
+    //   transmission monitor. When `dmax <= period(src)`, each write commits before the next
+    //   write arrives and the model is exact; when overlapping writes arrive faster than
+    //   `dmax` (`dmax > period(src)`), new writes saturate into `<tag>_tx` and share the
+    //   single in-flight commit clock (exact pipelined multi-write register delay in pure
+    //   P-TPN would require K = ceil(dmax / period(src)) parallel delay slots or colored
+    //   token timestamps, reserved for future expansion).
     std::size_t data_edge_idx = 0;
     for (const tdg::EdgeSpec *edge : dataflow_edges)
     {
@@ -1681,6 +2010,17 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     }
 
     // Stage 2c: Lower bounded FIFO dataflow channel edges (`kind="channel"`).
+    // Limitation note for delayed FIFO channels (`delay > 0`):
+    //   When `interval != [0, 0]`, messages traverse `tx_place -> <tag>_delay [dmin, dmax] -> buf_place`.
+    //   1. Single-server wire delay: `<tag>_delay` is a single P-TPN transition, so multiple
+    //      messages in `tx_place` experience sequential single-server transfer delay rather than
+    //      independent parallel per-message wire clocks.
+    //   2. Capacity split: `tx_place` and `buf_place` each have local place capacity `buf_cap`;
+    //      total in-channel occupancy is `M(tx_place) + M(buf_place)`, which downstream
+    //      `ChannelMetrics` measures against `buffer_size` to detect combined overflow.
+    //   Exact B-slot parallel delay and strict combined-capacity backpressure in pure P-TPN
+    //   would require a B-slot expanded pipeline with a shared free-slot semaphore `free (M0=B)`
+    //   (or colored/timed tokens), reserved for future expansion.
     std::size_t channel_idx = 0;
     std::unordered_map<std::string, std::size_t> direct_channel_slot;
     for (const tdg::EdgeSpec *edge : channel_edges)
@@ -1751,7 +2091,12 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             const auto span_it = out.trace.node_spans.find(start.task);
             if (span_it != out.trace.node_spans.end() && start.tokens > 0 && span_it->second.first.is_place())
             {
-                out.net.set_initial_marking(span_it->second.first.as_place(), start.tokens);
+                const PlaceId ep = span_it->second.first.as_place();
+                const int existing =
+                    ep.index() < out.net.initial_marking().size() ? out.net.initial_marking()[ep.index()] : 0;
+                const int cap = out.net.place(ep).capacity;
+                const long long sum = static_cast<long long>(existing) + start.tokens;
+                out.net.set_initial_marking(ep, static_cast<int>(std::min<long long>(cap, sum)));
             }
             else
             {
@@ -1766,8 +2111,19 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
                 const int existing =
                     ep.index() < out.net.initial_marking().size() ? out.net.initial_marking()[ep.index()] : 0;
                 const int cap = out.net.place(ep).capacity;
-                out.net.set_initial_marking(ep, std::min(cap, existing + start.tokens));
+                const long long sum = static_cast<long long>(existing) + start.tokens;
+                out.net.set_initial_marking(ep, static_cast<int>(std::min<long long>(cap, sum)));
             }
+        }
+    }
+
+    // Keep ChannelTrace::initial_tokens consistent when StartBinding adds tokens to a
+    // pure_ch_consumer whose entry place is directly fused with its channel buffer_place.
+    for (ChannelTrace &ct : out.trace.channels)
+    {
+        if (ct.buffer_place.is_valid() && ct.buffer_place.index() < out.net.initial_marking().size())
+        {
+            ct.initial_tokens = out.net.initial_marking()[ct.buffer_place.index()];
         }
     }
 
@@ -1778,6 +2134,16 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         {
             spdlog::warn("[LOWER] Periodic task not found: {}", periodic.task);
             continue;
+        }
+        if (periodic.jitter > 0 && periodic.period > 0 && periodic.jitter >= periodic.period)
+        {
+            // Single-server jitter lowering (`_period -> _fire -> _jitter_p (cap=1) -> _jitter [0, J]`)
+            // requires J < P so consecutive releases never overlap inside `_jitter_p`.
+            throw UnsupportedClassError("periodic/sporadic task '" + periodic.task + "' has jitter (" +
+                                            std::to_string(periodic.jitter) + ") >= period (" +
+                                            std::to_string(periodic.period) +
+                                            "); single-server jitter lowering requires jitter < period",
+                                        "task:" + periodic.task);
         }
         TaskTrace &tr = rec_it->second.trace;
         const PlaceId period_place = out.net.add_place(periodic.task + "_period", 1, /*saturate=*/true);
@@ -1794,11 +2160,14 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         tr.release_transitions.push_back(fire);
 
         // Optional jitter stage between release and task entry.
+        // Exact for BOTH periodic and sporadic bindings whenever 0 < J < P:
+        // `_period -> _fire ([P,P] or [P,inf)) -> _jitter_p (cap=1) -> _jitter [0,J] -> entry`
+        // realizes the exact arrival curve alpha(Delta) = ceil((Delta + J) / P) with zero
+        // token overlap inside `_jitter_p`.
         PlaceId release_target_place = kInvalidPlace;
-        if (periodic.jitter > 0 && !periodic.sporadic)
+        if (periodic.jitter > 0)
         {
-            const int jp_cap = configured.effective_place_capacity(*rec_it->second.spec);
-            const PlaceId jp = out.net.add_place(periodic.task + "_jitter_p", jp_cap, true);
+            const PlaceId jp = out.net.add_place(periodic.task + "_jitter_p", 1, /*saturate=*/true);
             const TransitionId jt = out.net.add_transition(
                 periodic.task + "_jitter", petri::TimeInterval(0, periodic.jitter), 0, kControlCore, false);
             add_pre(jp, jt, 1);
@@ -1825,7 +2194,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             //   - Periodic (with or without jitter): _offset_fire fires at exact [offset, offset]
             //     so _period stays phase-locked to offset + k*P, while _jitter [0, J] applies
             //     jitter exactly once to both the first and every subsequent activation.
-            //   - Sporadic: first release at [offset, inf).
+            //   - Sporadic: first release at [offset, inf) (plus [0, J] if jitter > 0).
             out.net.set_initial_marking(period_place, 0);
             const PlaceId op = out.net.add_place(periodic.task + "_offset_p", 1, /*saturate=*/true);
             const int off_max = periodic.sporadic ? kInfTime : periodic.offset;
@@ -1850,6 +2219,12 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         }
         else
         {
+            // `offset == 0` semantics:
+            //   - `_period` starts marked (`M0 = 1`), so `_fire` produces its first release at
+            //     `t = P` (periodic) or `t >= P` (sporadic, minimum separation `P` after `t = 0`),
+            //     plus `[0, J]` when `jitter > 0`.
+            //   - Any accompanying `StartBinding` represents an already-arrived initial job at
+            //     `t = 0` directly in `entry_places` (zero initial release jitter).
             out.net.set_initial_marking(period_place, 1);
         }
     }
@@ -1861,8 +2236,19 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
         out.net.set_core_parallelism(cpu, configured.core_capacity_of(cpu));
     }
 
-    const std::set<std::string> all_locks = configured.collect_all_locks();
-    for (const std::string &lock_name : all_locks)
+    // Emit lock places ONLY for locks actually referenced by lowered task lock spans
+    // so unused declarations in `shared_locks`/`resources` do not create orphan places
+    // or spuriously trip lock-free scheduler checks (EDF/FIFO/LLF).
+    std::set<std::string> used_locks;
+    for (const auto &[task_name, record] : task_records)
+    {
+        (void)task_name;
+        for (const LockSpanTrace &span : record.trace.lock_spans)
+        {
+            used_locks.insert(span.lock_name);
+        }
+    }
+    for (const std::string &lock_name : used_locks)
     {
         const int lock_cap = configured.lock_capacity_of(lock_name);
         const int lock_init = configured.lock_initial_tokens_of(lock_name);
@@ -1908,11 +2294,16 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
     out.trace.rebuild_index();
 
     // Attach preemption recovery transitions (CRPD) for tasks with effective preemption_cost > 0.
-    for (const TaskTrace &tt : out.trace.tasks)
+    // When hardware interrupts exist, even non-preemptive task segments and non-nested ISRs
+    // can be preempted by hardware ISRs/NMIs and therefore receive recovery transitions too.
+    const bool has_interrupts = configured.has_interrupts();
+    for (TaskTrace &tt : out.trace.tasks)
     {
-        const int eff_cost = (options.recovery_cost_override.has_value() && *options.recovery_cost_override > 0)
-                                 ? *options.recovery_cost_override
-                                 : tt.preemption_cost;
+        if (has_rec_override)
+        {
+            tt.preemption_cost = *options.recovery_cost_override;
+        }
+        const int eff_cost = tt.preemption_cost;
         if (eff_cost <= 0)
         {
             continue;
@@ -1925,7 +2316,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
             }
             const auto &tr = out.net.transition(tid);
             const int latest = tr.time_interval.effective_latest();
-            if (tr.suspendable && (latest == kInfTime || latest > 0))
+            if ((tr.suspendable || has_interrupts) && (latest == kInfTime || latest > 0))
             {
                 out.net.add_recovery_transition(tr.name + "_recover", tid.index(), eff_cost, tr.priority, tr.core);
             }
@@ -1934,7 +2325,7 @@ LoweredSystem lower_tdg(const tdg::Graph &graph, const LowerOptions &options)
 
     if (options.verify_structure && !out.net.verify_structure())
     {
-        spdlog::warn("[LOWER] Structure verification failed, continuing anyway");
+        throw std::runtime_error("Lowered P-TPN failed structural verification (inconsistent marking or intervals)");
     }
 
     return out;

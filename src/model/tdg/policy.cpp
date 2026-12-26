@@ -1,3 +1,9 @@
+// ============================================================================
+// Module: model/tdg/policy.cpp
+// Role:   String parsing and formatting for TDG scheduling policies, overrun
+//         policies, tie-breaking modes, and end-to-end chain semantics.
+// ============================================================================
+
 #include "model/tdg/policy.h"
 
 namespace ptpn::tdg

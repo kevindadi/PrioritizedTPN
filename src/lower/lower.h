@@ -1,3 +1,9 @@
+// ============================================================================
+// Module: lower/lower.h
+// Role:   Public API for Minimal Isomorphic Lowering (TDG -> petri::Net +
+//         LoweringTrace) and non-throwing diagnostic wrapper.
+// ============================================================================
+
 #ifndef PTPN_LOWER_LOWER_H
 #define PTPN_LOWER_LOWER_H
 

@@ -1,3 +1,9 @@
+// ============================================================================
+// Module: model/tdg/policy.h
+// Role:   Scheduling, resource-kind, overrun, tie-breaking, and end-to-end
+//         chain semantic enums and canonical string parsers/formatters for TDG.
+// ============================================================================
+
 #ifndef PTPN_MODEL_TDG_POLICY_H
 #define PTPN_MODEL_TDG_POLICY_H
 

@@ -1,3 +1,16 @@
+// ============================================================================
+// Module: model/tdg/graph.h
+// Role:   Single-source-of-truth Task Dependency Graph (TDG) intermediate
+//         representation covering tasks, ISRs, sync vertices, heterogeneous
+//         cores, shared resources, edges, release bindings, and chains.
+// Invariants:
+//   - Nodes live in deterministic insertion order in `Graph::nodes_`, indexed
+//     by `Graph::index_by_id_` (kept in sync via `rebuild_index()`).
+//   - `TaskSpec::compute_bcet()` / `compute_wcet()` / `suspend_*()` inspect
+//     only the default `time`/`segments` profiles; heterogeneous callers MUST
+//     use `Graph::effective_*_for_core(task, core)`.
+// ============================================================================
+
 #ifndef PTPN_MODEL_TDG_GRAPH_H
 #define PTPN_MODEL_TDG_GRAPH_H
 
@@ -162,12 +175,27 @@ struct TaskSpec
         return !segments.empty() || !segments_by_core_type.empty() || !segments_by_core.empty();
     }
 
+    /// Sums default `time` or `segments` compute lower bounds (ignores core-type/core-id
+    /// overrides and heterogeneous speed scaling; use `Graph::effective_bcet_wcet_for_core`
+    /// on heterogeneous graphs).
     [[nodiscard]] long long compute_bcet() const noexcept;
+    /// Sums default `time` or `segments` compute upper bounds (ignores core-type/core-id
+    /// overrides and heterogeneous speed scaling; use `Graph::effective_bcet_wcet_for_core`
+    /// on heterogeneous graphs).
     [[nodiscard]] long long compute_wcet() const noexcept;
+    /// Sums default `segments` off-CPU suspension lower bounds (ignores core-type/core-id
+    /// overrides; use `Graph::effective_segments_for_core` on heterogeneous graphs).
     [[nodiscard]] long long suspend_min() const noexcept;
+    /// Sums default `segments` off-CPU suspension upper bounds (ignores core-type/core-id
+    /// overrides; use `Graph::effective_segments_for_core` on heterogeneous graphs).
     [[nodiscard]] long long suspend_max() const noexcept;
+    /// Counts compute segments in the default `time`/`segments` profile (use
+    /// `Graph::effective_compute_segment_count` on heterogeneous graphs).
     [[nodiscard]] std::size_t compute_segment_count() const noexcept;
+    /// Returns true if the default `segments` profile contains any `Suspend` step (use
+    /// `Graph::effective_has_suspend_segments` on heterogeneous graphs).
     [[nodiscard]] bool has_suspend_segments() const noexcept;
+    /// Collects all lock IDs referenced across default, per-core-type, and per-core profiles.
     [[nodiscard]] std::vector<std::string> used_locks() const;
 };
 

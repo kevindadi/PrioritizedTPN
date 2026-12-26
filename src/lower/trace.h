@@ -1,3 +1,17 @@
+// ============================================================================
+// Module: lower/trace.h
+// Role:   Semantic provenance structures mapping a lowered `petri::Net` back
+//         to source TDG tasks, ISRs, lock spans, chains, dataflow edges, and
+//         bounded FIFO channels.
+// Invariants:
+//   - `LoweringTrace::tasks` is sorted deterministically by `TaskTrace::name`
+//     and indexed by `task_by_name`.
+//   - Task serialization semaphores (`<id>_idle` on multi-segment tasks) are
+//     NOT included in `all_places`, `in_flight_places`, or `admitted_places`.
+//   - `irq_mask_hold_places` and `irq_masked_transitions` are deduplicated and
+//     cover both wait/request and hold phases of `disable_irq` spinlocks.
+// ============================================================================
+
 #ifndef PTPN_LOWER_TRACE_H
 #define PTPN_LOWER_TRACE_H
 
@@ -65,11 +79,12 @@ struct TaskTrace
     /// All release-path transitions (`_fire`, `_jitter`, `_offset_fire`).
     std::vector<TransitionId> release_transitions;
 
-    // All task-owned places (excluding shared CPU/lock resources and period_place).
+    // All task-owned job places (excluding shared CPU/lock resources, period_place,
+    // and the task-level `<id>_idle` serialization semaphore).
     std::vector<PlaceId> all_places;
     // Places where a token indicates an in-flight job (all_places \ {exit_place}).
     std::vector<PlaceId> in_flight_places;
-    // Places past entry_place (job already dispatched/admitted into service).
+    // Places past entry_place (job already dispatched/admitted into internal service).
     std::vector<PlaceId> admitted_places;
 
     // All task-owned transitions (excluding periodic release, edge bridge, and sink).
@@ -78,11 +93,13 @@ struct TaskTrace
     std::vector<TransitionId> exec_transitions;
     // Off-CPU self-suspension / I/O wait transitions (core == kControlCore).
     std::vector<TransitionId> suspend_transitions;
-    // Transitions whose firing moves a job into exit_place.
+    // Transitions whose firing moves a job into exit_place or completes the job.
     std::vector<TransitionId> completion_transitions;
-    // Transitions during which maskable interrupts are disabled on this core.
+    // Deduplicated transitions during which maskable interrupts are disabled on this core
+    // (including `disable_irq` compute segments and `disable_irq` spinlock acquire/release/CS transitions).
     std::vector<TransitionId> irq_masked_transitions;
-    // Places where holding a token implies maskable interrupts are disabled (e.g. spin_lock_irqsave).
+    // Deduplicated places where holding a token implies maskable interrupts are disabled
+    // (including both spin-wait request places and hold places of `spin_lock_irqsave` locks).
     std::vector<PlaceId> irq_mask_hold_places;
 
     std::vector<LockSpanTrace> lock_spans;
@@ -111,6 +128,8 @@ struct DataEdgeTrace
 };
 
 /// Bounded FIFO dataflow channel edge metadata.
+/// When `delay_max > 0`, messages traverse `tx_place -> <tag>_delay -> buffer_place`;
+/// combined channel occupancy is `M(tx_place) + M(buffer_place)` against `buffer_size`.
 struct ChannelTrace
 {
     std::string source;

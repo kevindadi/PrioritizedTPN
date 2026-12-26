@@ -1,8 +1,22 @@
+// ============================================================================
+// Module: model/tdg/graph.cpp
+// Role:   TDG graph accessors, heterogeneous core timing/speed scaling, and
+//         effective per-task capacity/overrun/CRPD/policy resolution.
+// Invariants:
+//   - Heterogeneous speed scaling is strictly sound: scaled BCET never exceeds
+//     exact `min / speed` (exact floor via IEEE-754 FMA), scaled WCET is never
+//     below exact `max / speed` (exact ceil via IEEE-754 FMA), and overflow
+//     past `kInfTime - 1` throws `std::overflow_error` rather than clamping.
+//   - `effective_place_capacity` returns `1` explicitly for both `Drop` and
+//     `Abort` overrun policies without falling through to platform queue depth.
+// ============================================================================
+
 #include "model/tdg/graph.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace ptpn::tdg
 {
@@ -10,37 +24,89 @@ namespace ptpn::tdg
 namespace
 {
 
-std::pair<int, int> scale_compute_bounds(int min_v, int max_v, double speed) noexcept
+// Conservatively scales a finite compute interval `[min_v, max_v]` by core `speed > 0`.
+// Guarantees `smin <= min_v / speed` and `smax >= max_v / speed` in exact real arithmetic
+// (verified via IEEE-754 `std::fma(k, speed, -v)` with zero multiplicative epsilon bias),
+// while keeping exact integer quotients (`k * speed == v`) exact.
+// Throws `std::overflow_error` if any bound reaches or exceeds `kInfTime`.
+std::pair<int, int> scale_compute_bounds(int min_v, int max_v, double speed)
 {
-    if (!std::isfinite(speed) || speed <= 0.0 || std::abs(speed - 1.0) <= 1e-12)
+    if (!std::isfinite(speed) || speed <= 0.0 || speed == 1.0)
     {
         return {min_v, max_v};
     }
-    constexpr double kRelEps = 1e-12;
     const double max_finite = static_cast<double>(kInfTime - 1);
-    int smin = 0;
-    if (min_v >= kInfTime)
-    {
-        smin = kInfTime;
-    }
-    else if (min_v > 0)
-    {
-        const double q = static_cast<double>(min_v) / speed;
-        const double scaled_min_d = std::floor(q * (1.0 + kRelEps));
-        smin = static_cast<int>(std::clamp(scaled_min_d, 0.0, max_finite));
-    }
-    int smax = 0;
-    if (max_v >= kInfTime)
-    {
-        smax = kInfTime;
-    }
-    else if (max_v > 0)
-    {
-        const double q = static_cast<double>(max_v) / speed;
-        const double scaled_max_d = std::ceil(q * (1.0 - kRelEps));
-        smax = std::max(1, static_cast<int>(std::clamp(scaled_max_d, 1.0, max_finite)));
-    }
-    smax = std::max(smax, smin);
+
+    const auto scale_lower = [&](int v) -> int {
+        if (v <= 0)
+        {
+            return 0;
+        }
+        if (v >= kInfTime)
+        {
+            throw std::overflow_error("Cannot speed-scale infinite compute lower bound (kInfTime)");
+        }
+        const double vd = static_cast<double>(v);
+        const double q = vd / speed;
+        if (!std::isfinite(q) || std::floor(q) > max_finite)
+        {
+            throw std::overflow_error("Speed-scaled BCET overflows kInfTime");
+        }
+        double k = std::floor(q);
+        // Enforce exact real inequality k * speed <= vd (exact floor).
+        while (k > 0.0 && std::fma(k, speed, -vd) > 0.0)
+        {
+            k -= 1.0;
+        }
+        while (k + 1.0 <= max_finite && std::fma(k + 1.0, speed, -vd) <= 0.0)
+        {
+            k += 1.0;
+        }
+        if (k > max_finite)
+        {
+            throw std::overflow_error("Speed-scaled BCET overflows kInfTime");
+        }
+        return static_cast<int>(k);
+    };
+
+    const auto scale_upper = [&](int v) -> int {
+        if (v <= 0)
+        {
+            return 0;
+        }
+        if (v >= kInfTime)
+        {
+            throw std::overflow_error("Cannot speed-scale infinite compute upper bound (kInfTime)");
+        }
+        const double vd = static_cast<double>(v);
+        const double q = vd / speed;
+        if (!std::isfinite(q) || std::ceil(q) > max_finite)
+        {
+            throw std::overflow_error("Speed-scaled WCET overflows kInfTime");
+        }
+        double k = std::ceil(q);
+        // Enforce exact real inequality k * speed >= vd (exact ceil).
+        while (std::fma(k, speed, -vd) < 0.0)
+        {
+            k += 1.0;
+            if (k > max_finite)
+            {
+                throw std::overflow_error("Speed-scaled WCET overflows kInfTime");
+            }
+        }
+        while (k > 1.0 && std::fma(k - 1.0, speed, -vd) >= 0.0)
+        {
+            k -= 1.0;
+        }
+        if (k > max_finite)
+        {
+            throw std::overflow_error("Speed-scaled WCET overflows kInfTime");
+        }
+        return std::max(1, static_cast<int>(k));
+    };
+
+    const int smin = scale_lower(min_v);
+    const int smax = std::max(smin, scale_upper(max_v));
     return {smin, smax};
 }
 
@@ -446,7 +512,7 @@ int Graph::effective_place_capacity(const TaskSpec &task) const noexcept
 {
     if (task.overrun_policy.has_value())
     {
-        if (*task.overrun_policy == OverrunPolicy::Drop)
+        if (*task.overrun_policy == OverrunPolicy::Drop || *task.overrun_policy == OverrunPolicy::Abort)
         {
             return 1;
         }
@@ -465,7 +531,7 @@ int Graph::effective_place_capacity(const TaskSpec &task) const noexcept
     }
     if (platform.has_overrun_policy)
     {
-        if (platform.overrun_policy == OverrunPolicy::Drop)
+        if (platform.overrun_policy == OverrunPolicy::Drop || platform.overrun_policy == OverrunPolicy::Abort)
         {
             return 1;
         }
@@ -515,7 +581,7 @@ std::vector<TimeSegment> Graph::effective_time_for_core(const TaskSpec &task, in
     }
     std::vector<TimeSegment> out = task.time;
     const double speed = core_speed_of(core);
-    if (std::abs(speed - 1.0) > 1e-12)
+    if (speed != 1.0)
     {
         for (TimeSegment &seg : out)
         {
@@ -543,7 +609,7 @@ std::vector<TaskSegment> Graph::effective_segments_for_core(const TaskSpec &task
     }
     std::vector<TaskSegment> out = task.segments;
     const double speed = core_speed_of(core);
-    if (std::abs(speed - 1.0) > 1e-12)
+    if (speed != 1.0)
     {
         for (TaskSegment &seg : out)
         {

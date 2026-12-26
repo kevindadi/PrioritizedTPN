@@ -1,9 +1,28 @@
+// ============================================================================
+// Module: model/tdg/validate.cpp
+// Role:   Static TDG validator checking platform limits, scheduling policies,
+//         resources, task/ISR timing and lock scoping, control-flow structure,
+//         release bindings, and end-to-end chains.
+// Invariants:
+//   - Rejects `kInfTime` sentinel values on finite timing/capacity parameters.
+//   - Rejects semantically unsound or deadlocking constructs up front:
+//     * duplicate lock names in legacy `task->locks`
+//     * `Semaphore` with `initial_tokens == 0` (no unmatched Release signaling)
+//     * explicit `deadline <= 0` (when `has_deadline == true`)
+//     * `jitter >= period` (single-server jitter lowering requires `jitter < period`)
+//     * `JoinPolicy::And` combined with positive `StartBinding` or `PeriodicBinding`
+//     * orphan `Fork`/`Join` sync nodes (`in_degree == 0`, would emit Zeno `[0,0]`)
+//     * per-segment `priority` overrides on RM/DM cores
+//     * heterogeneous speed-scaled compute bounds overflowing `kInfTime`
+// ============================================================================
+
 #include "model/tdg/validate.h"
 
 #include <algorithm>
 #include <cmath>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 
@@ -16,6 +35,11 @@ namespace
 bool is_valid_wcet_kind(std::string_view kind)
 {
     return kind == "model" || kind == "certified" || kind == "measured" || kind == "estimated" || kind == "pending";
+}
+
+bool is_rm_or_dm(SchedulePolicy policy) noexcept
+{
+    return policy == SchedulePolicy::Rm || policy == SchedulePolicy::Dm;
 }
 
 std::string format_segment(const TimeSegment &seg)
@@ -53,11 +77,13 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
         }
     };
 
-    if (graph.platform.task_place_capacity < 1)
+    if (graph.platform.task_place_capacity < 1 || graph.platform.task_place_capacity >= kInfTime)
     {
-        add_error(
-            "E-VAL-001", "task_place_capacity must be >= 1, got " + std::to_string(graph.platform.task_place_capacity),
-            "config:task_place_capacity", "set configuration.task_place_capacity to 1 (one in-flight job per task)");
+        add_error("E-VAL-001",
+                  "task_place_capacity must be in [1, kInfTime-1], got " +
+                      std::to_string(graph.platform.task_place_capacity),
+                  "config:task_place_capacity",
+                  "set configuration.task_place_capacity to 1 (one in-flight job per task)");
     }
 
     if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Unknown)
@@ -65,10 +91,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
         add_error("E-VAL-034", "Unknown overrun_policy: '" + graph.platform.raw_overrun_policy + "'",
                   "config:overrun_policy", "use 'drop', 'queue', or 'abort'");
     }
-    if (graph.platform.queue_depth.has_value() && *graph.platform.queue_depth < 1)
+    if (graph.platform.queue_depth.has_value() &&
+        (*graph.platform.queue_depth < 1 || *graph.platform.queue_depth >= kInfTime))
     {
-        add_error("E-VAL-001", "queue_depth must be >= 1, got " + std::to_string(*graph.platform.queue_depth),
-                  "config:queue_depth", "set configuration.queue_depth to a positive integer");
+        add_error("E-VAL-001",
+                  "queue_depth must be in [1, kInfTime-1], got " + std::to_string(*graph.platform.queue_depth),
+                  "config:queue_depth", "set configuration.queue_depth to a finite positive integer");
     }
     if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Drop)
     {
@@ -93,19 +121,28 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
         add_error("E-VAL-001", "overrun_policy 'queue' requires queue_depth >= 2 (got 1)", "config:queue_depth",
                   "set queue_depth >= 2 or use overrun_policy 'drop'");
     }
-    if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Abort &&
-        graph.platform.queue_depth.has_value() && *graph.platform.queue_depth > 1)
+    if (graph.platform.has_overrun_policy && graph.platform.overrun_policy == OverrunPolicy::Abort)
     {
-        add_error("E-VAL-001",
-                  "overrun_policy 'abort' conflicts with queue_depth = " +
-                      std::to_string(*graph.platform.queue_depth),
-                  "config:overrun_policy", "remove queue_depth or use overrun_policy 'queue'");
+        if (graph.platform.queue_depth.has_value() && *graph.platform.queue_depth > 1)
+        {
+            add_error("E-VAL-001",
+                      "overrun_policy 'abort' conflicts with queue_depth = " +
+                          std::to_string(*graph.platform.queue_depth),
+                      "config:overrun_policy", "remove queue_depth or use overrun_policy 'queue'");
+        }
+        if (graph.platform.task_place_capacity > 1)
+        {
+            add_error("E-VAL-001",
+                      "overrun_policy 'abort' conflicts with task_place_capacity = " +
+                          std::to_string(graph.platform.task_place_capacity),
+                      "config:overrun_policy", "set task_place_capacity to 1 or use overrun_policy 'queue'");
+        }
     }
-    if (graph.platform.preemption_cost < 0)
+    if (graph.platform.preemption_cost < 0 || graph.platform.preemption_cost >= kInfTime)
     {
         add_error("E-VAL-016",
-                  "preemption_cost must be >= 0, got " + std::to_string(graph.platform.preemption_cost),
-                  "config:preemption_cost", "set configuration.preemption_cost to a non-negative integer");
+                  "preemption_cost must be in [0, kInfTime-1], got " + std::to_string(graph.platform.preemption_cost),
+                  "config:preemption_cost", "set configuration.preemption_cost to a finite non-negative integer");
     }
     if (graph.platform.tie_mode.has_value() && *graph.platform.tie_mode == TdgTieMode::Unknown)
     {
@@ -124,11 +161,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                   "config:num_cpus", "set configuration.num_cpus to at least 1");
     }
 
-    if (graph.platform.cores_per_cpu < 1)
+    if (graph.platform.cores_per_cpu < 1 || graph.platform.cores_per_cpu >= kInfTime)
     {
-        add_error("E-VAL-003", "cores_per_cpu must be >= 1, got " + std::to_string(graph.platform.cores_per_cpu),
+        add_error("E-VAL-003",
+                  "cores_per_cpu must be in [1, kInfTime-1], got " + std::to_string(graph.platform.cores_per_cpu),
                   "config:cores_per_cpu",
-                  "set configuration.cores_per_cpu to a positive value (1 is the supported value)");
+                  "set configuration.cores_per_cpu to a finite positive value (1 is the supported value)");
     }
 
     if (graph.has_policy && graph.policy == SchedulePolicy::Unknown)
@@ -165,19 +203,19 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                       "Invalid speed factor for core " + std::to_string(cs.id) + " (must be finite and > 0)",
                       "config:cores", "set speed to a positive finite number (e.g. 1.0, 2.0)");
         }
-        if (cs.capacity.has_value() && *cs.capacity < 1)
+        if (cs.capacity.has_value() && (*cs.capacity < 1 || *cs.capacity >= kInfTime))
         {
             add_error("E-VAL-003",
                       "Invalid capacity for core " + std::to_string(cs.id) + ": " + std::to_string(*cs.capacity) +
-                          " (must be >= 1)",
-                      "config:cores", "set core capacity to a positive integer");
+                          " (must be in [1, kInfTime-1])",
+                      "config:cores", "set core capacity to a finite positive integer");
         }
-        if (cs.preemption_cost.has_value() && *cs.preemption_cost < 0)
+        if (cs.preemption_cost.has_value() && (*cs.preemption_cost < 0 || *cs.preemption_cost >= kInfTime))
         {
             add_error("E-VAL-016",
                       "Invalid preemption_cost for core " + std::to_string(cs.id) + ": " +
-                          std::to_string(*cs.preemption_cost) + " (must be >= 0)",
-                      "config:cores", "set core preemption_cost to a non-negative integer");
+                          std::to_string(*cs.preemption_cost) + " (must be in [0, kInfTime-1])",
+                      "config:cores", "set core preemption_cost to a finite non-negative integer");
         }
         if (cs.policy.has_value())
         {
@@ -245,12 +283,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                           "': expected 'mutex', 'spin', or 'semaphore'",
                       "lock:" + res.id, "set resource kind to 'mutex', 'spin', or 'semaphore'");
         }
-        if (res.capacity < 1)
+        if (res.capacity < 1 || res.capacity >= kInfTime)
         {
             add_error("E-VAL-014",
                       "Resource '" + res.id + "' has invalid capacity " + std::to_string(res.capacity) +
-                          " (must be >= 1)",
-                      "lock:" + res.id, "set resource capacity to a positive integer");
+                          " (must be in [1, kInfTime-1])",
+                      "lock:" + res.id, "set resource capacity to a finite positive integer");
         }
         else
         {
@@ -275,6 +313,19 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                     add_error("E-VAL-014",
                               "Resource '" + res.id + "' is a mutex/spinlock and must start unlocked (initial_tokens=1)",
                               "lock:" + res.id, "set initial_tokens to 1 or use kind='semaphore'");
+                }
+                else if (res.kind == LockKind::Semaphore && *res.initial_tokens == 0)
+                {
+                    // TDG enforces strictly matched per-task Acquire/Release lock scoping
+                    // (unmatched producer-consumer Release signaling is not supported). A
+                    // counting semaphore starting at 0 tokens can therefore never be released
+                    // before an Acquire succeeds, causing unconditional deadlock.
+                    add_error("E-VAL-014",
+                              "Semaphore resource '" + res.id +
+                                  "' has initial_tokens=0, which unconditionally deadlocks under matched "
+                                  "Acquire/Release scoping (unmatched semaphore signaling is not supported)",
+                              "lock:" + res.id,
+                              "set initial_tokens >= 1 (or model producer-consumer signaling with a 'channel' edge)");
                 }
             }
         }
@@ -309,25 +360,28 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                           "task:" + id, "set core to an integer in [0, num_cpus-1] (or remove it to use core 0)");
             }
 
-            if (task->has_deadline && task->deadline < 0)
+            if (task->has_deadline && (task->deadline <= 0 || task->deadline >= kInfTime))
             {
                 add_error("E-VAL-007",
-                          "Invalid deadline for node " + id + ": " + std::to_string(task->deadline) + " (must be >= 0)",
-                          "task:" + id, "set deadline to a non-negative value or remove the field");
+                          "Invalid deadline for node " + id + ": " + std::to_string(task->deadline) +
+                              " (must be in [1, kInfTime-1])",
+                          "task:" + id, "set deadline to a finite positive integer or remove the field");
             }
-            if (task->preemption_cost.has_value() && *task->preemption_cost < 0)
+            if (task->preemption_cost.has_value() &&
+                (*task->preemption_cost < 0 || *task->preemption_cost >= kInfTime))
             {
                 add_error("E-VAL-016",
                           "Invalid preemption_cost for node " + id + ": " + std::to_string(*task->preemption_cost) +
-                              " (must be >= 0)",
-                          "task:" + id, "set preemption_cost to a non-negative integer");
+                              " (must be in [0, kInfTime-1])",
+                          "task:" + id, "set preemption_cost to a finite non-negative integer");
             }
-            if (task->max_response_jitter.has_value() && *task->max_response_jitter < 0)
+            if (task->max_response_jitter.has_value() &&
+                (*task->max_response_jitter < 0 || *task->max_response_jitter >= kInfTime))
             {
                 add_error("E-VAL-007",
                           "Invalid max_response_jitter for node " + id + ": " +
-                              std::to_string(*task->max_response_jitter) + " (must be >= 0)",
-                          "task:" + id, "set max_response_jitter to a non-negative integer");
+                              std::to_string(*task->max_response_jitter) + " (must be in [0, kInfTime-1])",
+                          "task:" + id, "set max_response_jitter to a finite non-negative integer");
             }
             if (task->max_suspension.has_value() &&
                 (!std::isfinite(*task->max_suspension) || *task->max_suspension < 0.0))
@@ -341,12 +395,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                           "Unknown overrun_policy for node " + id + ": '" + task->raw_overrun_policy + "'",
                           "task:" + id, "use 'drop', 'queue', or 'abort'");
             }
-            if (task->queue_depth.has_value() && *task->queue_depth < 1)
+            if (task->queue_depth.has_value() && (*task->queue_depth < 1 || *task->queue_depth >= kInfTime))
             {
                 add_error("E-VAL-001",
                           "Invalid queue_depth for node " + id + ": " + std::to_string(*task->queue_depth) +
-                              " (must be >= 1)",
-                          "task:" + id, "set queue_depth to a positive integer");
+                              " (must be in [1, kInfTime-1])",
+                          "task:" + id, "set queue_depth to a finite positive integer");
             }
             if (task->overrun_policy.has_value() && *task->overrun_policy == OverrunPolicy::Drop &&
                 task->queue_depth.has_value() && *task->queue_depth > 1)
@@ -505,8 +559,17 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                           "task:" + id, "use model, certified, measured, estimated, or pending");
             }
 
+            std::set<std::string> seen_legacy_locks;
             for (const std::string &lock : task->locks)
             {
+                if (!seen_legacy_locks.insert(lock).second)
+                {
+                    add_error("E-VAL-015",
+                              "Node " + id + " declares duplicate lock '" + lock +
+                                  "' in legacy locks (nested LIFO locks must be distinct)",
+                              "task:" + id,
+                              "remove duplicate lock entries or use explicit 'segments' for sequential re-acquisition");
+                }
                 if (!defined_locks.contains(lock))
                 {
                     add_error("E-VAL-013", "Node " + id + " uses undefined lock: " + lock, "lock:" + lock,
@@ -530,6 +593,7 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                 }
             }
 
+            bool has_invalid_interval = false;
             const auto validate_explicit_seg_list = [&](const std::vector<TaskSegment> &segs,
                                                         const std::string &ctx_label) {
                 std::set<std::string> held_locks;
@@ -545,13 +609,14 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                     }
                     else if (step.kind == SegmentKind::Compute || step.kind == SegmentKind::Suspend)
                     {
-                        if (step.min < 0 || step.min > step.max)
+                        if (step.min < 0 || step.min > step.max || step.min >= kInfTime || step.max >= kInfTime)
                         {
+                            has_invalid_interval = true;
                             add_error("E-VAL-016",
                                       "Invalid time interval for node " + id + ctx_label + " segment #" +
                                           std::to_string(si) + ": [" + std::to_string(step.min) + ", " +
-                                          std::to_string(step.max) + "]",
-                                      "task:" + id, "ensure 0 <= min <= max");
+                                          std::to_string(step.max) + "] (must satisfy 0 <= min <= max < kInfTime)",
+                                      "task:" + id, "ensure 0 <= min <= max < kInfTime");
                         }
                         if (step.kind == SegmentKind::Suspend)
                         {
@@ -742,11 +807,13 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                     }
                     for (const TimeSegment &seg : segs)
                     {
-                        if (seg.min < 0 || seg.min > seg.max)
+                        if (seg.min < 0 || seg.min > seg.max || seg.min >= kInfTime || seg.max >= kInfTime)
                         {
+                            has_invalid_interval = true;
                             add_error("E-VAL-016",
-                                      "Invalid time interval for node " + id + ctx_label + ": " + format_segment(seg),
-                                      "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+                                      "Invalid time interval for node " + id + ctx_label + ": " + format_segment(seg) +
+                                          " (must satisfy 0 <= min <= max < kInfTime)",
+                                      "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max < kInfTime");
                         }
                     }
                 };
@@ -758,6 +825,138 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                 for (const auto &[cid, segs] : task->time_by_core)
                 {
                     validate_time_list(segs, " (core=" + std::to_string(cid) + ")", false);
+                }
+            }
+
+            // Collect valid target cores for RM/DM segment-priority and speed-scaling checks.
+            std::set<int> check_cores;
+            if (task->core >= 0 && task->core <= max_core)
+            {
+                check_cores.insert(task->core);
+            }
+            for (const int c : graph.effective_allowed_cores(*task))
+            {
+                if (c >= 0 && c <= max_core)
+                {
+                    check_cores.insert(c);
+                }
+            }
+
+            if (!task->is_isr)
+            {
+                bool reported_rm_dm_seg_prio = false;
+                for (const int c : check_cores)
+                {
+                    const SchedulePolicy cpol = graph.policy_for_core(c);
+                    if (!is_rm_or_dm(cpol))
+                    {
+                        continue;
+                    }
+                    bool has_seg_prio = false;
+                    if (task->uses_explicit_segments())
+                    {
+                        const std::vector<TaskSegment> *raw_segs = &task->segments;
+                        if (const auto it = task->segments_by_core.find(c); it != task->segments_by_core.end())
+                        {
+                            raw_segs = &it->second;
+                        }
+                        else if (const std::string ct = graph.core_type_of(c); !ct.empty())
+                        {
+                            if (const auto tit = task->segments_by_core_type.find(ct);
+                                tit != task->segments_by_core_type.end())
+                            {
+                                raw_segs = &tit->second;
+                            }
+                        }
+                        has_seg_prio = std::any_of(raw_segs->begin(), raw_segs->end(),
+                                                   [](const TaskSegment &s) { return s.priority.has_value(); });
+                    }
+                    else
+                    {
+                        const std::vector<TimeSegment> *raw_time = &task->time;
+                        if (const auto it = task->time_by_core.find(c); it != task->time_by_core.end())
+                        {
+                            raw_time = &it->second;
+                        }
+                        else if (const std::string ct = graph.core_type_of(c); !ct.empty())
+                        {
+                            if (const auto tit = task->time_by_core_type.find(ct);
+                                tit != task->time_by_core_type.end())
+                            {
+                                raw_time = &tit->second;
+                            }
+                        }
+                        has_seg_prio = std::any_of(raw_time->begin(), raw_time->end(),
+                                                   [](const TimeSegment &s) { return s.priority.has_value(); });
+                    }
+                    if (has_seg_prio && !reported_rm_dm_seg_prio)
+                    {
+                        reported_rm_dm_seg_prio = true;
+                        add_error("E-VAL-015",
+                                  "Node " + id + " declares per-segment priority override(s) on " + to_string(cpol) +
+                                      " core " + std::to_string(c) +
+                                      " (RM/DM assigns task priorities automatically from period/deadline)",
+                                  "task:" + id,
+                                  "remove per-segment priority overrides or use a fixed-priority policy on core " +
+                                      std::to_string(c));
+                    }
+                }
+            }
+
+            const bool is_pending_task = (task->wcet.kind == "pending" && task->time.empty() && !has_time_profiles &&
+                                          !task->uses_explicit_segments());
+            if (!has_invalid_interval && !is_pending_task)
+            {
+                for (const int c : check_cores)
+                {
+                    if (const CoreSpec *cs = graph.core_spec(c);
+                        cs != nullptr && (!std::isfinite(cs->speed) || cs->speed <= 0.0))
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        long long bcet_sum = 0;
+                        long long wcet_sum = 0;
+                        long long susp_sum = 0;
+                        if (task->uses_explicit_segments())
+                        {
+                            for (const TaskSegment &seg : graph.effective_segments_for_core(*task, c))
+                            {
+                                if (seg.kind == SegmentKind::Compute)
+                                {
+                                    bcet_sum += seg.min;
+                                    wcet_sum += seg.max;
+                                }
+                                else if (seg.kind == SegmentKind::Suspend)
+                                {
+                                    susp_sum += seg.min;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (const TimeSegment &seg : graph.effective_time_for_core(*task, c))
+                            {
+                                bcet_sum += seg.min;
+                                wcet_sum += seg.max;
+                            }
+                        }
+                        if (bcet_sum >= kInfTime || wcet_sum >= kInfTime || susp_sum >= kInfTime)
+                        {
+                            add_error("E-VAL-016",
+                                      "Cumulative execution/suspension time for node " + id + " on core " +
+                                          std::to_string(c) + " overflows kInfTime",
+                                      "task:" + id, "use smaller finite segment bounds or a larger time unit");
+                        }
+                    }
+                    catch (const std::overflow_error &err)
+                    {
+                        add_error("E-VAL-016",
+                                  "Speed-scaled execution time for node " + id + " on core " + std::to_string(c) +
+                                      " overflows kInfTime: " + err.what(),
+                                  "task:" + id, "increase core speed or reduce segment bounds");
+                    }
                 }
             }
             continue;
@@ -787,15 +986,27 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
             }
         }
 
-        if (sync.parsed_time_count > 0 && (sync.time.min < 0 || sync.time.min > sync.time.max))
+        if (sync.parsed_time_count > 0 &&
+            (sync.time.min < 0 || sync.time.min > sync.time.max || sync.time.min >= kInfTime ||
+             sync.time.max >= kInfTime))
         {
-            add_error("E-VAL-016", "Invalid time interval for node " + id + ": " + format_segment(sync.time),
-                      "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max");
+            add_error("E-VAL-016",
+                      "Invalid time interval for node " + id + ": " + format_segment(sync.time) +
+                          " (must satisfy 0 <= min <= max < kInfTime)",
+                      "task:" + id, "ensure each interval is [min, max] with 0 <= min <= max < kInfTime");
         }
 
         if (sync.kind == SyncNodeSpec::Kind::Fork || sync.kind == SyncNodeSpec::Kind::Join)
         {
             const std::string kind_str = sync.kind == SyncNodeSpec::Kind::Fork ? "fork" : "join";
+            if (!graph.has_incoming_edge(id))
+            {
+                add_error("E-VAL-033",
+                          "Sync node '" + id + "' (" + kind_str +
+                              ") has no incoming control edges (would lower to an unguarded Zeno transition)",
+                          "node:" + id,
+                          "connect at least one incoming precedence/branch edge to '" + id + "' or remove the node");
+            }
             if (!sync.locks.empty())
             {
                 add_warning("E-VAL-028", "Node " + id + " is " + kind_str + " but declares locks (ignored)",
@@ -841,12 +1052,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
         {
             const int dmin = edge.delay_min.value_or(0);
             const int dmax = edge.delay_max.value_or(dmin);
-            if (dmin < 0 || dmin > dmax)
+            if (dmin < 0 || dmin > dmax || dmin >= kInfTime || dmax >= kInfTime)
             {
                 add_error("E-VAL-016",
                           "Invalid edge delay [" + std::to_string(dmin) + ", " + std::to_string(dmax) + "] on " +
-                              edge.source + "->" + edge.target,
-                          edge_subject, "ensure 0 <= delay_min <= delay_max");
+                              edge.source + "->" + edge.target + " (must satisfy 0 <= delay_min <= delay_max < kInfTime)",
+                          edge_subject, "ensure 0 <= delay_min <= delay_max < kInfTime");
             }
         }
         if (edge.payload_bytes.has_value() && *edge.payload_bytes < 0)
@@ -869,11 +1080,11 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                           "connect channel edges between task/ISR nodes");
             }
             const int cap = edge.buffer_size.value_or(1);
-            if (edge.buffer_size.has_value() && *edge.buffer_size < 1)
+            if (edge.buffer_size.has_value() && (*edge.buffer_size < 1 || *edge.buffer_size >= kInfTime))
             {
                 add_error("E-VAL-001",
-                          "Channel edge buffer_size must be >= 1 on " + edge.source + "->" + edge.target, edge_subject,
-                          "set buffer_size to a positive integer");
+                          "Channel edge buffer_size must be in [1, kInfTime-1] on " + edge.source + "->" + edge.target,
+                          edge_subject, "set buffer_size to a finite positive integer");
             }
             if (edge.initial_tokens < 0 || (cap >= 1 && edge.initial_tokens > cap))
             {
@@ -983,20 +1194,63 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                       "keep at most one periodic/sporadic release binding per task");
             continue;
         }
-        if (periodic.period <= 0)
+        if (periodic.period <= 0 || periodic.period >= kInfTime)
         {
-            add_error("E-VAL-027", "Periodic task period must be positive: " + periodic.task, "task:" + periodic.task,
-                      "set a positive period for the periodic binding");
+            add_error("E-VAL-027",
+                      "Periodic/sporadic task period must be in [1, kInfTime-1]: " + periodic.task,
+                      "task:" + periodic.task, "set a finite positive period for the periodic/sporadic binding");
         }
-        if (periodic.offset < 0)
+        if (periodic.offset < 0 || periodic.offset >= kInfTime)
         {
-            add_error("E-VAL-027", "Periodic task offset must be non-negative: " + periodic.task,
-                      "task:" + periodic.task, "set offset >= 0");
+            add_error("E-VAL-027",
+                      "Periodic/sporadic task offset must be in [0, kInfTime-1]: " + periodic.task,
+                      "task:" + periodic.task, "set offset to a finite non-negative integer");
         }
-        if (periodic.jitter < 0)
+        if (periodic.jitter < 0 || periodic.jitter >= kInfTime)
         {
-            add_error("E-VAL-027", "Periodic task jitter must be non-negative: " + periodic.task,
-                      "task:" + periodic.task, "set jitter >= 0");
+            add_error("E-VAL-027",
+                      "Periodic/sporadic task jitter must be in [0, kInfTime-1]: " + periodic.task,
+                      "task:" + periodic.task, "set jitter to a finite non-negative integer");
+        }
+        else if (periodic.period > 0 && periodic.period < kInfTime && periodic.jitter >= periodic.period)
+        {
+            // Single-server jitter lowering (`_period -> _fire -> _jitter_p (cap=1) -> _jitter [0, J] -> entry`)
+            // realizes the exact arrival curve alpha(Delta) = ceil((Delta + J) / T) for both periodic and
+            // sporadic bindings iff 0 <= J < T (guaranteeing zero token overlap inside `_jitter_p`).
+            // Supporting J >= T without silently collapsing simultaneous burst arrivals would require a
+            // multi-server expansion with K = ceil(J / T) + 1 parallel jitter lanes (or colored timestamps).
+            add_error("E-VAL-027",
+                      "Periodic/sporadic task '" + periodic.task + "' has jitter (" +
+                          std::to_string(periodic.jitter) + ") >= period (" + std::to_string(periodic.period) +
+                          "); single-server jitter lowering requires jitter < period",
+                      "task:" + periodic.task, "set jitter strictly less than period (0 <= jitter < period)");
+        }
+    }
+
+    // Reject JoinPolicy::And combined with positive StartBinding or PeriodicBinding instead
+    // of silently downgrading AND-join to OR-join during lowering.
+    std::set<std::string> tasks_with_direct_release;
+    for (const StartBinding &start : graph.start_bindings)
+    {
+        if (start.tokens > 0)
+        {
+            tasks_with_direct_release.insert(start.task);
+        }
+    }
+    for (const PeriodicBinding &periodic : graph.periodic_bindings)
+    {
+        tasks_with_direct_release.insert(periodic.task);
+    }
+    for (const Node &node : graph.nodes())
+    {
+        const auto *task = as_task(node);
+        if (task != nullptr && task->join_policy == JoinPolicy::And && tasks_with_direct_release.contains(task->id))
+        {
+            add_error("E-VAL-033",
+                      "Task '" + task->id +
+                          "' cannot combine join_policy='and' with start or periodic/sporadic release bindings",
+                      "task:" + task->id,
+                      "use join_policy='or' or remove the start/periodic binding from '" + task->id + "'");
         }
     }
 
@@ -1026,10 +1280,12 @@ ValidationResult validate_graph(const Graph &graph, bool allow_pending_time, Dia
                           "chain:" + chain.id, "reference nodes with type 'task'");
             }
         }
-        if (chain.has_deadline && chain.deadline < 0)
+        if (chain.has_deadline && (chain.deadline <= 0 || chain.deadline >= kInfTime))
         {
-            add_error("E-VAL-007", "Invalid deadline for chain '" + chain.id + "': " + std::to_string(chain.deadline),
-                      "chain:" + chain.id, "set chain deadline >= 0");
+            add_error("E-VAL-007",
+                      "Invalid deadline for chain '" + chain.id + "': " + std::to_string(chain.deadline) +
+                          " (must be in [1, kInfTime-1])",
+                      "chain:" + chain.id, "set chain deadline to a finite positive integer");
         }
         if (chain.semantics == ChainSemantics::Unknown)
         {

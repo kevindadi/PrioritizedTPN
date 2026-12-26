@@ -1,3 +1,9 @@
+// ============================================================================
+// Module: model/tdg/validate.h
+// Role:   Static structural and semantic validator for TDG graphs prior to
+//         lowering, allocation, or inspection.
+// ============================================================================
+
 #ifndef PTPN_MODEL_TDG_VALIDATE_H
 #define PTPN_MODEL_TDG_VALIDATE_H
 
