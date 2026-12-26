@@ -1,3 +1,9 @@
+// ============================================================================
+// File: test/test_helpers.h
+// Role: Shared TDG, P-TPN, explorer, workflow, and diagnostic test builders
+//       for deterministic GTest unit and regression suites.
+// ============================================================================
+
 #ifndef PTPN_TEST_HELPERS_H
 #define PTPN_TEST_HELPERS_H
 
@@ -9,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/diagnostics.h"
 #include "engine/explorer.h"
 #include "lower/lower.h"
 #include "model/ptpn/net.h"
@@ -138,6 +145,23 @@ inline const ptpn::verify::ChainMetrics *find_chain(const ptpn::verify::MetricsR
         }
     }
     return nullptr;
+}
+
+inline bool has_diagnostic(const ptpn::Diagnostics &diags, std::string_view code,
+                           std::optional<std::string_view> subject = std::nullopt)
+{
+    for (const auto &entry : diags.entries())
+    {
+        if (entry.code != code)
+        {
+            continue;
+        }
+        if (!subject.has_value() || (entry.subject.has_value() && *entry.subject == *subject))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 inline ptpn::engine::StateClass make_exact_state(std::size_t id, const ptpn::petri::Net &net,

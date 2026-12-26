@@ -1,3 +1,10 @@
+// ============================================================================
+// File: test/test_dbm_and_intervals.cpp
+// Role: Formal unit & regression tests for closed-integer DBM invariants,
+//       empty-zone stickiness, k-extrapolation boundary separation, 64-bit
+//       tightening, TimeInterval validation, and Net structural guards (#66).
+// ============================================================================
+
 #include <gtest/gtest.h>
 #include <limits>
 #include <random>
@@ -9,6 +16,7 @@
 #include "engine/dbm/dbm.h"
 #include "engine/dbm/dbm_simd.h"
 #include "model/ptpn/interval.h"
+#include "model/ptpn/net.h"
 
 namespace
 {
@@ -174,6 +182,7 @@ TEST(DbmTest, ExtrapolationRelaxesUnfrozenAndPreservesFrozenBounds)
 {
     // Unfrozen clock x1 far above k and frozen stopwatch x2 <= k: diagonal (1,2)/(2,1) must
     // also extrapolate so x1's upper bound relaxes to INF_TIME while frozen x2 stays exact.
+    // Closed-integer Extra_k maps strict `(-k, <)` to `-(k + 1) = -11` to prevent aliasing `x == k`.
     {
         engine::DBM dbm(3);
         dbm.set_constraint(0, 1, -14);
@@ -188,14 +197,14 @@ TEST(DbmTest, ExtrapolationRelaxesUnfrozenAndPreservesFrozenBounds)
         EXPECT_TRUE(original.included_in(dbm));
         EXPECT_EQ(dbm.get_constraint(1, 0), engine::INF_TIME);
         EXPECT_EQ(dbm.get_constraint(1, 2), engine::INF_TIME);
-        EXPECT_EQ(dbm.get_constraint(2, 1), -10);
+        EXPECT_EQ(dbm.get_constraint(2, 1), -11);
         // Frozen clock x2 stays untouched.
         EXPECT_EQ(dbm.get_constraint(0, 2), -1);
         EXPECT_EQ(dbm.get_constraint(2, 0), 2);
     }
 
     // When x1 - x2 <= k, the diagonal remains intact (still sound: original ⊆ extrapolated)
-    // and frozen clock x2 stays exact.
+    // and frozen clock x2 stays exact, while lower bound relaxes to `-(k + 1) = -11`.
     {
         engine::DBM dbm(3);
         dbm.set_constraint(0, 1, -12);
@@ -209,10 +218,209 @@ TEST(DbmTest, ExtrapolationRelaxesUnfrozenAndPreservesFrozenBounds)
         dbm.extrapolate(10);
         EXPECT_TRUE(original.included_in(dbm));
         EXPECT_EQ(dbm.get_constraint(1, 0), 19);
-        EXPECT_EQ(dbm.get_constraint(0, 1), -10);
+        EXPECT_EQ(dbm.get_constraint(0, 1), -11);
         EXPECT_EQ(dbm.get_constraint(0, 2), -14);
         EXPECT_EQ(dbm.get_constraint(2, 0), 18);
     }
+
+    // Boundary separation: `x == k` and `x > k` MUST remain disjoint under `extrapolate(k)`,
+    // and frozen clocks exceeding `k` MUST NOT be extrapolated.
+    {
+        engine::DBM at_k(2);
+        at_k.set_constraint(0, 1, -10);
+        at_k.set_constraint(1, 0, 10);
+        at_k.minimize();
+        at_k.extrapolate(10);
+        EXPECT_EQ(at_k.get_constraint(0, 1), -10);
+        EXPECT_EQ(at_k.get_constraint(1, 0), 10);
+
+        engine::DBM above_k(2);
+        above_k.set_constraint(0, 1, -15);
+        above_k.set_constraint(1, 0, 15);
+        above_k.minimize();
+        above_k.extrapolate(10);
+        EXPECT_EQ(above_k.get_constraint(0, 1), -11);
+        EXPECT_EQ(above_k.get_constraint(1, 0), engine::INF_TIME);
+        EXPECT_FALSE(at_k.included_in(above_k));
+        EXPECT_TRUE(above_k.intersection(at_k).is_empty());
+        EXPECT_TRUE(above_k.restrict_clock(1, 0, 10).is_empty());
+
+        engine::DBM frozen_large(2);
+        frozen_large.set_constraint(0, 1, -25);
+        frozen_large.set_constraint(1, 0, 30);
+        frozen_large.minimize();
+        frozen_large.freeze_clock(1);
+        frozen_large.extrapolate(10);
+        EXPECT_EQ(frozen_large.get_constraint(0, 1), -25);
+        EXPECT_EQ(frozen_large.get_constraint(1, 0), 30);
+    }
+}
+
+TEST(DbmTest, EmptyZoneExplicitRepresentationAndStickyPropagation)
+{
+    // DBM(0) is the valid 0-dimensional singleton zone; DBM::make_empty(0) is distinct and empty.
+    const engine::DBM zero_dim(0);
+    EXPECT_EQ(zero_dim.size(), 0u);
+    EXPECT_FALSE(zero_dim.is_empty());
+    EXPECT_TRUE(zero_dim.is_consistent());
+
+    const engine::DBM empty0 = engine::DBM::make_empty(0);
+    EXPECT_EQ(empty0.size(), 0u);
+    EXPECT_TRUE(empty0.is_empty());
+    EXPECT_FALSE(empty0.is_consistent());
+    EXPECT_NE(zero_dim, empty0);
+
+    const engine::DBM empty3 = engine::DBM::make_empty(3);
+    EXPECT_EQ(empty3.size(), 3u);
+    EXPECT_TRUE(empty3.is_empty());
+    EXPECT_FALSE(empty3.is_consistent());
+    EXPECT_EQ(empty3.to_string(), "DBM(empty)");
+
+    // restrict_clock returns an explicit empty DBM of matching dimension when infeasible.
+    engine::DBM zone(3);
+    zone.set_constraint(0, 1, -2);
+    zone.set_constraint(1, 0, 4);
+    zone.minimize();
+    const engine::DBM empty_restrict = zone.restrict_clock(1, 6, 8);
+    EXPECT_EQ(empty_restrict.size(), 3u);
+    EXPECT_TRUE(empty_restrict.is_empty());
+    EXPECT_FALSE(empty_restrict.is_consistent());
+
+    const engine::DBM inf_lower = zone.restrict_clock(1, engine::INF_TIME, engine::INF_TIME);
+    EXPECT_EQ(inf_lower.size(), 3u);
+    EXPECT_TRUE(inf_lower.is_empty());
+
+    // Dropping the offending clock via resize() or remove_clock() MUST preserve empty_ (never resurrect).
+    {
+        engine::DBM bad(3);
+        bad.set_constraint(0, 2, -5);
+        bad.set_constraint(2, 0, 2); // inconsistent strictly on clock 2
+        bad.resize(2);               // shrinks past clock 2
+        EXPECT_EQ(bad.size(), 2u);
+        EXPECT_TRUE(bad.is_empty());
+        EXPECT_FALSE(bad.is_consistent());
+        bad.resize(4);
+        EXPECT_EQ(bad.size(), 4u);
+        EXPECT_TRUE(bad.is_empty());
+        EXPECT_FALSE(bad.minimize_and_check());
+    }
+    {
+        engine::DBM bad(3);
+        bad.set_constraint(2, 2, -1); // negative diagonal witness on clock 2
+        bad.remove_clock(2);
+        EXPECT_EQ(bad.size(), 2u);
+        EXPECT_TRUE(bad.is_empty());
+        EXPECT_FALSE(bad.is_consistent());
+        EXPECT_FALSE(bad.minimize_and_check());
+    }
+}
+
+TEST(DbmTest, MinimizeClampsPositiveDiagonalAndRejectsNegativeDiagonal)
+{
+    // Positive diagonal entry d[1][1] > 0 is normalized to 0 by minimize_raw_matrix.
+    const std::vector<int> pos_diag = {
+        0, -2, 0, //
+        5, 7,  3, // d[1][1] == 7 > 0
+        4, 2,  9  // d[2][2] == 9 > 0
+    };
+    engine::DBM dbm = engine::DBM::from_raw(3, pos_diag.data(), {}, /*canonical=*/false);
+    ASSERT_TRUE(dbm.minimize_and_check());
+    EXPECT_FALSE(dbm.is_empty());
+    EXPECT_EQ(dbm.get_constraint(0, 0), 0);
+    EXPECT_EQ(dbm.get_constraint(1, 1), 0);
+    EXPECT_EQ(dbm.get_constraint(2, 2), 0);
+
+    // Negative diagonal entry d[1][1] < 0 remains empty/inconsistent.
+    const std::vector<int> neg_diag = {
+        0, 0,  //
+        5, -1  // d[1][1] == -1 < 0
+    };
+    engine::DBM bad = engine::DBM::from_raw(2, neg_diag.data(), {}, /*canonical=*/false);
+    EXPECT_TRUE(bad.is_empty());
+    EXPECT_FALSE(bad.minimize_and_check());
+    EXPECT_TRUE(bad.is_empty());
+}
+
+TEST(DbmTest, TightenUses64BitArithmeticNearInfTime)
+{
+    // Positive 3-term tightening: D[1,2] = 1.5e9, bound(2,0) = 1.0e9 (32-bit sum 2.5e9 > INF_TIME),
+    // D[0,3] = -1.6e9 -> exact 64-bit 3-term relaxation D[1,3] = 2.5e9 - 1.6e9 = 900'000'000.
+    {
+        engine::DBM dbm(4);
+        dbm.set_constraint(1, 2, 1500000000);
+        dbm.set_constraint(0, 3, -1600000000);
+        dbm.set_constraint(3, 0, 1600000000);
+        ASSERT_TRUE(dbm.minimize_and_check());
+        ASSERT_EQ(dbm.get_constraint(1, 3), engine::INF_TIME);
+
+        ASSERT_TRUE(dbm.tighten(2, 0, 1000000000));
+        EXPECT_EQ(dbm.get_constraint(1, 3), 900000000);
+        engine::DBM check = dbm;
+        ASSERT_TRUE(check.minimize_and_check());
+        EXPECT_EQ(check.raw_matrix(), dbm.raw_matrix());
+    }
+
+    // Negative 3-term negative-cycle detection: D[1,2] = -1.2e9, bound(2,3) = -1.0e9
+    // (32-bit sum -2.2e9 < INT_MIN), D[3,1] = 1.5e9 -> cycle = -0.7e9 < 0 (infeasible!).
+    {
+        engine::DBM dbm(4);
+        dbm.set_constraint(1, 2, -1200000000);
+        dbm.set_constraint(3, 1, 1500000000);
+        ASSERT_TRUE(dbm.minimize_and_check());
+        EXPECT_FALSE(dbm.tighten(2, 3, -1000000000));
+        EXPECT_TRUE(dbm.is_empty());
+    }
+}
+
+TEST(DbmTest, ElapseTimeInfDelegatesToFutureAndRejectsNegative)
+{
+    engine::DBM base(3);
+    base.set_constraint(0, 1, -2);
+    base.set_constraint(1, 0, 5);
+    base.set_constraint(0, 2, -4);
+    base.set_constraint(2, 0, 7);
+    ASSERT_TRUE(base.minimize_and_check());
+    base.freeze_clock(2);
+
+    engine::DBM via_future = base;
+    via_future.future();
+
+    engine::DBM via_inf_elapse = base;
+    via_inf_elapse.elapse_time(engine::INF_TIME);
+
+    EXPECT_FALSE(via_inf_elapse.is_empty());
+    EXPECT_TRUE(via_inf_elapse.is_consistent());
+    EXPECT_EQ(via_inf_elapse, via_future);
+    EXPECT_THROW(base.elapse_time(-1), std::invalid_argument);
+}
+
+TEST(TimeIntervalTest, RejectsInfiniteEarliestAndNetDetectsOpenIntervalsAndInvalidParallelism)
+{
+    EXPECT_THROW(petri::TimeInterval(kInfTime, kInfTime), std::invalid_argument);
+    EXPECT_THROW(petri::TimeInterval(kInfTime, kInfTime, false, false), std::invalid_argument);
+
+    const petri::TimeInterval closed(2, 5);
+    const petri::TimeInterval left_open(2, 5, true, false);
+    const petri::TimeInterval right_open(2, 5, false, true);
+    const petri::TimeInterval both_open(2, 5, true, true);
+    EXPECT_FALSE(closed.has_open_endpoint());
+    EXPECT_TRUE(left_open.has_open_endpoint());
+    EXPECT_TRUE(right_open.has_open_endpoint());
+    EXPECT_TRUE(both_open.has_open_endpoint());
+
+    petri::Net net;
+    (void)net.add_transition("t_closed", closed, 1, 0);
+    EXPECT_FALSE(net.has_open_intervals());
+    (void)net.add_transition("t_open", left_open, 1, 0);
+    EXPECT_TRUE(net.has_open_intervals());
+
+    // Real cores (>= 0) reject non-positive parallelism; kControlCore allows 0.
+    EXPECT_THROW(net.set_core_parallelism(0, 0), std::invalid_argument);
+    EXPECT_THROW(net.set_core_parallelism(0, -1), std::invalid_argument);
+    EXPECT_NO_THROW(net.set_core_parallelism(kControlCore, 0));
+
+    petri::NetBuilder builder;
+    EXPECT_THROW(builder.set_core_parallelism(0, 0), std::invalid_argument);
 }
 
 TEST(DbmTest, SimdRelaxRowAndMinimalConstraintsRoundTrip)

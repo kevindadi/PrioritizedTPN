@@ -1,3 +1,11 @@
+// ============================================================================
+// File: test/test_firing_and_clock_semantics.cpp
+// Role: Formal unit & regression tests for P-TPN firing urgency, intermediate
+//       marking clock persistence, TieMode::Fifo mixed-zone admission &
+//       monotonicity, CRPD mixed-zone splitting, T_NS eviction clock reset,
+//       ZoneGraph canonicalization, and open-interval rejection (#67).
+// ============================================================================
+
 #include <algorithm>
 #include <gtest/gtest.h>
 #include <memory>
@@ -5,6 +13,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "common/diagnostics.h"
 #include "engine/dbm/clock_state.h"
 #include "engine/explorer.h"
 #include "engine/semantics.h"
@@ -12,6 +21,7 @@
 #include "model/ptpn/net.h"
 #include "test_helpers.h"
 #include "verify/metrics.h"
+#include "verify/workflows.h"
 
 namespace
 {
@@ -360,6 +370,141 @@ TEST(NextStateSemanticsTest, PriorityParallelismTieModesAndCoreLockLaw)
     EXPECT_EQ(ptpn_test::find_task(*wf.report, "H")->worst_blocking.value, 3);
 }
 
+TEST(NextStateSemanticsTest, FifoTieMixedZoneAdmissionStatusAndMonotonicity)
+{
+    // Three equal-priority tasks T1, T2, T3 on Core 0 (cap=1) plus a control trigger `trig`
+    // that fires while T1/T2 stay persistently enabled. Verify all 3 AdmissionStatus values
+    // and strict monotonicity of 4-bucket TieMode::Fifo cutoff branching under zone inclusion.
+    petri::Net net;
+    const PlaceId p1 = net.add_place("p1", 1);
+    const PlaceId p1_mid = net.add_place("p1_mid", 1);
+    const PlaceId p2 = net.add_place("p2", 1);
+    const PlaceId p3 = net.add_place("p3", 1);
+    const PlaceId ptrig = net.add_place("ptrig", 1);
+    net.set_initial_marking(p1, 1);
+    net.set_initial_marking(p2, 1);
+    net.set_initial_marking(p3, 1);
+    net.set_initial_marking(ptrig, 1);
+
+    const TransitionId t1 = net.add_transition("t1", petri::TimeInterval(4, 4), 5, 0, true);
+    const TransitionId t2 = net.add_transition("t2", petri::TimeInterval(4, 4), 5, 0, true);
+    const TransitionId t3 = net.add_transition("t3", petri::TimeInterval(4, 4), 5, 0, true);
+    const TransitionId trig = net.add_transition("trig", petri::TimeInterval(0, 2), 0, kControlCore, false);
+    net.set_pre_arc(p1, t1, 1);
+    net.set_pre_arc(p2, t2, 1);
+    net.set_pre_arc(p3, t3, 1);
+    net.set_pre_arc(ptrig, trig, 1);
+    net.set_core_parallelism(0, 1);
+
+    auto make_probe = [](std::string name, PlaceId entry, TransitionId tr, std::vector<PlaceId> admitted = {}) {
+        engine::JobClockProbe probe;
+        probe.name = std::move(name);
+        probe.core = 0;
+        probe.entry_place = entry;
+        probe.entry_places = {entry};
+        probe.admitted_places = std::move(admitted);
+        probe.in_flight_places = {entry};
+        probe.probe_transitions = {tr};
+        probe.exec_transitions = {tr};
+        return probe;
+    };
+    const std::vector<engine::JobClockProbe> probes = {
+        make_probe("T1", p1, t1, {p1_mid}),
+        make_probe("T2", p2, t2),
+        make_probe("T3", p3, t3),
+    };
+
+    auto build_source = [&](std::pair<int, int> h1, std::pair<int, int> h2, std::pair<int, int> h3) {
+        engine::StateClass src;
+        src.marking = {1, 0, 1, 1, 1};
+        src.clock_vars = {
+            {engine::ClockKind::Zero, engine::NO_TRANSITION, engine::NO_TASK},
+            {engine::ClockKind::Execution, t1.index(), engine::NO_TASK},
+            {engine::ClockKind::Execution, t2.index(), engine::NO_TASK},
+            {engine::ClockKind::Execution, t3.index(), engine::NO_TASK},
+        };
+        src.exec_clock_of_transition.assign(net.num_transitions(), -1);
+        src.exec_clock_of_transition[t1.index()] = 1;
+        src.exec_clock_of_transition[t2.index()] = 2;
+        src.exec_clock_of_transition[t3.index()] = 3;
+        src.zone = engine::DBM(4);
+        src.zone.set_constraint(0, 1, -h1.first);
+        src.zone.set_constraint(1, 0, h1.second);
+        src.zone.set_constraint(0, 2, -h2.first);
+        src.zone.set_constraint(2, 0, h2.second);
+        src.zone.set_constraint(0, 3, -h3.first);
+        src.zone.set_constraint(3, 0, h3.second);
+        EXPECT_TRUE(src.zone.minimize_and_check());
+        return src;
+    };
+
+    engine::StateClass post;
+    post.marking = {1, 0, 1, 1, 0};
+
+    engine::DefaultPtpnRule rule;
+    rule.set_tie_mode(petri::TieMode::Fifo);
+    const engine::TransitionSet enabled = {t1.index(), t2.index(), t3.index()};
+    const engine::TransitionSet none_running;
+
+    // 1. Direct AdmissionStatus classification: DefinitelyAdmitted (h1 in [1,2]),
+    //    PossiblyAdmitted (h2 in [0,2]), NotAdmitted (h3 in [0,0]).
+    const engine::StateClass src_mixed = build_source({1, 2}, {0, 2}, {0, 0});
+    const engine::PolicyContext ctx_mixed{net, &post, &none_running, probes, &src_mixed, trig.index()};
+    EXPECT_EQ(rule.job_admission_status(ctx_mixed, t1.index()), engine::AdmissionStatus::DefinitelyAdmitted);
+    EXPECT_EQ(rule.job_admission_status(ctx_mixed, t2.index()), engine::AdmissionStatus::PossiblyAdmitted);
+    EXPECT_EQ(rule.job_admission_status(ctx_mixed, t3.index()), engine::AdmissionStatus::NotAdmitted);
+
+    // Token in admitted_places always yields DefinitelyAdmitted even without source_state.
+    engine::StateClass post_admitted = post;
+    post_admitted.marking[p1_mid.index()] = 1;
+    const engine::PolicyContext ctx_admitted{net, &post_admitted, &none_running, probes, nullptr, engine::NO_TRANSITION};
+    EXPECT_EQ(rule.job_admission_status(ctx_admitted, t1.index()), engine::AdmissionStatus::DefinitelyAdmitted);
+
+    // 2. 4-bucket cutoff branching & monotonicity under zone inclusion (Z_sub <= Z_mixed):
+    //    With T1 DefinitelyAdmitted, T2 PossiblyAdmitted, T3 NotAdmitted (cap=1):
+    //    - Concrete sub-zone (h1=1, h2=0, h3=0) -> {{t1}}
+    //    - Concrete sub-zone (h1=1, h2=2, h3=0) -> {{t1}, {t2}}
+    //    - Mixed superset zone (h1 in [1,2], h2 in [0,2], h3=0) -> {{t1}, {t2}} (excludes t3, covers both sub-zones!)
+    const engine::StateClass src_sub_zero = build_source({1, 1}, {0, 0}, {0, 0});
+    const engine::StateClass src_sub_pos = build_source({1, 1}, {2, 2}, {0, 0});
+    ASSERT_TRUE(src_sub_zero.zone.included_in(src_mixed.zone));
+    ASSERT_TRUE(src_sub_pos.zone.included_in(src_mixed.zone));
+
+    const auto b_mixed = engine::priority_branches(enabled, net, rule, ctx_mixed);
+    const auto b_sub_zero = engine::priority_branches(
+        enabled, net, rule, {net, &post, &none_running, probes, &src_sub_zero, trig.index()});
+    const auto b_sub_pos = engine::priority_branches(
+        enabled, net, rule, {net, &post, &none_running, probes, &src_sub_pos, trig.index()});
+
+    EXPECT_EQ(b_sub_zero, (std::vector<engine::TransitionSet>{{t1.index()}}));
+    EXPECT_EQ(b_sub_pos, (std::vector<engine::TransitionSet>{{t1.index()}, {t2.index()}}));
+    EXPECT_EQ(b_mixed, (std::vector<engine::TransitionSet>{{t1.index()}, {t2.index()}}));
+    for (const auto &br : b_sub_zero)
+    {
+        EXPECT_NE(std::find(b_mixed.begin(), b_mixed.end(), br), b_mixed.end());
+    }
+    for (const auto &br : b_sub_pos)
+    {
+        EXPECT_NE(std::find(b_mixed.begin(), b_mixed.end(), br), b_mixed.end());
+    }
+}
+
+TEST(FiringSemanticsTest, OpenIntervalNetFailsClosedWithUnsupportedClassError)
+{
+    petri::Net net;
+    const PlaceId p = net.add_place("p", 1);
+    net.set_initial_marking(p, 1);
+    const TransitionId t = net.add_transition("t_open", petri::TimeInterval(1, 5, /*left_open=*/true, false), 1, 0);
+    net.set_pre_arc(p, t, 1);
+    net.set_core_parallelism(0, 1);
+    ASSERT_TRUE(net.has_open_intervals());
+
+    Diagnostics diags;
+    const auto res = verify::run_net_workflow(net, nullptr, {}, &diags);
+    EXPECT_FALSE(res.ok());
+    EXPECT_TRUE(ptpn_test::has_diagnostic(diags, "E-UNS-001", "net:open_interval"));
+}
+
 // ============================================================================
 // 3. Clock Valuation & Assignment Semantics (Freeze/Resume, Restart, Suspension, Recovery)
 // ============================================================================
@@ -473,6 +618,166 @@ TEST(ClockAssignmentTest, RecoveryCostTransitionDelaysResumptionAndCausesBoundar
     EXPECT_EQ(l2->wcrt_decomposition.recovery_firings, 2);
     EXPECT_NEAR(l2->wcrt_decomposition.recovery_time, 4.0, 1e-6);
     EXPECT_NEAR(l2->wcrt_decomposition.identity_residual, 0.0, 1e-6);
+}
+
+TEST(ClockAssignmentTest, MixedZoneCrpdRecoverySplitsZeroAndPositiveProgress)
+{
+    // Direct firing-level check: L [4,4] (core 0, prio 1, suspendable, recovery delta=2) starts at t=0;
+    // control trigger `trig` [0,1] releases H [2,2] (core 0, prio 10).
+    // When `trig` fires in mixed zone h_L in [0, 1], `fire_all` MUST split into:
+    //   1) zero-progress branch: h_L == 0 and L NOT in `recovery_pending` (no false CRPD),
+    //   2) positive-progress branch: L IN `recovery_pending` (no lost CRPD).
+    {
+        petri::Net net;
+        const PlaceId pl = net.add_place("pl", 1);
+        const PlaceId ptrig = net.add_place("ptrig", 1);
+        const PlaceId ph = net.add_place("ph", 1);
+        net.set_initial_marking(pl, 1);
+        net.set_initial_marking(ptrig, 1);
+
+        const TransitionId tl = net.add_transition("tl", petri::TimeInterval(4, 4), 1, 0, true);
+        const TransitionId trig = net.add_transition("trig", petri::TimeInterval(0, 1), 0, kControlCore, false);
+        const TransitionId th = net.add_transition("th", petri::TimeInterval(2, 2), 10, 0, false);
+        (void)net.add_recovery_transition("tl_recover", tl.index(), 2, 1, 0);
+        net.set_pre_arc(pl, tl, 1);
+        net.set_pre_arc(ptrig, trig, 1);
+        net.set_post_arc(trig, ph, 1);
+        net.set_pre_arc(ph, th, 1);
+        net.set_core_parallelism(0, 1);
+
+        engine::StateClassExplorer explorer(net);
+        const engine::StateClass s0 = explorer.compute_initial_class();
+        const engine::StateClass e0 = explorer.time_elapse(s0);
+        const auto succs = explorer.fire_all(e0, trig.index());
+        ASSERT_EQ(succs.size(), 2u);
+
+        bool saw_zero_progress = false;
+        bool saw_positive_progress = false;
+        for (const engine::StateClass &sc : succs)
+        {
+            const std::size_t l_idx = static_cast<std::size_t>(sc.exec_index(tl.index()));
+            if (sc.recovery_pending.empty())
+            {
+                saw_zero_progress = true;
+                EXPECT_EQ(sc.zone.get_constraint(0, l_idx), 0);
+                EXPECT_EQ(sc.zone.get_constraint(l_idx, 0), 0);
+            }
+            else
+            {
+                saw_positive_progress = true;
+                EXPECT_EQ(sc.recovery_pending, (engine::TransitionSet{tl.index()}));
+                EXPECT_EQ(sc.zone.get_constraint(l_idx, 0), 1);
+            }
+        }
+        EXPECT_TRUE(saw_zero_progress);
+        EXPECT_TRUE(saw_positive_progress);
+    }
+
+    // End-to-end TDG verification: H released at [0, 1] via delayed edge from Trig [0, 0].
+    //   - At t=0: L has 0 progress -> no recovery -> BCRT(L) = 2 + 4 = 6.
+    //   - At t=1: L has 1 tick progress -> pays recovery 2 -> WCRT(L) = 1 + 2 + 2 + 3 = 8.
+    {
+        tdg::Graph g;
+        g.platform.num_cpus = 2;
+        g.policy = tdg::SchedulePolicy::Fixed;
+        g.start_bindings = {{"L", 1}, {"Trig", 1}};
+        g.add_task(ptpn_test::make_task("L", 0, 1, {ptpn_test::seg(4, 4)}, 20, {}, true));
+        g.add_task(ptpn_test::make_task("Trig", 1, 5, {ptpn_test::seg(0, 0)}, 20));
+        g.add_task(ptpn_test::make_task("H", 0, 10, {ptpn_test::seg(2, 2)}, 20));
+        g.edges.push_back(ptpn_test::make_edge("Trig", "H", tdg::EdgeKind::Precedence, 0, 1));
+
+        verify::AnalysisOptions opts;
+        opts.recovery_cost = 2;
+        const auto wf = ptpn_test::run_workflow(g, opts);
+        ASSERT_TRUE(wf.report.has_value());
+        const auto *l = ptpn_test::find_task(*wf.report, "L");
+        ASSERT_NE(l, nullptr);
+        EXPECT_EQ(l->bcrt.value, 6);
+        EXPECT_EQ(l->wcrt.value, 8);
+    }
+}
+
+TEST(ClockAssignmentTest, EvictedNonSuspendableTransitionResetsClock)
+{
+    // A non-suspendable (T_NS) control-core transition `t_ns` [5, 5] (prio 1) runs for 2 ticks
+    // alongside `t_trig` [2, 2] (prio 1) on kControlCore. When `t_trig` fires and enables
+    // higher-priority `t_hi` [1, 1] (prio 10) on kControlCore, `t_ns` is evicted from
+    // `priority_enabled` and MUST reset its execution clock h(t_ns) := 0 (never freeze at 2).
+    petri::Net net;
+    const PlaceId p_ns = net.add_place("p_ns", 1);
+    const PlaceId p_trig = net.add_place("p_trig", 1);
+    const PlaceId p_hi = net.add_place("p_hi", 1);
+    net.set_initial_marking(p_ns, 1);
+    net.set_initial_marking(p_trig, 1);
+
+    const TransitionId t_ns = net.add_transition("t_ns", petri::TimeInterval(5, 5), 1, kControlCore, /*suspendable=*/false);
+    const TransitionId t_trig = net.add_transition("t_trig", petri::TimeInterval(2, 2), 1, kControlCore, false);
+    const TransitionId t_hi = net.add_transition("t_hi", petri::TimeInterval(1, 1), 10, kControlCore, false);
+    net.set_pre_arc(p_ns, t_ns, 1);
+    net.set_pre_arc(p_trig, t_trig, 1);
+    net.set_post_arc(t_trig, p_hi, 1);
+    net.set_pre_arc(p_hi, t_hi, 1);
+
+    engine::StateClassExplorer explorer(net);
+    const engine::StateClass s0 = explorer.compute_initial_class();
+    const engine::StateClass e0 = explorer.time_elapse(s0);
+    ASSERT_TRUE(explorer.is_firable(e0, t_trig.index()));
+
+    engine::StateClass s1;
+    ASSERT_TRUE(explorer.fire(e0, t_trig.index(), s1));
+    EXPECT_EQ(s1.priority_enabled, (engine::TransitionSet{t_hi.index()}));
+    EXPECT_FALSE(engine::contains(s1.suspended, t_ns.index()));
+    // If `t_ns` has an execution clock slot, it must be pinned at 0 (not frozen at 2);
+    // and once `t_hi` finishes at t=3, `t_ns` resumes with clock 0 (takes full 5 ticks to finish).
+    if (s1.has_exec_clock(t_ns.index()))
+    {
+        const std::size_t idx = static_cast<std::size_t>(s1.exec_index(t_ns.index()));
+        EXPECT_EQ(s1.zone.get_constraint(0, idx), 0);
+        EXPECT_EQ(s1.zone.get_constraint(idx, 0), 0);
+    }
+
+    const engine::StateClass e1 = explorer.time_elapse(s1);
+    engine::StateClass s2;
+    ASSERT_TRUE(explorer.fire(e1, t_hi.index(), s2));
+    ASSERT_TRUE(s2.has_exec_clock(t_ns.index()));
+    const std::size_t ns_idx = static_cast<std::size_t>(s2.exec_index(t_ns.index()));
+    EXPECT_EQ(s2.zone.get_constraint(0, ns_idx), 0);
+    EXPECT_EQ(s2.zone.get_constraint(ns_idx, 0), 0);
+}
+
+TEST(ClockAssignmentTest, ZoneGraphAddCompactVertexCanonicalizesNonCanonicalDbm)
+{
+    engine::StateClass sc;
+    sc.id = 0;
+    sc.marking = {1};
+    sc.clock_vars = {
+        {engine::ClockKind::Zero, engine::NO_TRANSITION, engine::NO_TASK},
+        {engine::ClockKind::Execution, 0, engine::NO_TASK},
+        {engine::ClockKind::Execution, 1, engine::NO_TASK},
+    };
+    sc.exec_clock_of_transition = {1, 2};
+
+    // Build a consistent, NON-canonical DBM: x1 <= 10 (loose), x1 - x2 <= 2, x2 <= 3 => canonical x1 <= 5.
+    engine::DBM non_canonical(3);
+    non_canonical.set_constraint(1, 0, 10);
+    non_canonical.set_constraint(1, 2, 2);
+    non_canonical.set_constraint(2, 0, 3);
+    non_canonical.freeze_clock(2);
+    ASSERT_FALSE(non_canonical.is_canonical());
+
+    engine::ZoneGraph zg;
+    const std::uint32_t lid = zg.layouts().intern(sc);
+    const engine::SCVertex v = zg.add_compact_vertex(0, lid, non_canonical);
+
+    const engine::StateClass reconstructed = zg.vertex(v);
+    EXPECT_TRUE(reconstructed.zone.is_canonical());
+    EXPECT_FALSE(reconstructed.zone.is_empty());
+    EXPECT_EQ(reconstructed.zone.get_constraint(1, 0), 5);
+    EXPECT_EQ(reconstructed.zone.frozen_clocks(), (std::vector<std::size_t>{2}));
+
+    engine::DBM check = reconstructed.zone;
+    ASSERT_TRUE(check.minimize_and_check());
+    EXPECT_EQ(check.raw_matrix(), reconstructed.zone.raw_matrix());
 }
 
 TEST(ClockAssignmentTest, StateClassGraphInvariantsAndDeterminism)

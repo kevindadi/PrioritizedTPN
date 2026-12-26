@@ -1,8 +1,8 @@
 enable_testing()
 
-# Focused core formal-semantics test suite (DBM, P-TPN firing & clock update
-# semantics, schedulers/locks/interrupts, TDG lowering, Path-LP verification,
-# and state-space reductions). Zero dependency on CLI, IO, or external tools.
+# Core formal-semantics and I/O regression test suite (DBM, P-TPN firing &
+# clock update semantics, schedulers/locks/interrupts, TDG lowering, Path-LP
+# verification, state-space reductions, Diagnostics, and JSON/DOT/Mermaid IO).
 add_executable(ptpn_test
   test_dbm_and_intervals.cpp
   test_firing_and_clock_semantics.cpp
@@ -10,11 +10,12 @@ add_executable(ptpn_test
   test_lowering_core.cpp
   test_verification_and_lp.cpp
   test_reductions_core.cpp
+  test_io_and_diagnostics.cpp
 )
 
 target_link_libraries(ptpn_test
   PRIVATE
-  ptpn_verify
+  ptpn_io
   gtest_main
 )
 
