@@ -1,3 +1,25 @@
+// ============================================================================
+// Module: io/static_analysis_json.cpp
+// Role:   Implementation of deterministic ordered-JSON serialization for all
+//         PrioritizedTPN analysis reports, telemetry, metrics, allocation,
+//         and diagnostics envelopes.
+// Invariants:
+//   - `classify_counterexample()` is the single source of truth shared by
+//     `build_static_analysis_report_json()` and
+//     `build_analysis_diagnostics_result_json()`, ensuring every
+//     `Unschedulable` report has a non-null counterexample kind (`deadlock`,
+//     `local-deadlock`, `deadline`, `starvation`, `jitter`, `suspension`, or
+//     `channel-overflow`).
+//   - `is_report_truncated()` / `is_workflow_truncated()` unify truncation
+//     across max-states, horizon pruning, resource budgets, and stop-on-miss
+//     so none of the four builders can contradict each other.
+//   - `deadline_missed` is `null` whenever a declared deadline has verdict
+//     `Unknown` (not only under periodic certification).
+//   - Suspension violations check `task.suspension.has_threshold` so both
+//     model-declared `max_suspension` and CLI `--max-suspension-threshold`
+//     are reported uniformly.
+// ============================================================================
+
 #include "io/static_analysis_json.h"
 
 #include <algorithm>
@@ -90,25 +112,48 @@ OrderedJson build_witness_trace_array(const std::vector<verify::WitnessStep> &tr
     return arr;
 }
 
+bool is_report_truncated(const verify::MetricsReport &report) noexcept
+{
+    return report.truncated || report.horizon.truncated;
+}
+
+bool is_workflow_truncated(const verify::AnalysisWorkflowResult &result) noexcept
+{
+    const bool report_trunc = result.report.has_value() && is_report_truncated(*result.report);
+    return report_trunc || result.max_states_truncated || result.horizon_truncated || !result.budget_reason.empty();
+}
+
+OrderedJson deadline_missed_or_null(bool has_deadline, verify::DeadlineVerdict verdict, bool deadline_missed)
+{
+    if (has_deadline && verdict == verify::DeadlineVerdict::Unknown)
+    {
+        return nullptr;
+    }
+    return deadline_missed;
+}
+
+/// Classifies the highest-priority certified counterexample present in `report`.
+/// Shared by both `build_static_analysis_report_json()` and
+/// `build_analysis_diagnostics_result_json()` so `Unschedulable` never pairs
+/// with a null counterexample and focused mode still reports focused violations.
 std::string classify_counterexample(const verify::MetricsReport &report)
 {
-    if (report.deadlock_analysis_certified && !report.deadlock_states.empty())
+    // Report deadlock whenever any certified deadlock state is recorded, even
+    // when `--stop-on-miss` halted exploration early (`deadlock_analysis_certified == false`).
+    if (!report.deadlock_states.empty())
     {
         return "deadlock";
     }
-    if (report.deadlock_analysis_certified)
+    for (const auto &t : report.tasks)
     {
-        for (const auto &t : report.tasks)
+        if (t.local_deadlock)
         {
-            if (t.local_deadlock)
-            {
-                return "local-deadlock";
-            }
+            return "local-deadlock";
         }
     }
     for (const auto &t : report.tasks)
     {
-        if (t.observed && t.has_deadline && t.verdict == verify::DeadlineVerdict::Misses)
+        if (t.has_deadline && t.verdict == verify::DeadlineVerdict::Misses)
         {
             return "deadline";
         }
@@ -122,6 +167,20 @@ std::string classify_counterexample(const verify::MetricsReport &report)
     }
     for (const auto &t : report.tasks)
     {
+        if (t.non_completion_certified)
+        {
+            return "starvation";
+        }
+    }
+    for (const auto &c : report.chains)
+    {
+        if (c.non_completion_certified)
+        {
+            return "starvation";
+        }
+    }
+    for (const auto &t : report.tasks)
+    {
         if (t.observed && t.has_max_response_jitter && t.jitter_verdict == verify::DeadlineVerdict::Misses)
         {
             return "jitter";
@@ -129,7 +188,7 @@ std::string classify_counterexample(const verify::MetricsReport &report)
     }
     for (const auto &t : report.tasks)
     {
-        if (t.observed && t.has_max_suspension_bound && t.suspension.evaluated &&
+        if (t.observed && t.suspension.evaluated && t.suspension.has_threshold &&
             t.suspension.verdict == verify::SuspensionVerdict::Violated)
         {
             return "suspension";
@@ -137,7 +196,7 @@ std::string classify_counterexample(const verify::MetricsReport &report)
     }
     for (const auto &ch : report.channels)
     {
-        if (ch.overflow)
+        if (ch.overflow && ch.overflow_certified)
         {
             return "channel-overflow";
         }
@@ -346,7 +405,7 @@ OrderedJson to_ordered_json(const verify::CoreMetrics &core, bool always_include
         {
             j["capacity"] = core.capacity;
         }
-        if (!core.policy.empty() && (!core.core_type.empty() || non_unit_speed || core.capacity > 1))
+        if (!core.policy.empty())
         {
             j["policy"] = core.policy;
         }
@@ -483,6 +542,7 @@ OrderedJson build_static_analysis_task_json(const verify::TaskMetrics &task, con
     OrderedJson timing = OrderedJson::object();
     timing["bcrt"] = task.observed ? to_ordered_json(task.bcrt) : OrderedJson(nullptr);
     timing["wcrt"] = task.observed ? to_ordered_json(task.wcrt) : OrderedJson(nullptr);
+    timing["wcrt_infinite"] = task.observed && task.wcrt.infinite;
     timing["wcrt_lb"] = (task.observed && report.wcrt_lb_valid) ? to_ordered_json(task.wcrt_lb) : OrderedJson(nullptr);
     timing["completed_wcrt_lb"] = (task.observed && report.wcrt_lb_valid && task.has_completed_wcrt_lb)
                                       ? to_ordered_json(task.completed_wcrt_lb)
@@ -502,10 +562,7 @@ OrderedJson build_static_analysis_task_json(const verify::TaskMetrics &task, con
     OrderedJson verdict = OrderedJson::object();
     verdict["deadline"] =
         task.has_deadline ? OrderedJson(verify::deadline_verdict_to_string(task.verdict)) : OrderedJson(nullptr);
-    verdict["deadline_missed"] =
-        (report.periodic_certification && task.has_deadline && task.verdict == verify::DeadlineVerdict::Unknown)
-            ? OrderedJson(nullptr)
-            : OrderedJson(task.deadline_missed);
+    verdict["deadline_missed"] = deadline_missed_or_null(task.has_deadline, task.verdict, task.deadline_missed);
     verdict["local_deadlock"] =
         task.local_deadlock ? OrderedJson(true)
                             : (report.periodic_certification ? OrderedJson(nullptr) : OrderedJson(false));
@@ -518,7 +575,9 @@ OrderedJson build_static_analysis_task_json(const verify::TaskMetrics &task, con
         j["jitter_check"] = OrderedJson{
             {"bound", task.max_response_jitter},
             {"verdict", verify::deadline_verdict_to_string(task.jitter_verdict)},
-            {"violated", task.jitter_violated},
+            {"violated", task.jitter_verdict == verify::DeadlineVerdict::Unknown
+                             ? OrderedJson(nullptr)
+                             : OrderedJson(task.jitter_violated)},
         };
     }
 
@@ -583,6 +642,7 @@ OrderedJson build_static_analysis_chain_json(const verify::ChainMetrics &chain, 
     OrderedJson timing = OrderedJson::object();
     timing["bcrt"] = chain.observed ? to_ordered_json(chain.bcrt) : OrderedJson(nullptr);
     timing["wcrt"] = chain.observed ? to_ordered_json(chain.wcrt) : OrderedJson(nullptr);
+    timing["wcrt_infinite"] = chain.observed && chain.wcrt.infinite;
     timing["wcrt_lb"] =
         (chain.observed && report.wcrt_lb_valid) ? to_ordered_json(chain.wcrt_lb) : OrderedJson(nullptr);
     timing["completed_wcrt_lb"] = (chain.observed && report.wcrt_lb_valid && chain.has_completed_wcrt_lb)
@@ -603,7 +663,7 @@ OrderedJson build_static_analysis_chain_json(const verify::ChainMetrics &chain, 
     j["verdict"] = OrderedJson{
         {"deadline",
          chain.has_deadline ? OrderedJson(verify::deadline_verdict_to_string(chain.verdict)) : OrderedJson(nullptr)},
-        {"deadline_missed", chain.deadline_missed},
+        {"deadline_missed", deadline_missed_or_null(chain.has_deadline, chain.verdict, chain.deadline_missed)},
         {"non_completion_certified", chain.non_completion_certified},
     };
 
@@ -651,7 +711,7 @@ OrderedJson build_static_analysis_report_json(const verify::MetricsReport &repor
         root["scope"] = std::move(scope);
     }
 
-    const std::string ce = focused ? std::string{} : classify_counterexample(report);
+    const std::string ce = classify_counterexample(report);
     OrderedJson summary = OrderedJson::object();
     summary["schedulable"] =
         (focused || report.schedulability == verify::Schedulability::Unknown) ? OrderedJson(nullptr)
@@ -662,7 +722,7 @@ OrderedJson build_static_analysis_report_json(const verify::MetricsReport &repor
     summary["exact"] = report.exact;
     summary["wcrt_exact"] = report.wcrt_exact;
     summary["wcrt_lb_valid"] = report.wcrt_lb_valid;
-    summary["truncated"] = report.truncated;
+    summary["truncated"] = is_report_truncated(report);
     summary["deadlock_analysis_certified"] = report.deadlock_analysis_certified;
     summary["counterexample"] = ce.empty() ? OrderedJson(nullptr) : OrderedJson(ce);
     summary["time_unit"] = report.time_unit.empty() ? OrderedJson(nullptr) : OrderedJson(report.time_unit);
@@ -741,7 +801,9 @@ OrderedJson build_static_analysis_report_json(const verify::AnalysisWorkflowResu
             {"schedulable", nullptr},
             {"schedulability", "unknown"},
             {"max_states", result.max_states},
-            {"truncated", result.max_states_truncated || result.horizon_truncated || !result.budget_reason.empty()},
+            {"truncated", is_workflow_truncated(result)},
+            {"max_states_truncated", result.max_states_truncated},
+            {"horizon_truncated", result.horizon_truncated},
         };
         root["tasks"] = OrderedJson::array();
         root["chains"] = OrderedJson::array();
@@ -757,8 +819,10 @@ OrderedJson build_static_analysis_report_json(const verify::AnalysisWorkflowResu
 
     OrderedJson root = build_static_analysis_report_json(*result.report, diagnostics, options);
     OrderedJson &summary = root["summary"];
+    summary["truncated"] = is_workflow_truncated(result);
     summary["max_states"] = result.max_states;
-    summary["horizon_truncated"] = result.horizon_truncated;
+    summary["max_states_truncated"] = result.max_states_truncated;
+    summary["horizon_truncated"] = result.horizon_truncated || result.report->horizon.truncated;
     if (!result.budget_reason.empty())
     {
         summary["budget_reason"] = result.budget_reason;
@@ -847,12 +911,13 @@ OrderedJson build_metrics_json(const verify::MetricsReport &report)
         }
         root["states"] = report.states;
         root["transitions"] = report.transitions;
-        root["truncated"] = report.truncated;
+        root["truncated"] = is_report_truncated(report);
         root["schedulable"] = nullptr;
         root["deadlock"] = nullptr;
         root["tasks"] = OrderedJson::array({OrderedJson{
             {"name", task.name},
             {"wcrt", task.observed ? to_ordered_json(task.wcrt) : OrderedJson(nullptr)},
+            {"wcrt_infinite", task.observed && task.wcrt.infinite},
             {"wcrt_lb", (task.observed && report.wcrt_lb_valid) ? to_ordered_json(task.wcrt_lb) : OrderedJson(nullptr)},
             {"wcrt_exact", task.wcrt_exact},
             {"wcrt_capped", task.wcrt_capped},
@@ -869,7 +934,7 @@ OrderedJson build_metrics_json(const verify::MetricsReport &report)
     root["exact"] = report.exact;
     root["wcrt_lb_valid"] = report.wcrt_lb_valid;
     root["wcrt_exact"] = report.wcrt_exact;
-    root["truncated"] = report.truncated;
+    root["truncated"] = is_report_truncated(report);
     root["states"] = report.states;
     root["transitions"] = report.transitions;
     root["peak_clock_dim"] = report.peak_clock_dim;
@@ -916,11 +981,12 @@ OrderedJson build_metrics_json(const verify::MetricsReport &report)
         tj["wcet"] = t.wcet;
         tj["bcet"] = t.bcet;
         tj["period"] = t.period;
-        tj["deadline"] = t.deadline;
+        tj["deadline"] = t.has_deadline ? OrderedJson(t.deadline) : OrderedJson(nullptr);
         tj["observed"] = t.observed;
         tj["activations"] = t.activations;
-        tj["wcrt"] = to_ordered_json(t.wcrt);
-        tj["wcrt_lb"] = report.wcrt_lb_valid ? to_ordered_json(t.wcrt_lb) : OrderedJson(nullptr);
+        tj["wcrt"] = t.observed ? to_ordered_json(t.wcrt) : OrderedJson(nullptr);
+        tj["wcrt_infinite"] = t.observed && t.wcrt.infinite;
+        tj["wcrt_lb"] = (t.observed && report.wcrt_lb_valid) ? to_ordered_json(t.wcrt_lb) : OrderedJson(nullptr);
         tj["wcrt_interval_tight"] = report.wcrt_lb_valid && t.wcrt_interval_tight;
         tj["wcrt_exact"] = t.wcrt_exact;
         tj["wcrt_capped"] = t.wcrt_capped;
@@ -942,25 +1008,24 @@ OrderedJson build_metrics_json(const verify::MetricsReport &report)
         {
             tj["non_completion_certificate"] = to_ordered_json(*t.non_completion_certificate);
         }
-        tj["bcrt"] = to_ordered_json(t.bcrt);
-        tj["jitter"] = to_ordered_json(t.jitter);
+        tj["bcrt"] = t.observed ? to_ordered_json(t.bcrt) : OrderedJson(nullptr);
+        tj["jitter"] = t.observed ? to_ordered_json(t.jitter) : OrderedJson(nullptr);
         if (t.has_max_response_jitter)
         {
             tj["max_response_jitter"] = t.max_response_jitter;
             tj["jitter_verdict"] = verify::deadline_verdict_to_string(t.jitter_verdict);
-            tj["jitter_violated"] = t.jitter_violated;
+            tj["jitter_violated"] = t.jitter_verdict == verify::DeadlineVerdict::Unknown
+                                        ? OrderedJson(nullptr)
+                                        : OrderedJson(t.jitter_violated);
         }
-        tj["worst_interference"] = to_ordered_json(t.worst_interference);
-        tj["worst_blocking"] = to_ordered_json(t.worst_blocking);
-        tj["worst_initial_wait"] = to_ordered_json(t.worst_initial_wait);
-        tj["worst_spin_wait"] = to_ordered_json(t.worst_spin_wait);
-        tj["max_preemptions"] = t.max_preemptions;
+        tj["worst_interference"] = t.observed ? to_ordered_json(t.worst_interference) : OrderedJson(nullptr);
+        tj["worst_blocking"] = t.observed ? to_ordered_json(t.worst_blocking) : OrderedJson(nullptr);
+        tj["worst_initial_wait"] = t.observed ? to_ordered_json(t.worst_initial_wait) : OrderedJson(nullptr);
+        tj["worst_spin_wait"] = t.observed ? to_ordered_json(t.worst_spin_wait) : OrderedJson(nullptr);
+        tj["max_preemptions"] = t.observed ? OrderedJson(t.max_preemptions) : OrderedJson(nullptr);
         tj["max_in_flight"] = t.max_in_flight;
-        tj["slack"] = t.has_deadline ? to_ordered_json(t.slack) : OrderedJson(nullptr);
-        tj["deadline_missed"] =
-            (report.periodic_certification && t.has_deadline && t.verdict == verify::DeadlineVerdict::Unknown)
-                ? OrderedJson(nullptr)
-                : OrderedJson(t.deadline_missed);
+        tj["slack"] = (t.observed && t.has_deadline) ? to_ordered_json(t.slack) : OrderedJson(nullptr);
+        tj["deadline_missed"] = deadline_missed_or_null(t.has_deadline, t.verdict, t.deadline_missed);
         if (t.has_deadline)
         {
             tj["verdict"] = verify::deadline_verdict_to_string(t.verdict);
@@ -1001,11 +1066,9 @@ OrderedJson build_metrics_json(const verify::MetricsReport &report)
             cj["tasks"] = c.tasks;
             cj["observed"] = c.observed;
             cj["deadline"] = c.has_deadline ? OrderedJson(c.deadline) : OrderedJson(nullptr);
-            cj["wcrt"] = to_ordered_json(c.wcrt);
-            if (report.wcrt_lb_valid)
-            {
-                cj["wcrt_lb"] = to_ordered_json(c.wcrt_lb);
-            }
+            cj["wcrt"] = c.observed ? to_ordered_json(c.wcrt) : OrderedJson(nullptr);
+            cj["wcrt_infinite"] = c.observed && c.wcrt.infinite;
+            cj["wcrt_lb"] = (c.observed && report.wcrt_lb_valid) ? to_ordered_json(c.wcrt_lb) : OrderedJson(nullptr);
             cj["wcrt_exact"] = c.wcrt_exact;
             cj["wcrt_evidence"] = c.wcrt_evidence;
             if (!c.undecided_reason.empty())
@@ -1025,10 +1088,10 @@ OrderedJson build_metrics_json(const verify::MetricsReport &report)
             {
                 cj["non_completion_certificate"] = to_ordered_json(*c.non_completion_certificate);
             }
-            cj["bcrt"] = to_ordered_json(c.bcrt);
-            cj["jitter"] = to_ordered_json(c.jitter);
-            cj["slack"] = c.has_deadline ? to_ordered_json(c.slack) : OrderedJson(nullptr);
-            cj["deadline_missed"] = c.deadline_missed;
+            cj["bcrt"] = c.observed ? to_ordered_json(c.bcrt) : OrderedJson(nullptr);
+            cj["jitter"] = c.observed ? to_ordered_json(c.jitter) : OrderedJson(nullptr);
+            cj["slack"] = (c.observed && c.has_deadline) ? to_ordered_json(c.slack) : OrderedJson(nullptr);
+            cj["deadline_missed"] = deadline_missed_or_null(c.has_deadline, c.verdict, c.deadline_missed);
             if (c.has_deadline)
             {
                 cj["verdict"] = verify::deadline_verdict_to_string(c.verdict);
@@ -1089,11 +1152,17 @@ OrderedJson build_telemetry_json(const verify::MetricsReport &report)
     j["scg_table_bytes"] = report.scg_table_bytes;
     j["peak_memory_kb"] = report.peak_memory_kb;
     j["exact"] = report.exact;
+    j["wcrt_lb_valid"] = report.wcrt_lb_valid;
     j["wcrt_exact"] = report.wcrt_exact;
-    j["truncated"] = report.truncated;
-    j["schedulable"] = report.schedulable;
+    j["truncated"] = is_report_truncated(report);
+    j["schedulable"] = report.schedulability == verify::Schedulability::Unknown ? OrderedJson(nullptr)
+                                                                                : OrderedJson(report.schedulable);
     j["schedulability"] = verify::schedulability_to_string(report.schedulability);
     j["deadlock_states"] = report.deadlock_states;
+    if (report.horizon.enabled)
+    {
+        j["horizon"] = to_ordered_json(report.horizon, report.deadlock_analysis_certified);
+    }
     j["peak_projected_suspension_dims"] = report.peak_projected_suspension_dims;
     j["peak_kept_suspension_dims"] = report.peak_kept_suspension_dims;
     j["states_with_projected_suspension"] = report.states_with_projected_suspension;
@@ -1150,46 +1219,52 @@ OrderedJson build_telemetry_json(const verify::MetricsReport &report)
         tj["bcet"] = t.bcet;
         tj["wcet"] = t.wcet;
         tj["period"] = t.period;
-        tj["deadline"] = t.deadline;
+        tj["deadline"] = t.has_deadline ? OrderedJson(t.deadline) : OrderedJson(nullptr);
         tj["observed"] = t.observed;
-        tj["bcrt"] = to_ordered_json(t.bcrt);
-        tj["wcrt"] = to_ordered_json(t.wcrt);
-        tj["wcrt_lb"] = report.wcrt_lb_valid ? to_ordered_json(t.wcrt_lb) : OrderedJson(nullptr);
+        tj["bcrt"] = t.observed ? to_ordered_json(t.bcrt) : OrderedJson(nullptr);
+        tj["wcrt"] = t.observed ? to_ordered_json(t.wcrt) : OrderedJson(nullptr);
+        tj["wcrt_infinite"] = t.observed && t.wcrt.infinite;
+        tj["wcrt_lb"] = (t.observed && report.wcrt_lb_valid) ? to_ordered_json(t.wcrt_lb) : OrderedJson(nullptr);
         tj["wcrt_exact"] = t.wcrt_exact;
         tj["wcrt_evidence"] = t.wcrt_evidence;
         tj["undecided_reason"] = t.undecided_reason;
         tj["verdict"] =
             t.has_deadline ? OrderedJson(verify::deadline_verdict_to_string(t.verdict)) : OrderedJson(nullptr);
-        tj["worst_blocking"] = to_ordered_json(t.worst_blocking);
-        tj["worst_interference"] = to_ordered_json(t.worst_interference);
-        tj["worst_initial_wait"] = to_ordered_json(t.worst_initial_wait);
-        tj["worst_spin_wait"] = to_ordered_json(t.worst_spin_wait);
-        tj["max_preemptions"] = t.max_preemptions;
-        tj["local_deadlock"] = t.local_deadlock;
+        tj["worst_blocking"] = t.observed ? to_ordered_json(t.worst_blocking) : OrderedJson(nullptr);
+        tj["worst_interference"] = t.observed ? to_ordered_json(t.worst_interference) : OrderedJson(nullptr);
+        tj["worst_initial_wait"] = t.observed ? to_ordered_json(t.worst_initial_wait) : OrderedJson(nullptr);
+        tj["worst_spin_wait"] = t.observed ? to_ordered_json(t.worst_spin_wait) : OrderedJson(nullptr);
+        tj["max_preemptions"] = t.observed ? OrderedJson(t.max_preemptions) : OrderedJson(nullptr);
+        tj["local_deadlock"] =
+            t.local_deadlock ? OrderedJson(true)
+                             : (report.periodic_certification ? OrderedJson(nullptr) : OrderedJson(false));
         tj["local_deadlock_scc_size"] = t.local_deadlock_scc_size;
         tj["candidate_scc_count"] = t.candidate_scc_count;
         tj["non_completion_certified"] = t.non_completion_certified;
-        tj["completed_wcrt_lb"] = t.has_completed_wcrt_lb ? to_ordered_json(t.completed_wcrt_lb) : OrderedJson(nullptr);
-        tj["completed_wcrt_ub"] = t.has_completed_wcrt_ub ? to_ordered_json(t.completed_wcrt_ub) : OrderedJson(nullptr);
+        tj["completed_wcrt_lb"] = (t.observed && report.wcrt_lb_valid && t.has_completed_wcrt_lb)
+                                      ? to_ordered_json(t.completed_wcrt_lb)
+                                      : OrderedJson(nullptr);
+        tj["completed_wcrt_ub"] =
+            (t.observed && t.has_completed_wcrt_ub) ? to_ordered_json(t.completed_wcrt_ub) : OrderedJson(nullptr);
         tj["window_states"] = t.window_states;
         tj["window_edges"] = t.window_edges;
         tj["raw_dbm_bound"] = OrderedJson{
-            {"min", to_ordered_json(t.raw_dbm_bcrt)},
-            {"max", to_ordered_json(t.raw_dbm_wcrt)},
-            {"lb", report.wcrt_lb_valid ? to_ordered_json(t.raw_dbm_wcrt_lb) : OrderedJson(nullptr)},
+            {"min", t.observed ? to_ordered_json(t.raw_dbm_bcrt) : OrderedJson(nullptr)},
+            {"max", t.observed ? to_ordered_json(t.raw_dbm_wcrt) : OrderedJson(nullptr)},
+            {"lb", (t.observed && report.wcrt_lb_valid) ? to_ordered_json(t.raw_dbm_wcrt_lb) : OrderedJson(nullptr)},
         };
         tj["r_disp_bound"] = OrderedJson{
-            {"min", to_ordered_json(t.r_disp_min)},
-            {"max", to_ordered_json(t.r_disp_max)},
+            {"min", t.observed ? to_ordered_json(t.r_disp_min) : OrderedJson(nullptr)},
+            {"max", t.observed ? to_ordered_json(t.r_disp_max) : OrderedJson(nullptr)},
         };
-        tj["completing_branch_bound"] = t.has_completing_branch_bounds
+        tj["completing_branch_bound"] = (t.observed && t.has_completing_branch_bounds)
                                             ? OrderedJson{{"min", to_ordered_json(t.completing_branch_min)},
                                                           {"max", to_ordered_json(t.completing_branch_max)}}
                                             : OrderedJson(nullptr);
         tj["path_lp_bound"] = OrderedJson{
-            {"min", to_ordered_json(t.bcrt)},
-            {"max", to_ordered_json(t.wcrt)},
-            {"lb", report.wcrt_lb_valid ? to_ordered_json(t.wcrt_lb) : OrderedJson(nullptr)},
+            {"min", t.observed ? to_ordered_json(t.bcrt) : OrderedJson(nullptr)},
+            {"max", t.observed ? to_ordered_json(t.wcrt) : OrderedJson(nullptr)},
+            {"lb", (t.observed && report.wcrt_lb_valid) ? to_ordered_json(t.wcrt_lb) : OrderedJson(nullptr)},
             {"prefix_verified", t.prefix_verified},
             {"prefix_status", t.prefix_status},
         };
@@ -1242,6 +1317,35 @@ OrderedJson build_telemetry_json(const verify::MetricsReport &report)
         tasks.push_back(std::move(tj));
     }
     j["tasks"] = std::move(tasks);
+
+    if (!report.chains.empty())
+    {
+        OrderedJson chains = OrderedJson::array();
+        for (const auto &c : report.chains)
+        {
+            OrderedJson cj = OrderedJson::object();
+            cj["id"] = c.id;
+            cj["semantics"] = tdg::to_string(c.semantics);
+            cj["tasks"] = c.tasks;
+            cj["observed"] = c.observed;
+            cj["deadline"] = c.has_deadline ? OrderedJson(c.deadline) : OrderedJson(nullptr);
+            cj["bcrt"] = c.observed ? to_ordered_json(c.bcrt) : OrderedJson(nullptr);
+            cj["wcrt"] = c.observed ? to_ordered_json(c.wcrt) : OrderedJson(nullptr);
+            cj["wcrt_infinite"] = c.observed && c.wcrt.infinite;
+            cj["wcrt_lb"] = (c.observed && report.wcrt_lb_valid) ? to_ordered_json(c.wcrt_lb) : OrderedJson(nullptr);
+            cj["wcrt_exact"] = c.wcrt_exact;
+            cj["verdict"] =
+                c.has_deadline ? OrderedJson(verify::deadline_verdict_to_string(c.verdict)) : OrderedJson(nullptr);
+            cj["non_completion_certified"] = c.non_completion_certified;
+            cj["completed_wcrt_lb"] = (c.observed && report.wcrt_lb_valid && c.has_completed_wcrt_lb)
+                                          ? to_ordered_json(c.completed_wcrt_lb)
+                                          : OrderedJson(nullptr);
+            cj["completed_wcrt_ub"] =
+                (c.observed && c.has_completed_wcrt_ub) ? to_ordered_json(c.completed_wcrt_ub) : OrderedJson(nullptr);
+            chains.push_back(std::move(cj));
+        }
+        j["chains"] = std::move(chains);
+    }
 
     if (!report.channels.empty())
     {
@@ -1373,17 +1477,32 @@ OrderedJson build_allocation_diagnostics_result_json(const verify::AllocationRep
     return OrderedJson{{"allocation", build_allocation_json(report)}};
 }
 
+OrderedJson build_skipped_analysis_diagnostics_result_json(const tdg::Graph &graph)
+{
+    OrderedJson analysis = OrderedJson::object();
+    analysis["analyzed"] = false;
+    analysis["tasks"] = graph.tasks().size();
+    analysis["edges"] = graph.edges.size();
+    return OrderedJson{{"analysis", std::move(analysis)}};
+}
+
 OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflowResult &result)
 {
     if (!result.report.has_value())
     {
-        return OrderedJson::object();
+        OrderedJson analysis = OrderedJson::object();
+        analysis["analyzed"] = false;
+        analysis["net_places"] = result.system.net.num_places();
+        analysis["net_transitions"] = result.system.net.num_transitions();
+        analysis["lowering_ms"] = static_cast<double>(result.lowering_ms);
+        return OrderedJson{{"analysis", std::move(analysis)}};
     }
     const verify::MetricsReport &report = *result.report;
-    const bool deadlock = report.deadlock_analysis_certified && !report.deadlock_states.empty();
+    const bool deadlock = !report.deadlock_states.empty();
 
     std::vector<std::string> local_deadlocks;
     OrderedJson deadline_misses = OrderedJson::array();
+    OrderedJson non_completions = OrderedJson::array();
     OrderedJson jitter_violations = OrderedJson::array();
     OrderedJson suspension_violations = OrderedJson::array();
     OrderedJson task_results = OrderedJson::array();
@@ -1391,16 +1510,23 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
 
     for (const auto &task : report.tasks)
     {
-        if (report.deadlock_analysis_certified && task.local_deadlock)
+        if (task.local_deadlock)
         {
             local_deadlocks.push_back(task.name);
+        }
+        if (task.non_completion_certified)
+        {
+            non_completions.push_back(OrderedJson{{"task", task.name}});
         }
         if (!task.observed)
         {
             if (!report.response_task.empty())
             {
-                task_results.push_back(OrderedJson{
-                    {"task", task.name}, {"observed", false}, {"wcrt", nullptr}, {"wcrt_exact", false}});
+                task_results.push_back(OrderedJson{{"task", task.name},
+                                                   {"observed", false},
+                                                   {"wcrt", nullptr},
+                                                   {"wcrt_infinite", false},
+                                                   {"wcrt_exact", false}});
             }
             continue;
         }
@@ -1413,6 +1539,7 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
             entry["irq_priority"] = task.irq_priority;
         }
         entry["wcrt"] = to_ordered_json(task.wcrt);
+        entry["wcrt_infinite"] = task.wcrt.infinite;
         if (report.wcrt_lb_valid && !task.wcrt_lb.infinite)
         {
             entry["wcrt_lb"] = task.wcrt_lb.value;
@@ -1486,7 +1613,7 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
             OrderedJson miss = OrderedJson::object();
             miss["task"] = task.name;
             miss["deadline"] = task.deadline;
-            if (!task.wcrt_lb.infinite)
+            if (report.wcrt_lb_valid && !task.wcrt_lb.infinite)
             {
                 miss["wcrt_lb"] = task.wcrt_lb.value;
             }
@@ -1508,7 +1635,7 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
                 {"jitter", to_ordered_json(task.jitter)},
             });
         }
-        if (task.has_max_suspension_bound && task.suspension.evaluated &&
+        if (task.suspension.evaluated && task.suspension.has_threshold &&
             task.suspension.verdict == verify::SuspensionVerdict::Violated)
         {
             suspension_violations.push_back(OrderedJson{
@@ -1523,6 +1650,10 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
 
     for (const auto &chain : report.chains)
     {
+        if (chain.non_completion_certified)
+        {
+            non_completions.push_back(OrderedJson{{"chain", chain.id}});
+        }
         OrderedJson centry = OrderedJson::object();
         centry["id"] = chain.id;
         centry["semantics"] = tdg::to_string(chain.semantics);
@@ -1531,6 +1662,7 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
         if (chain.observed)
         {
             centry["wcrt"] = to_ordered_json(chain.wcrt);
+            centry["wcrt_infinite"] = chain.wcrt.infinite;
             if (report.wcrt_lb_valid && !chain.wcrt_lb.infinite)
             {
                 centry["wcrt_lb"] = chain.wcrt_lb.value;
@@ -1571,7 +1703,7 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
             OrderedJson miss = OrderedJson::object();
             miss["chain"] = chain.id;
             miss["deadline"] = chain.deadline;
-            if (!chain.wcrt_lb.infinite)
+            if (report.wcrt_lb_valid && !chain.wcrt_lb.infinite)
             {
                 miss["wcrt_lb"] = chain.wcrt_lb.value;
             }
@@ -1595,33 +1727,8 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
         }
     }
 
-    std::string counterexample_kind;
-    if (deadlock)
-    {
-        counterexample_kind = "deadlock";
-    }
-    else if (!local_deadlocks.empty())
-    {
-        counterexample_kind = "local-deadlock";
-    }
-    else if (!deadline_misses.empty())
-    {
-        counterexample_kind = "deadline";
-    }
-    else if (!jitter_violations.empty())
-    {
-        counterexample_kind = "jitter";
-    }
-    else if (!suspension_violations.empty())
-    {
-        counterexample_kind = "suspension";
-    }
-    else if (!channel_overflows.empty())
-    {
-        counterexample_kind = "channel-overflow";
-    }
-
-    const bool truncated = result.max_states_truncated || result.horizon_truncated || !result.budget_reason.empty();
+    const std::string counterexample_kind = classify_counterexample(report);
+    const bool truncated = is_workflow_truncated(result);
 
     OrderedJson analysis = OrderedJson::object();
     if (report.periodic_certification)
@@ -1640,7 +1747,13 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
     analysis["wcrt_exact"] = report.wcrt_exact;
     analysis["truncated"] = truncated;
     analysis["max_states"] = result.max_states;
-    analysis["horizon_truncated"] = result.horizon_truncated;
+    analysis["max_states_truncated"] = result.max_states_truncated;
+    analysis["horizon_truncated"] = result.horizon_truncated || report.horizon.truncated;
+    if (!result.budget_reason.empty())
+    {
+        analysis["budget_reason"] = result.budget_reason;
+    }
+    analysis["deadlock_analysis_certified"] = report.deadlock_analysis_certified;
     analysis["states"] = report.states;
     analysis["transitions"] = report.transitions;
     analysis["peak_clock_dim"] = report.peak_clock_dim;
@@ -1665,6 +1778,10 @@ OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflo
     analysis["schedulability"] = verify::schedulability_to_string(report.schedulability);
     analysis["local_deadlocks"] = report.response_task.empty() ? OrderedJson(local_deadlocks) : OrderedJson(nullptr);
     analysis["deadline_misses"] = std::move(deadline_misses);
+    if (!non_completions.empty())
+    {
+        analysis["non_completions"] = std::move(non_completions);
+    }
     if (!jitter_violations.empty())
     {
         analysis["jitter_violations"] = std::move(jitter_violations);

@@ -1,3 +1,18 @@
+// ============================================================================
+// Module: io/mermaid_writer.cpp
+// Role:   Deterministic Mermaid `flowchart LR` serializer for `tdg::Graph`.
+// Invariants:
+//   - `build_mermaid_id_table` maps every referenced raw node ID (sorted
+//     lexicographically) to a globally unique `n_<sanitized>[_<k>]` identifier,
+//     preventing collisions across punctuation variants (`task-1` vs `task_1`),
+//     Mermaid keywords (`end` vs `node_end`), and `subgraph core_<c>` blocks.
+//   - `format_segment_label` mirrors `lower/lower.cpp` strict LIFO nested lock
+//     semantics (`depth = min(index, 2k - index)`) for legacy `k`-lock tasks.
+//   - Periodic/sporadic bindings preserve `sporadic`, `offset`, and `jitter`.
+//   - Dashed annotation edges (`edge.is_dashed()`) take precedence over edge
+//     kinds, and `EdgeKind::Branch` renders distinctly (`-->|"xor ..."|`).
+// ============================================================================
+
 #include "io/mermaid_writer.h"
 
 #include <algorithm>
@@ -21,25 +36,8 @@ namespace ptpn::io
 namespace
 {
 
-bool is_mermaid_reserved_id(const std::string &id)
-{
-    static const std::unordered_set<std::string> kReserved = {"end",   "subgraph",  "direction", "flowchart",
-                                                              "graph", "style",     "classDef",  "class",
-                                                              "click", "linkStyle", "default"};
-    if (kReserved.count(id) > 0)
-    {
-        return true;
-    }
-    std::string lower;
-    lower.reserve(id.size());
-    for (unsigned char ch : id)
-    {
-        lower.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    return lower == "end";
-}
-
-std::string mermaid_node_id(const std::string &raw)
+/// Sanitizes a raw TDG node ID into an alphanumeric/underscore suffix.
+std::string sanitize_mermaid_fragment(const std::string &raw)
 {
     std::string sanitized;
     sanitized.reserve(raw.size());
@@ -54,12 +52,44 @@ std::string mermaid_node_id(const std::string &raw)
             sanitized.push_back('_');
         }
     }
-    if (sanitized.empty() || std::isdigit(static_cast<unsigned char>(sanitized.front())) ||
-        is_mermaid_reserved_id(sanitized))
-    {
-        return "node_" + sanitized;
-    }
     return sanitized;
+}
+
+/// Builds a deterministic bijection from every raw TDG node ID (including edge
+/// endpoints) to a unique Mermaid identifier prefixed with `n_` (disjoint from
+/// Mermaid reserved keywords and `subgraph core_<k>` names) with `_2`, `_3`, ...
+/// disambiguation suffixes on sanitization collisions.
+std::unordered_map<std::string, std::string> build_mermaid_id_table(const tdg::Graph &graph)
+{
+    std::set<std::string> raw_ids;
+    for (const auto &node : graph.nodes())
+    {
+        raw_ids.insert(tdg::node_id(node));
+    }
+    for (const auto &edge : graph.edges)
+    {
+        raw_ids.insert(edge.source);
+        raw_ids.insert(edge.target);
+    }
+
+    std::unordered_map<std::string, std::string> table;
+    table.reserve(raw_ids.size());
+    std::unordered_set<std::string> used_ids;
+    used_ids.reserve(raw_ids.size());
+
+    for (const std::string &raw : raw_ids)
+    {
+        const std::string base = "n_" + sanitize_mermaid_fragment(raw);
+        std::string candidate = base;
+        std::size_t suffix = 2;
+        while (used_ids.contains(candidate))
+        {
+            candidate = base + "_" + std::to_string(suffix++);
+        }
+        used_ids.insert(candidate);
+        table.emplace(raw, std::move(candidate));
+    }
+    return table;
 }
 
 std::string escape_mermaid_label(const std::string &text)
@@ -93,36 +123,41 @@ std::string format_time_range(const tdg::TimeSegment &seg)
     return "[" + std::to_string(seg.min) + ", " + std::to_string(seg.max) + "]";
 }
 
+/// Formats the segment role tag for segment `index` of a legacy `k`-lock task
+/// under strict LIFO nested lock semantics (`2k + 1` segments `0..2k`):
+///   - `0` -> `"pre"`
+///   - `1..2k-1` -> `"cs:" + L_0+...+L_{depth-1}` where `depth = min(index, 2k - index)`
+///   - `2k` -> `"post"`
 std::string format_segment_label(int index, const std::vector<std::string> &locks)
 {
-    const int lock_count = static_cast<int>(locks.size());
-    if (lock_count == 0)
+    const int k = static_cast<int>(locks.size());
+    if (k == 0)
     {
         return "exec";
     }
-    if (lock_count == 1)
+    if (index < 0 || index > 2 * k)
     {
-        switch (index)
+        return "seg" + std::to_string(index);
+    }
+    if (index == 0)
+    {
+        return "pre";
+    }
+    if (index == 2 * k)
+    {
+        return "post";
+    }
+    const int depth = std::min(index, 2 * k - index);
+    std::string held = "cs:";
+    for (int j = 0; j < depth; ++j)
+    {
+        if (j > 0)
         {
-        case 0:
-            return "pre";
-        case 1:
-            return "cs:" + locks[0];
-        case 2:
-            return "post";
-        default:
-            return "seg" + std::to_string(index);
+            held.push_back('+');
         }
+        held += locks[static_cast<std::size_t>(j)];
     }
-    if (index < lock_count)
-    {
-        return index == 0 ? "pre:" + locks[0] : "cs:" + locks[index - 1];
-    }
-    if (index == lock_count)
-    {
-        return "cs:" + locks[lock_count - 1];
-    }
-    return "post" + std::to_string(index - lock_count);
+    return held;
 }
 
 std::string lock_type_tag(const tdg::Graph &graph, const std::string &lock_name)
@@ -157,7 +192,7 @@ std::string format_locks(const tdg::Graph &graph, const std::vector<std::string>
 
 std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
                              const std::set<std::string> &start_names, const std::set<std::string> &end_names,
-                             const std::unordered_map<std::string, int> &periodic_map)
+                             const std::unordered_map<std::string, const tdg::PeriodicBinding *> &periodic_map)
 {
     std::ostringstream line1;
     line1 << task.id;
@@ -187,9 +222,25 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
     {
         line2 << "prio=" << task.priority;
     }
-    if (const auto pit = periodic_map.find(task.id); pit != periodic_map.end())
+    if (const auto pit = periodic_map.find(task.id); pit != periodic_map.end() && pit->second != nullptr)
     {
-        line2 << " period=" << pit->second;
+        const tdg::PeriodicBinding &pb = *pit->second;
+        if (pb.sporadic)
+        {
+            line2 << " sporadic>=" << pb.period;
+        }
+        else
+        {
+            line2 << " period=" << pb.period;
+        }
+        if (pb.offset > 0)
+        {
+            line2 << " offset=" << pb.offset;
+        }
+        if (pb.jitter > 0)
+        {
+            line2 << " jitter=" << pb.jitter;
+        }
     }
     if (task.deadline > 0)
     {
@@ -271,18 +322,18 @@ std::string build_task_label(const tdg::Graph &graph, const tdg::TaskSpec &task,
 }
 
 void write_node_declaration(std::ostringstream &oss, const std::string &indent, const tdg::Graph &graph,
-                            const tdg::Node &node, const std::set<std::string> &start_names,
-                            const std::set<std::string> &end_names,
-                            const std::unordered_map<std::string, int> &periodic_map)
+                            const tdg::Node &node, const std::unordered_map<std::string, std::string> &id_table,
+                            const std::set<std::string> &start_names, const std::set<std::string> &end_names,
+                            const std::unordered_map<std::string, const tdg::PeriodicBinding *> &periodic_map)
 {
     if (const auto *task = tdg::as_task(node))
     {
-        const std::string id = mermaid_node_id(task->id);
+        const std::string &id = id_table.at(task->id);
         oss << indent << id << "[\"" << build_task_label(graph, *task, start_names, end_names, periodic_map) << "\"]\n";
     }
     else if (const auto *sync = tdg::as_sync(node))
     {
-        const std::string id = mermaid_node_id(sync->id);
+        const std::string &id = id_table.at(sync->id);
         if (sync->kind == tdg::SyncNodeSpec::Kind::Fork)
         {
             oss << indent << id << "{{\"" << escape_mermaid_label(sync->id) << "\\nfork\"}}\n";
@@ -318,6 +369,7 @@ int node_core_group(const tdg::Node &node)
 
 std::string format_tdg_mermaid(const tdg::Graph &graph)
 {
+    const std::unordered_map<std::string, std::string> id_table = build_mermaid_id_table(graph);
     std::set<std::string> start_names;
     for (const auto &binding : graph.start_bindings)
     {
@@ -327,10 +379,10 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
         }
     }
     std::set<std::string> end_names(graph.end_tasks.begin(), graph.end_tasks.end());
-    std::unordered_map<std::string, int> periodic_map;
+    std::unordered_map<std::string, const tdg::PeriodicBinding *> periodic_map;
     for (const auto &binding : graph.periodic_bindings)
     {
-        periodic_map[binding.task] = binding.period;
+        periodic_map[binding.task] = &binding;
     }
 
     std::map<int, std::vector<std::pair<std::string, const tdg::Node *>>> core_groups;
@@ -388,7 +440,7 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
         for (const auto &[name, node] : nodes)
         {
             (void)name;
-            write_node_declaration(oss, "    ", graph, *node, start_names, end_names, periodic_map);
+            write_node_declaration(oss, "    ", graph, *node, id_table, start_names, end_names, periodic_map);
         }
         oss << "  end\n";
     }
@@ -396,7 +448,7 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
     for (const auto &[name, node] : unpinned_nodes)
     {
         (void)name;
-        write_node_declaration(oss, "  ", graph, *node, start_names, end_names, periodic_map);
+        write_node_declaration(oss, "  ", graph, *node, id_table, start_names, end_names, periodic_map);
     }
 
     std::vector<const tdg::EdgeSpec *> edges;
@@ -414,6 +466,10 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
         {
             return lhs->target < rhs->target;
         }
+        if (lhs->kind != rhs->kind)
+        {
+            return lhs->kind < rhs->kind;
+        }
         if (lhs->label != rhs->label)
         {
             return lhs->label < rhs->label;
@@ -423,8 +479,8 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
 
     for (const tdg::EdgeSpec *edge : edges)
     {
-        const std::string src = mermaid_node_id(edge->source);
-        const std::string dst = mermaid_node_id(edge->target);
+        const std::string &src = id_table.at(edge->source);
+        const std::string &dst = id_table.at(edge->target);
         std::string elabel = edge->label;
         if (edge->delay_min.has_value() || edge->delay_max.has_value())
         {
@@ -441,7 +497,20 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
             }
         }
         oss << "  " << src << ' ';
-        if (edge->kind == tdg::EdgeKind::Dataflow)
+        // Check dashed annotation style before functional edge kinds (matching
+        // lower.cpp, where dashed edges are ignored regardless of `kind`).
+        if (edge->is_dashed())
+        {
+            if (elabel.empty())
+            {
+                oss << "-.->";
+            }
+            else
+            {
+                oss << "-. \"" << escape_mermaid_label(elabel) << "\" .->";
+            }
+        }
+        else if (edge->kind == tdg::EdgeKind::Dataflow)
         {
             const std::string dlabel = elabel.empty() ? "data" : ("data " + elabel);
             oss << "-. \"" << escape_mermaid_label(dlabel) << "\" .->";
@@ -459,16 +528,10 @@ std::string format_tdg_mermaid(const tdg::Graph &graph)
             }
             oss << "== \"" << escape_mermaid_label(clabel) << "\" ==>";
         }
-        else if (edge->is_dashed())
+        else if (edge->kind == tdg::EdgeKind::Branch)
         {
-            if (elabel.empty())
-            {
-                oss << "-.->";
-            }
-            else
-            {
-                oss << "-. \"" << escape_mermaid_label(elabel) << "\" .->";
-            }
+            const std::string blabel = elabel.empty() ? "xor" : ("xor " + elabel);
+            oss << "-->|\"" << escape_mermaid_label(blabel) << "\"|";
         }
         else
         {

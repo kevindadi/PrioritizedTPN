@@ -1,3 +1,16 @@
+// ============================================================================
+// Module: cli/commands.h
+// Role:   Subcommand interface and registration entry point for the `ptpn`
+//         CLI (`analyze`/`tdg`, `check`, `inspect`/`describe`, `allocate`,
+//         `explain`).
+// Invariants:
+//   - `diagnostics_engaged()` is true whenever either `--diagnostics json` or
+//     `--diagnostics-file PATH` was specified; `diagnostics_stdout()` is true
+//     ONLY when `--diagnostics json` claims stdout for the JSON envelope.
+//   - Subcommands suppress human-readable stdout output ONLY when
+//     `diagnostics_stdout()` is true.
+// ============================================================================
+
 #ifndef PTPN_CLI_COMMANDS_H
 #define PTPN_CLI_COMMANDS_H
 

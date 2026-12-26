@@ -1,6 +1,24 @@
+// ============================================================================
+// Module: io/json_writers.cpp
+// Role:   String/file export wrappers delegating JSON construction to
+//         `io/static_analysis_json.h`, plus human-readable TDG semantic
+//         descriptions (`ptpn inspect`) and diagnostics text formatting.
+// Invariants:
+//   - `describe_segments` reflects strict LIFO nested lock semantics for
+//     legacy `k`-lock tasks (`2k + 1` segments `0..2k`): segment `i` holds
+//     `{L_0, ..., L_{depth-1}}` where `depth = min(i, 2k - i)`.
+//   - `format_tdg_description` skips dashed annotation edges (`edge.is_dashed()`)
+//     in both `releases` and `dependencies`, preserves sync-to-sync edges in
+//     `sync_node_links`, and surfaces implicit periodic deadlines, sporadic
+//     jitter, per-task overrun/queue_depth, and `task_place_capacity > 1`.
+//   - `populate_analysis_diagnostics_result` always delegates to
+//     `build_analysis_diagnostics_result_json(result)` (including skipped runs).
+// ============================================================================
+
 #include "io/json_writers.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <set>
 #include <sstream>
 #include <string>
@@ -33,6 +51,8 @@ std::string join_strings(const std::vector<std::string> &values, std::string_vie
     return out;
 }
 
+/// Formats a task's execution segments (explicit `segments` or legacy `2k + 1`
+/// LIFO nested-lock `time` intervals) for `ptpn inspect`.
 std::string describe_segments(const tdg::Graph &graph, const tdg::TaskSpec &task)
 {
     std::ostringstream out;
@@ -73,28 +93,50 @@ std::string describe_segments(const tdg::Graph &graph, const tdg::TaskSpec &task
         return out.str();
     }
     const auto eff_time = graph.effective_time_for_core(task, task.core);
-    const std::size_t locks = task.locks.size();
+    const std::size_t k = task.locks.size();
     for (std::size_t i = 0; i < eff_time.size(); ++i)
     {
         if (i > 0)
         {
             out << " | ";
         }
-        if (locks > 0 && i % 2 == 1 && (i - 1) / 2 < locks)
+        if (k > 0)
         {
-            out << task.locks[(i - 1) / 2] << " critical section ";
-        }
-        else if (locks > 0 && i > 0 && i == 2 * locks)
-        {
-            out << "post-critical ";
-        }
-        else if (locks > 0 && i % 2 == 0 && i > 0)
-        {
-            out << "between locks ";
-        }
-        else if (locks > 0)
-        {
-            out << "pre-critical ";
+            // Legacy k-lock LIFO nesting invariant (mirrors lower/lower.cpp):
+            //   - segment 0: pre-critical (no locks held)
+            //   - segment j (1 <= j <= k): holds {L_0, ..., L_{j-1}} (entering L_{j-1})
+            //   - segment 2k - j (1 <= j < k): holds {L_0, ..., L_{j-1}} (after releasing L_j)
+            //   - segment 2k: post-critical (no locks held)
+            if (i == 0)
+            {
+                out << "pre-critical ";
+            }
+            else if (i == 2 * k)
+            {
+                out << "post-critical ";
+            }
+            else if (i < 2 * k)
+            {
+                const std::size_t depth = std::min(i, 2 * k - i);
+                if (k == 1 && depth == 1)
+                {
+                    out << task.locks[0] << " critical section ";
+                }
+                else
+                {
+                    std::vector<std::string> held(task.locks.begin(),
+                                                  task.locks.begin() + static_cast<std::ptrdiff_t>(depth));
+                    out << "holding {" << join_strings(held, ", ") << "} ";
+                    if (i > k)
+                    {
+                        out << "(after releasing " << task.locks[depth] << ") ";
+                    }
+                }
+            }
+            else
+            {
+                out << "segment " << i << " ";
+            }
         }
         out << "[" << eff_time[i].min << ", " << eff_time[i].max << "]";
         if (eff_time[i].disable_irq)
@@ -128,16 +170,23 @@ struct SyncNodeLinks
     std::vector<std::string> outputs;
 };
 
+/// Collects all functional incoming/outgoing neighbors of sync vertex `node_id`
+/// (including edges connecting two sync nodes, while skipping dashed, self-loop,
+/// and non-blocking dataflow edges).
 SyncNodeLinks sync_node_links(const tdg::Graph &graph, std::string_view node_id)
 {
     SyncNodeLinks links;
     for (const tdg::EdgeSpec &edge : graph.edges)
     {
-        if (edge.target == node_id && !is_sync_node_id(graph, edge.source))
+        if (edge.is_dashed() || edge.is_self_loop() || edge.is_non_blocking_dataflow())
+        {
+            continue;
+        }
+        if (edge.target == node_id)
         {
             links.inputs.push_back(edge.source);
         }
-        if (edge.source == node_id && !is_sync_node_id(graph, edge.target))
+        if (edge.source == node_id)
         {
             links.outputs.push_back(edge.target);
         }
@@ -218,10 +267,6 @@ void populate_allocation_diagnostics_result(Diagnostics &diagnostics, const veri
 
 void populate_analysis_diagnostics_result(Diagnostics &diagnostics, const verify::AnalysisWorkflowResult &result)
 {
-    if (!result.report.has_value())
-    {
-        return;
-    }
     diagnostics.set_result_json(build_analysis_diagnostics_result_json(result).dump());
 }
 
@@ -254,12 +299,19 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
     {
         out << ", preemption_cost " << graph.platform.preemption_cost;
     }
-    if (graph.platform.has_overrun_policy || graph.platform.queue_depth.has_value())
+    if (graph.platform.task_place_capacity > 1)
+    {
+        out << ", task_place_capacity " << graph.platform.task_place_capacity;
+    }
+    if (graph.platform.has_overrun_policy || graph.platform.queue_depth.has_value() ||
+        graph.platform.task_place_capacity > 1)
     {
         const tdg::OverrunPolicy display_overrun =
             graph.platform.has_overrun_policy
                 ? graph.platform.overrun_policy
-                : (graph.platform.queue_depth.value_or(1) > 1 ? tdg::OverrunPolicy::Queue : tdg::OverrunPolicy::Drop);
+                : ((graph.platform.queue_depth.value_or(1) > 1 || graph.platform.task_place_capacity > 1)
+                       ? tdg::OverrunPolicy::Queue
+                       : tdg::OverrunPolicy::Drop);
         out << ", overrun " << tdg::to_string(display_overrun);
         if (graph.platform.queue_depth.has_value())
         {
@@ -395,10 +447,28 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         {
             out << ", preemption_cost=" << eff_pcost;
         }
+        if (task->overrun_policy.has_value() || task->queue_depth.has_value())
+        {
+            const tdg::OverrunPolicy task_overrun = graph.effective_overrun_policy(*task);
+            out << ", overrun=" << tdg::to_string(task_overrun);
+            if (task->queue_depth.has_value())
+            {
+                out << "(depth=" << *task->queue_depth << ")";
+            }
+            else if (task_overrun == tdg::OverrunPolicy::Queue)
+            {
+                out << "(depth=" << graph.effective_place_capacity(*task) << ")";
+            }
+        }
         out << "\n";
         if (task->deadline > 0)
         {
             out << "    deadline " << task->deadline << " (relative to release)\n";
+        }
+        else if (per != nullptr && per->period > 0)
+        {
+            out << "    deadline " << per->period << " (implicit = " << (per->sporadic ? "min_inter_arrival" : "period")
+                << ", relative to release)\n";
         }
         if (task->max_response_jitter.has_value())
         {
@@ -437,15 +507,29 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
                 }
                 desc += is_started(task->id) ? "; the start binding adds t=0)" : ")";
             }
-            else if (periodic->offset > 0)
+            else if (periodic->offset > 0 || periodic->jitter > 0)
             {
-                desc += " (offset " + std::to_string(periodic->offset) + ")";
+                desc += " (";
+                if (periodic->offset > 0)
+                {
+                    desc += "offset " + std::to_string(periodic->offset);
+                    if (periodic->jitter > 0)
+                    {
+                        desc += ", ";
+                    }
+                }
+                if (periodic->jitter > 0)
+                {
+                    desc += "jitter [0, " + std::to_string(periodic->jitter) + "]";
+                }
+                desc += ")";
             }
             sources.push_back(std::move(desc));
         }
         for (const tdg::EdgeSpec &edge : graph.edges)
         {
-            if (edge.target != task->id || edge.source == task->id || edge.is_non_blocking_dataflow())
+            if (edge.is_dashed() || edge.target != task->id || edge.source == task->id ||
+                edge.is_non_blocking_dataflow())
             {
                 continue;
             }
@@ -482,23 +566,38 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
 
     for (const tdg::EdgeSpec &edge : graph.edges)
     {
-        if (is_sync_node_id(graph, edge.source) || is_sync_node_id(graph, edge.target))
+        if (edge.is_dashed())
         {
-            const std::string node = is_sync_node_id(graph, edge.source) ? edge.source : edge.target;
-            if (!reported_sync.insert(node).second)
+            continue;
+        }
+        const bool src_sync = is_sync_node_id(graph, edge.source);
+        const bool dst_sync = is_sync_node_id(graph, edge.target);
+        if (src_sync || dst_sync)
+        {
+            const auto emit_sync = [&](const std::string &node) {
+                if (!reported_sync.insert(node).second)
+                {
+                    return;
+                }
+                const SyncNodeLinks links = sync_node_links(graph, node);
+                if (is_fork_node_id(graph, node))
+                {
+                    out << "  {" << join_strings(links.inputs, ", ") << "} -> {" << join_strings(links.outputs, ", ")
+                        << "}: AND fork (" << node << "): every target is released when the source completes\n";
+                }
+                else
+                {
+                    out << "  {" << join_strings(links.inputs, ", ") << "} -> {" << join_strings(links.outputs, ", ")
+                        << "}: AND join (" << node << "): the target waits for every source\n";
+                }
+            };
+            if (src_sync)
             {
-                continue;
+                emit_sync(edge.source);
             }
-            const SyncNodeLinks links = sync_node_links(graph, node);
-            if (is_fork_node_id(graph, node))
+            if (dst_sync)
             {
-                out << "  {" << join_strings(links.inputs, ", ") << "} -> {" << join_strings(links.outputs, ", ")
-                    << "}: AND fork (" << node << "): every target is released when the source completes\n";
-            }
-            else
-            {
-                out << "  {" << join_strings(links.inputs, ", ") << "} -> {" << join_strings(links.outputs, ", ")
-                    << "}: AND join (" << node << "): the target waits for every source\n";
+                emit_sync(edge.target);
             }
             continue;
         }
@@ -590,7 +689,7 @@ std::string format_tdg_description(const tdg::Graph &graph, const Diagnostics &v
         {
             const tdg::TaskSpec *dst_task = graph.find_task(target);
             const bool has_channel_input = std::any_of(graph.edges.begin(), graph.edges.end(), [&](const tdg::EdgeSpec &e) {
-                return e.target == target && e.kind == tdg::EdgeKind::Channel;
+                return !e.is_dashed() && !e.is_self_loop() && e.target == target && e.kind == tdg::EdgeKind::Channel;
             });
             if (dst_task != nullptr && (dst_task->join_policy == tdg::JoinPolicy::And || has_channel_input))
             {

@@ -1,3 +1,23 @@
+// ============================================================================
+// Module: cli/commands.cpp
+// Role:   CLI11 subcommand implementations (`analyze`/`tdg`, `check`,
+//         `inspect`/`describe`, `allocate`, `explain`) bridging CLI flags to
+//         `io/` readers/writers and `verify/` workflows.
+// Invariants:
+//   - Benchmark exit-code contract (`benchmarks/_common/runner.py`): when
+//     neither `--diagnostics` nor `--diagnostics-file` is passed, `ptpn analyze`
+//     returns exit code 0 after successfully completing analysis and writing
+//     requested exports (even when the model is unschedulable or deadlocks).
+//     Under diagnostics mode, exit codes follow `Diagnostics::exit_code()`.
+//   - Stream hygiene: human-readable stdout output in `inspect` and `explain`
+//     is suppressed ONLY when `diagnostics_stdout()` is true (`--diagnostics
+//     json`), never merely when `--diagnostics-file` is specified.
+//   - Flag conflicts (`--max-suspension-task` vs `--suspension-observer` on
+//     different tasks; `--no-analysis` combined with analysis-requiring flags)
+//     fail closed with `E-UNS-001` in diagnostics mode or exit code 1 in plain
+//     CLI mode rather than silently ignoring user flags.
+// ============================================================================
+
 #include "cli/commands.h"
 
 #include <algorithm>
@@ -156,9 +176,10 @@ class AnalyzeCommand final : public CommandHandler
         app_->add_option("--suspension-observer", suspension_observer_task_,
                          "Track passive post-service suspension clock for a target task in the DBM");
         app_->add_option("--lp-budget", lp_query_budget_, "Maximum path-LP queries per window/episode analysis");
-        app_->add_option("--recovery-cost", recovery_cost_,
-                         "Fixed preemptible recovery service cost delta per true preemption resumption")
-            ->check(CLI::NonNegativeNumber);
+        recovery_cost_opt_ =
+            app_->add_option("--recovery-cost", recovery_cost_,
+                             "Fixed preemptible recovery service cost delta per true preemption resumption")
+                ->check(CLI::NonNegativeNumber);
         app_->add_option("--horizon", time_horizon_, "WCRT time horizon bound")->check(CLI::NonNegativeNumber);
         tie_opt_ = app_->add_option("--tie", tie_mode_, "Equal-priority tie handling: fifo or arbitrary")
                        ->check(CLI::IsMember({"fifo", "arbitrary"}));
@@ -222,6 +243,80 @@ class AnalyzeCommand final : public CommandHandler
 
     int execute(Diagnostics *diagnostics) override
     {
+        if (!max_suspension_task_.empty() && !suspension_observer_task_.empty() &&
+            max_suspension_task_ != suspension_observer_task_)
+        {
+            const std::string msg = "conflicting target tasks: --max-suspension-task ('" + max_suspension_task_ +
+                                    "') differs from --suspension-observer ('" + suspension_observer_task_ + "')";
+            if (diagnostics != nullptr)
+            {
+                diagnostics->add("E-UNS-001", msg, "option:max-suspension-task", std::nullopt,
+                                 "specify the same task for both options or omit one of them");
+                return diagnostics->exit_code();
+            }
+            std::cerr << "ERROR: " << msg << '\n';
+            return 1;
+        }
+
+        if (skip_analysis_)
+        {
+            std::vector<std::string> conflicts;
+            if (!export_scg_.empty())
+            {
+                conflicts.push_back("--export-scg");
+            }
+            if (!export_metrics_.empty())
+            {
+                conflicts.push_back("--export-metrics");
+            }
+            if (!export_report_.empty())
+            {
+                conflicts.push_back("--export-report");
+            }
+            if (!export_telemetry_.empty())
+            {
+                conflicts.push_back("--export-telemetry");
+            }
+            if (certify_periodic_)
+            {
+                conflicts.push_back("--certify-periodic");
+            }
+            if (!priority_wcrt_task_.empty())
+            {
+                conflicts.push_back("--priority-wcrt");
+            }
+            if (!response_dominance_task_.empty())
+            {
+                conflicts.push_back("--response-dominance");
+            }
+            if (!ablate_target_task_.empty())
+            {
+                conflicts.push_back("--ablate-target-task");
+            }
+            if (!conflicts.empty())
+            {
+                std::string joined;
+                for (const std::string &flag : conflicts)
+                {
+                    if (!joined.empty())
+                    {
+                        joined += ", ";
+                    }
+                    joined += flag;
+                }
+                const std::string msg =
+                    "--no-analysis cannot be combined with analysis-requiring option(s): " + joined;
+                if (diagnostics != nullptr)
+                {
+                    diagnostics->add("E-UNS-001", msg, "option:no-analysis", std::nullopt,
+                                     "remove --no-analysis or drop the analysis-requiring export/mode options");
+                    return diagnostics->exit_code();
+                }
+                std::cerr << "ERROR: " << msg << '\n';
+                return 1;
+            }
+        }
+
         Diagnostics report_diagnostics;
         Diagnostics *effective_diag =
             diagnostics != nullptr ? diagnostics : (!export_report_.empty() ? &report_diagnostics : nullptr);
@@ -251,20 +346,26 @@ class AnalyzeCommand final : public CommandHandler
             return emit_write_failure(diagnostics, "WCET JSON", export_wcet_);
         }
 
-        const bool force_analysis = !export_scg_.empty() || !export_metrics_.empty() || !export_report_.empty() ||
-                                    !export_telemetry_.empty() || certify_periodic_;
-        const bool run_analysis = force_analysis || !skip_analysis_;
+        const bool run_analysis = !skip_analysis_;
         const bool need_ptpn = run_analysis || !export_ptpn_.empty();
         if (!need_ptpn)
         {
-            return diagnostics != nullptr ? diagnostics->exit_code() : 0;
+            if (diagnostics != nullptr)
+            {
+                diagnostics->set_result_json(io::build_skipped_analysis_diagnostics_result_json(graph).dump());
+                return diagnostics->exit_code();
+            }
+            return 0;
         }
 
         verify::AnalysisOptions opts;
         opts.run_analysis = run_analysis;
+        opts.check_max_suspension = check_max_suspension_ || max_suspension_threshold_.has_value() ||
+                                    !max_suspension_task_.empty() || !suspension_observer_task_.empty();
         opts.compute_metrics = !export_metrics_.empty() || !export_report_.empty() || !export_telemetry_.empty() ||
                                diagnostics != nullptr || !priority_wcrt_task_.empty() ||
-                               !response_dominance_task_.empty() || !ablate_target_task_.empty() || certify_periodic_;
+                               !response_dominance_task_.empty() || !ablate_target_task_.empty() ||
+                               certify_periodic_ || opts.check_max_suspension;
         opts.build_scg_graph = !export_scg_.empty();
         opts.canonicalization = parse_canonicalization_flag(canonicalization_);
         opts.reduction = parse_reduction_flag(reduction_);
@@ -272,13 +373,12 @@ class AnalyzeCommand final : public CommandHandler
         opts.tie_mode_explicit = (tie_opt_ != nullptr && tie_opt_->count() > 0);
         opts.extrapolation = extrapolation_;
         opts.project_suspension_clocks = !keep_suspension_clocks_;
-        opts.check_max_suspension = check_max_suspension_ || max_suspension_threshold_.has_value() ||
-                                    !max_suspension_task_.empty() || !suspension_observer_task_.empty();
         opts.max_suspension_threshold = max_suspension_threshold_;
         opts.max_suspension_task = max_suspension_task_;
         opts.suspension_observer_task = suspension_observer_task_;
         opts.lp_query_budget = lp_query_budget_;
         opts.recovery_cost = recovery_cost_;
+        opts.recovery_cost_explicit = (recovery_cost_opt_ != nullptr && recovery_cost_opt_->count() > 0);
         opts.completion_observation = !no_exact_wcrt_;
         opts.stop_on_miss = stop_on_miss_;
         opts.certify_periodic = certify_periodic_;
@@ -373,9 +473,23 @@ class AnalyzeCommand final : public CommandHandler
 
         if (diagnostics != nullptr)
         {
-            io::populate_analysis_diagnostics_result(*diagnostics, result);
+            if (result.report.has_value())
+            {
+                io::populate_analysis_diagnostics_result(*diagnostics, result);
+            }
+            else
+            {
+                // Under `--no-analysis --export-ptpn --diagnostics json`, populate the
+                // skipped-analysis payload directly because `populate_analysis_diagnostics_result`
+                // in `io/json_writers.cpp` currently returns early when `report` is empty.
+                diagnostics->set_result_json(io::build_analysis_diagnostics_result_json(result).dump());
+            }
             return diagnostics->exit_code();
         }
+        // Benchmark & CLI contract (verified against benchmarks/_common/runner.py):
+        // When `--diagnostics` / `--diagnostics-file` is NOT passed, `ptpn analyze`
+        // returns exit code 0 after successfully completing analysis and writing
+        // requested exports, even for unschedulable or deadlocking models.
         return 0;
     }
 
@@ -396,6 +510,7 @@ class AnalyzeCommand final : public CommandHandler
     std::string suspension_observer_task_;
     std::size_t lp_query_budget_ = 4096;
     int recovery_cost_ = 0;
+    CLI::Option *recovery_cost_opt_ = nullptr;
     std::optional<int> time_horizon_;
     std::string tie_mode_ = "fifo";
     CLI::Option *tie_opt_ = nullptr;
@@ -475,10 +590,19 @@ class CheckCommand final : public CommandHandler
             return collector.exit_code();
         }
 
-        tdg::validate_graph(loaded.value(), /*allow_pending_time=*/true, &collector);
+        const tdg::ValidationResult validation =
+            tdg::validate_graph(loaded.value(), /*allow_pending_time=*/true, &collector);
+        if (!validation.success && collector.ok())
+        {
+            const std::string msg = !validation.errors.empty()
+                                        ? validation.errors.front()
+                                        : "TDG validation failed without emitting a structured diagnostic";
+            collector.add("E-VAL-033", msg, "system:validation", std::nullopt,
+                          "check every model field and structural constraint");
+        }
         const std::size_t task_count = loaded.value().tasks().size();
         const std::size_t edge_count = loaded.value().edges.size();
-        const bool ok = collector.ok();
+        const bool ok = validation.success && collector.ok();
         if (ok)
         {
             io::populate_check_diagnostics_result(collector, loaded.value());
@@ -580,6 +704,10 @@ class InspectCommand final : public CommandHandler
             if (collector.exit_code() != 0)
             {
                 return collector.exit_code();
+            }
+            if (diagnostics_stdout())
+            {
+                return 0;
             }
         }
         std::cout << text;
@@ -683,6 +811,14 @@ class AllocateCommand final : public CommandHandler
 
         if (diagnostics != nullptr)
         {
+            if (report.feasible_count == 0 || !report.best.has_value())
+            {
+                const std::string msg =
+                    !report.reason.empty() ? report.reason : "no feasible core allocation found";
+                diagnostics->add("R-ANA-008", msg, "system:allocation", std::nullopt,
+                                 "widen task allowed_cores, relax deadlines or constraints, increase "
+                                 "--max-candidates/--candidate-max-states, or certify task WCETs");
+            }
             io::populate_allocation_diagnostics_result(*diagnostics, report);
         }
 
@@ -781,7 +917,10 @@ class ExplainCommand final : public CommandHandler
             if (diagnostics != nullptr)
             {
                 io::populate_explain_diagnostics_result(*diagnostics, catalog);
-                return diagnostics->exit_code();
+                if (diagnostics_stdout())
+                {
+                    return diagnostics->exit_code();
+                }
             }
             std::ostringstream listing;
             std::string group;
@@ -796,7 +935,7 @@ class ExplainCommand final : public CommandHandler
                         << shorten_text(info.trigger, 78) << "\n";
             }
             std::cout << "diagnostic codes; 'ptpn explain CODE' for details\n" << listing.str();
-            return 0;
+            return diagnostics != nullptr ? diagnostics->exit_code() : 0;
         }
 
         std::vector<DiagnosticCodeInfo> entries;
@@ -838,13 +977,16 @@ class ExplainCommand final : public CommandHandler
         if (diagnostics != nullptr)
         {
             io::populate_explain_diagnostics_result(*diagnostics, entries);
-            return diagnostics->exit_code();
+            if (diagnostics_stdout())
+            {
+                return diagnostics->exit_code();
+            }
         }
         for (const auto &info : entries)
         {
             std::cout << detail_text(info);
         }
-        return 0;
+        return diagnostics != nullptr ? diagnostics->exit_code() : 0;
     }
 
   private:

@@ -1,3 +1,23 @@
+// ============================================================================
+// Module: io/static_analysis_json.h
+// Role:   Unified structured JSON builders and nlohmann ADL hooks for all
+//         analysis outputs (`ptpn.static-analysis` v1, metrics, telemetry,
+//         WCET, allocation, and `ptpn-diagnostics` v1 envelopes).
+// Invariants:
+//   - All four analysis JSON builders (`build_static_analysis_report_json`,
+//     `build_metrics_json`, `build_telemetry_json`, and
+//     `build_analysis_diagnostics_result_json`) agree on `truncated`,
+//     `schedulable` (`null` when `Unknown`), `wcrt_lb_valid` gating,
+//     deadlock reporting (`!deadlock_states.empty()`), and `counterexample`
+//     classification.
+//   - Unobserved tasks/chains emit `null` for response-time metrics rather
+//     than synthetic `0`, while `wcrt_infinite` distinguishes unbounded WCRT
+//     from unobserved `null`.
+// Boundaries:
+//   - Pure read-only serialization of domain structs; never mutates reports
+//     or performs analysis.
+// ============================================================================
+
 #ifndef PTPN_IO_STATIC_ANALYSIS_JSON_H
 #define PTPN_IO_STATIC_ANALYSIS_JSON_H
 
@@ -96,6 +116,7 @@ bool write_static_analysis_json(const verify::AnalysisWorkflowResult &result, co
 [[nodiscard]] OrderedJson build_inspect_diagnostics_result_json(std::string_view description);
 [[nodiscard]] OrderedJson build_explain_diagnostics_result_json(std::span<const DiagnosticCodeInfo> codes);
 [[nodiscard]] OrderedJson build_allocation_diagnostics_result_json(const verify::AllocationReport &report);
+[[nodiscard]] OrderedJson build_skipped_analysis_diagnostics_result_json(const tdg::Graph &graph);
 [[nodiscard]] OrderedJson build_analysis_diagnostics_result_json(const verify::AnalysisWorkflowResult &result);
 [[nodiscard]] OrderedJson build_diagnostics_envelope_json(const Diagnostics &diagnostics);
 

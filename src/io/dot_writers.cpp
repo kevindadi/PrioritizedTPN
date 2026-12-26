@@ -1,8 +1,27 @@
+// ============================================================================
+// Module: io/dot_writers.cpp
+// Role:   Graphviz DOT and debug dump formatters for lowered P-TPN nets and
+//         symbolic State-Class Graphs (ZoneGraph / StateClass).
+// Invariants:
+//   - P-TPN DOT nodes use disjoint index IDs (`p_<idx>`, `t_<idx>`) with
+//     human-readable names in `[label="..."]` so equally named places and
+//     transitions never collide, while retaining `shape="circle"`/`shape="box"`
+//     and `->` syntax expected by benchmark counters.
+//   - SCG DBM zone rendering handles unbounded negative `ClockKind::Laxity`
+//     lower bounds as `-∞` (without clamping to `0`), bounds-checks every loop
+//     against `min(zone.size(), clock_vars.size())`, and computes implied
+//     difference bounds in 64-bit signed arithmetic to prevent overflow.
+//   - SCG edge labels assemble real `'\n'` line breaks prior to
+//     `escape_dot_string`, avoiding double-escaped literal `\\n` output.
+// ============================================================================
+
 #include "io/dot_writers.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <unordered_set>
 
@@ -86,10 +105,22 @@ std::string format_transition_label(const petri::Transition &tr)
 {
     std::string label = tr.name;
     label += "\n(core=" + std::to_string(tr.core) + ", π=" + std::to_string(tr.priority) + ")";
-    label += "\nI=[" + std::string(tr.time_interval.left_open ? "(" : "[") +
+    label += "\nI=" + std::string(tr.time_interval.left_open ? "(" : "[") +
              format_int_or_infinity(tr.time_interval.earliest) + ", " +
              format_int_or_infinity(tr.time_interval.latest) + std::string(tr.time_interval.right_open ? ")" : "]");
     return label;
+}
+
+/// Returns a guaranteed-disjoint Graphviz DOT node ID for place index `idx`.
+std::string place_dot_id(std::size_t idx)
+{
+    return "p_" + std::to_string(idx);
+}
+
+/// Returns a guaranteed-disjoint Graphviz DOT node ID for transition index `idx`.
+std::string transition_dot_id(std::size_t idx)
+{
+    return "t_" + std::to_string(idx);
 }
 
 std::string clock_label(const engine::ClockVar &var)
@@ -212,50 +243,74 @@ std::string format_named_dbm(const engine::StateClass &state)
     return oss.str();
 }
 
+/// Renders human-readable unary and irredundant pairwise DBM zone inequalities.
+/// Signed `ClockKind::Laxity` clocks with `D[0, i] == INF_TIME` remain
+/// unbounded below (`-∞`) rather than clamping to `0`, and implied difference
+/// bounds `upper_i - lower_j` are evaluated in 64-bit signed arithmetic.
 std::vector<std::string> format_zone_constraints(const engine::StateClass &state, bool html)
 {
     std::vector<std::string> lines;
-    const std::size_t n = state.zone.size();
-    if (n <= 1)
+    const std::size_t limit = std::min(state.zone.size(), state.clock_vars.size());
+    if (limit <= 1)
     {
         return lines;
     }
 
+    const std::string lt = html ? "&lt;" : "<";
     const std::string le = html ? "&le;" : "<=";
     const std::string ge = html ? "&ge;" : ">=";
     const std::string minus = html ? "&minus;" : "-";
     auto clock_name = [&](std::size_t i) { return clock_label(state.clock_vars[i]); };
-    auto lower_bound = [&](std::size_t i) {
+    auto lower_bound = [&](std::size_t i) -> std::optional<std::int64_t> {
         const int raw = state.zone.get_constraint(0, i);
+        if (state.clock_vars[i].kind == engine::ClockKind::Laxity)
+        {
+            if (raw == engine::INF_TIME)
+            {
+                return std::nullopt;
+            }
+            return -static_cast<std::int64_t>(raw);
+        }
         if (raw == engine::INF_TIME)
         {
-            return 0;
+            return std::int64_t{0};
         }
-        return state.clock_vars[i].kind == engine::ClockKind::Laxity ? -raw : std::max(0, -raw);
+        return std::max<std::int64_t>(0, -static_cast<std::int64_t>(raw));
     };
 
-    for (std::size_t i = 1; i < n && i < state.clock_vars.size(); ++i)
+    for (std::size_t i = 1; i < limit; ++i)
     {
         const int upper = state.zone.get_constraint(i, 0);
-        const int lower = lower_bound(i);
+        const std::optional<std::int64_t> lower = lower_bound(i);
         const std::string name = clock_name(i);
-        if (upper != engine::INF_TIME && upper == lower)
+        if (!lower.has_value())
+        {
+            if (upper == engine::INF_TIME)
+            {
+                lines.push_back("-∞ " + lt + " " + name + " " + lt + " +∞");
+            }
+            else
+            {
+                lines.push_back("-∞ " + lt + " " + name + " " + le + " " + std::to_string(upper));
+            }
+        }
+        else if (upper != engine::INF_TIME && static_cast<std::int64_t>(upper) == *lower)
         {
             lines.push_back(name + " = " + std::to_string(upper));
         }
         else if (upper == engine::INF_TIME)
         {
-            lines.push_back(name + " " + ge + " " + std::to_string(lower));
+            lines.push_back(name + " " + ge + " " + std::to_string(*lower));
         }
         else
         {
-            lines.push_back(std::to_string(lower) + " " + le + " " + name + " " + le + " " + std::to_string(upper));
+            lines.push_back(std::to_string(*lower) + " " + le + " " + name + " " + le + " " + std::to_string(upper));
         }
     }
 
-    for (std::size_t i = 1; i < n; ++i)
+    for (std::size_t i = 1; i < limit; ++i)
     {
-        for (std::size_t j = 1; j < n; ++j)
+        for (std::size_t j = 1; j < limit; ++j)
         {
             if (i == j)
             {
@@ -267,11 +322,14 @@ std::vector<std::string> format_zone_constraints(const engine::StateClass &state
                 continue;
             }
             const int upper_i = state.zone.get_constraint(i, 0);
-            const int lower_j = lower_bound(j);
-            const int implied = upper_i == engine::INF_TIME ? engine::INF_TIME : upper_i - lower_j;
-            if (implied != engine::INF_TIME && dij >= implied)
+            const std::optional<std::int64_t> lower_j = lower_bound(j);
+            if (upper_i != engine::INF_TIME && lower_j.has_value())
             {
-                continue;
+                const std::int64_t implied = static_cast<std::int64_t>(upper_i) - *lower_j;
+                if (static_cast<std::int64_t>(dij) >= implied)
+                {
+                    continue;
+                }
             }
             lines.push_back(clock_name(i) + " " + minus + " " + clock_name(j) + " " + le + " " + std::to_string(dij));
         }
@@ -399,7 +457,7 @@ std::string format_ptpn_dot(const petri::Net &net, const lower::LoweringTrace *t
             kind == PlaceKind::CpuResource ? "#dbeafe" : (kind == PlaceKind::LockResource ? "#fef3c7" : "#ffffff");
         const char *color =
             kind == PlaceKind::CpuResource ? "#2563eb" : (kind == PlaceKind::LockResource ? "#d97706" : "#374151");
-        out << quote_dot_string(place.name) << " ["
+        out << place_dot_id(p) << " ["
             << "label=" << quote_dot_string(format_place_label(place, tokens, kind))
             << ", shape=\"circle\", style=\"filled,rounded\", fillcolor=" << quote_dot_string(fill)
             << ", color=" << quote_dot_string(color) << ", fontcolor=\"#111827\", penwidth=\"1.4\"];\n";
@@ -411,7 +469,7 @@ std::string format_ptpn_dot(const petri::Net &net, const lower::LoweringTrace *t
         const bool imm = is_immediate(tr) && should_show_scheduling_meta(tr);
         const char *fill = tr.suspendable ? "#fce7f3" : (imm ? "#fde68a" : "#e5e7eb");
         const char *color = tr.suspendable ? "#be185d" : (imm ? "#d97706" : "#6b7280");
-        out << quote_dot_string(tr.name) << " ["
+        out << transition_dot_id(t) << " ["
             << "label=" << quote_dot_string(format_transition_label(tr))
             << ", shape=\"box\", style=\"filled,rounded\", fillcolor=" << quote_dot_string(fill)
             << ", color=" << quote_dot_string(color)
@@ -420,16 +478,16 @@ std::string format_ptpn_dot(const petri::Net &net, const lower::LoweringTrace *t
 
     for (std::size_t t = 0; t < net.num_transitions(); ++t)
     {
-        const std::string &tname = net.transition(TransitionId{t}).name;
+        const std::string tid = transition_dot_id(t);
         for (const auto &arc : net.pre_arcs(TransitionId{t}))
         {
-            out << quote_dot_string(net.place(arc.place).name) << " -> " << quote_dot_string(tname)
+            out << place_dot_id(arc.place.index()) << " -> " << tid
                 << " [label=" << quote_dot_string(arc.weight > 1 ? std::to_string(arc.weight) : "")
                 << ", color=\"#9ca3af\", penwidth=" << quote_dot_string(arc.weight > 1 ? "1.6" : "1.0") << "];\n";
         }
         for (const auto &arc : net.post_arcs(TransitionId{t}))
         {
-            out << quote_dot_string(tname) << " -> " << quote_dot_string(net.place(arc.place).name)
+            out << tid << " -> " << place_dot_id(arc.place.index())
                 << " [label=" << quote_dot_string(arc.weight > 1 ? std::to_string(arc.weight) : "")
                 << ", color=\"#9ca3af\", penwidth=" << quote_dot_string(arc.weight > 1 ? "1.6" : "1.0") << "];\n";
         }
@@ -517,7 +575,7 @@ std::string format_scg_dot(const engine::ZoneGraph &graph, const petri::Net &net
                                       (edge.dwell_max == engine::INF_TIME ? "inf" : std::to_string(edge.dwell_max)) +
                                       "]";
             const std::string label = format_transition_short(net, static_cast<std::size_t>(edge.transition_id)) +
-                                      "\\n@" + window + " dwell=" + dwell;
+                                      "\n@" + window + " dwell=" + dwell;
             out << "  s" << src_id << " -> s" << tgt_id << " [label=\"" << escape_dot_string(label) << "\"];\n";
         }
     }

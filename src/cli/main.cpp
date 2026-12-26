@@ -1,8 +1,27 @@
+// ============================================================================
+// Module: cli/main.cpp
+// Role:   CLI entry point for the `ptpn` executable. Dispatches parsed CLI11
+//         subcommands, manages stdout/stderr stream hygiene, and emits the
+//         versioned `ptpn-diagnostics` JSON envelope when requested.
+// Invariants:
+//   - `std::cout` is redirected to `std::cerr` ONLY when `diagnostics_stdout()`
+//     is true (`--diagnostics json`), preserving normal stdout output when
+//     only `--diagnostics-file PATH` is passed.
+//   - Uncaught `std::exception` / unknown exceptions never leak uncaught out
+//     of `main()`; in diagnostics mode they record `E-INT-001` into the JSON
+//     envelope and return exit code 1.
+//   - In diagnostics mode, any nonzero subcommand return code with an empty/ok
+//     diagnostics collector synthesizes a fallback `E-INT-001` diagnostic so
+//     envelope `ok`/`exit_code` never contradict the process exit code.
+// ============================================================================
+
+#include <exception>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
+#include <string>
 #include <vector>
 
 #include <CLI/CLI.hpp>
@@ -13,6 +32,38 @@
 
 namespace
 {
+
+class ScopedCoutRedirect
+{
+  public:
+    explicit ScopedCoutRedirect(bool enable) noexcept
+    {
+        if (enable)
+        {
+            saved_ = std::cout.rdbuf(std::cerr.rdbuf());
+        }
+    }
+
+    ~ScopedCoutRedirect()
+    {
+        restore();
+    }
+
+    void restore() noexcept
+    {
+        if (saved_ != nullptr)
+        {
+            std::cout.rdbuf(saved_);
+            saved_ = nullptr;
+        }
+    }
+
+    ScopedCoutRedirect(const ScopedCoutRedirect &) = delete;
+    ScopedCoutRedirect &operator=(const ScopedCoutRedirect &) = delete;
+
+  private:
+    std::streambuf *saved_ = nullptr;
+};
 
 void configure_logging(bool debug_mode, bool stderr_sink)
 {
@@ -81,25 +132,53 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    configure_logging(active->debug_mode(), active->diagnostics_engaged() || active->logs_to_stderr());
+    const bool to_stdout = active->diagnostics_stdout();
+    configure_logging(active->debug_mode(), to_stdout || active->logs_to_stderr());
 
     if (active->diagnostics_engaged())
     {
         ptpn::Diagnostics diagnostics;
-        std::streambuf *saved_cout = std::cout.rdbuf(std::cerr.rdbuf());
         int rc = 1;
-        try
         {
-            rc = active->execute(&diagnostics);
+            ScopedCoutRedirect redirect(to_stdout);
+            try
+            {
+                rc = active->execute(&diagnostics);
+            }
+            catch (const std::exception &ex)
+            {
+                diagnostics.add("E-INT-001", std::string("uncaught exception: ") + ex.what(), "system:internal",
+                                std::nullopt, "report this as an internal error");
+                rc = 1;
+            }
+            catch (...)
+            {
+                diagnostics.add("E-INT-001", "unknown uncaught exception", "system:internal", std::nullopt,
+                                "report this as an internal error");
+                rc = 1;
+            }
         }
-        catch (...)
+        if (rc != 0 && diagnostics.exit_code() == 0)
         {
-            std::cout.rdbuf(saved_cout);
-            throw;
+            diagnostics.add("E-INT-001",
+                            "command failed with exit code " + std::to_string(rc) + " without a diagnostic",
+                            "system:internal", std::nullopt, "report this failure; it has no specific diagnostic");
         }
-        std::cout.rdbuf(saved_cout);
-        return emit_diagnostics_envelope(diagnostics, active->diagnostics_stdout(), active->diagnostics_file(), rc);
+        return emit_diagnostics_envelope(diagnostics, to_stdout, active->diagnostics_file(), rc);
     }
 
-    return active->execute(nullptr);
+    try
+    {
+        return active->execute(nullptr);
+    }
+    catch (const std::exception &ex)
+    {
+        std::cerr << "ERROR: E-INT-001: uncaught exception: " << ex.what() << '\n';
+        return 1;
+    }
+    catch (...)
+    {
+        std::cerr << "ERROR: E-INT-001: unknown uncaught exception\n";
+        return 1;
+    }
 }

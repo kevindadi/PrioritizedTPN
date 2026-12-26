@@ -1,7 +1,25 @@
+// ============================================================================
+// Module: io/tdg_json_reader.cpp
+// Role:   Parses TDG JSON documents into `tdg::Graph`, enforcing strict field
+//         types, alias consistency, misplaced-field rejection, numeric edge
+//         label/delay agreement, and pre-override scheduling policy validation.
+// Invariants:
+//   - Every schema/type violation emits `E-VAL-033`; syntax errors emit
+//     `E-SYN-001` with byte-accurate line/column; open failures emit `E-SYN-002`.
+//   - `try_parse_numeric_interval_label` mirrors `lower/lower.cpp`'s
+//     `parse_edge_interval` (single-value `[5]`, `inf`/`infinity`, and open
+//     endpoints `(` / `)` projected to effective closed-integer bounds
+//     `[e + 1, l - 1]` in 64-bit arithmetic).
+//   - Raw `policy`, `core_policies`, and `cores[].policy` are validated before
+//     `options.policy_override` replaces/clears them.
+// ============================================================================
+
 #include "io/tdg_json_reader.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -9,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "common/ids.h"
 #include "model/tdg/validate.h"
@@ -123,42 +142,165 @@ bool parse_core_id_key(std::string_view key, int &out)
     return true;
 }
 
-bool try_parse_numeric_interval_label(std::string_view label, int &lo, int &hi)
+/// Parsed numeric interval edge label aligned with `lower.cpp::parse_edge_interval`.
+struct ParsedIntervalLabel
+{
+    std::int64_t eff_lo = 0;
+    std::int64_t eff_hi = 0;
+    bool lo_inf = false;
+    bool hi_inf = false;
+};
+
+/// Parses a single interval endpoint token: signed 64-bit decimal integer or
+/// infinity marker (`inf`, `+inf`, `infinity`, `+infinity`, `∞`, `*`).
+bool parse_interval_bound(std::string_view token, std::int64_t &out, bool &is_inf)
+{
+    while (!token.empty() && (token.front() == ' ' || token.front() == '\t' || token.front() == '\r' ||
+                              token.front() == '\n'))
+    {
+        token.remove_prefix(1);
+    }
+    while (!token.empty() &&
+           (token.back() == ' ' || token.back() == '\t' || token.back() == '\r' || token.back() == '\n'))
+    {
+        token.remove_suffix(1);
+    }
+    if (token.empty())
+    {
+        return false;
+    }
+    if (token == "∞" || token == "*")
+    {
+        is_inf = true;
+        out = 0;
+        return true;
+    }
+    std::string lower;
+    lower.reserve(token.size());
+    for (unsigned char ch : token)
+    {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (lower == "inf" || lower == "+inf" || lower == "infinity" || lower == "+infinity")
+    {
+        is_inf = true;
+        out = 0;
+        return true;
+    }
+
+    bool neg = false;
+    std::size_t pos = 0;
+    if (token[0] == '-' || token[0] == '+')
+    {
+        neg = (token[0] == '-');
+        pos = 1;
+    }
+    if (pos >= token.size())
+    {
+        return false;
+    }
+    // Bound magnitude well within int64_t so open-endpoint +/-1 never overflows.
+    constexpr std::uint64_t kMaxMag = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() / 2);
+    std::uint64_t acc = 0;
+    for (std::size_t i = pos; i < token.size(); ++i)
+    {
+        const char ch = token[i];
+        if (ch < '0' || ch > '9')
+        {
+            return false;
+        }
+        if (acc > (kMaxMag - static_cast<std::uint64_t>(ch - '0')) / 10ULL)
+        {
+            return false;
+        }
+        acc = acc * 10ULL + static_cast<std::uint64_t>(ch - '0');
+    }
+    is_inf = false;
+    out = neg ? -static_cast<std::int64_t>(acc) : static_cast<std::int64_t>(acc);
+    return true;
+}
+
+/// Attempts to parse `label` as a numeric timing interval (`"5"`, `"[5]"`,
+/// `"[a, b]"`, `"(a, b]"`, `"[a, inf)"`, `"[a, infinity]"`, etc.) and computes
+/// its effective closed-integer endpoints `[e + left_open, l - right_open]`
+/// matching `petri::TimeInterval` and `lower.cpp::parse_edge_interval`.
+bool try_parse_numeric_interval_label(std::string_view label, ParsedIntervalLabel &out)
 {
     const auto trim = [](std::string_view s) {
-        while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
         {
             s.remove_prefix(1);
         }
-        while (!s.empty() && (s.back() == ' ' || s.back() == '\t'))
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
         {
             s.remove_suffix(1);
         }
         return s;
     };
     std::string_view s = trim(label);
+    bool left_open = false;
+    bool right_open = false;
     if (s.size() >= 2 && (s.front() == '[' || s.front() == '(') && (s.back() == ']' || s.back() == ')'))
     {
+        left_open = (s.front() == '(');
+        right_open = (s.back() == ')');
         s = trim(s.substr(1, s.size() - 2));
-        const std::size_t comma = s.find(',');
-        if (comma == std::string_view::npos)
+    }
+    if (s.empty())
+    {
+        return false;
+    }
+
+    std::int64_t lo = 0;
+    std::int64_t hi = 0;
+    bool lo_inf = false;
+    bool hi_inf = false;
+    const std::size_t comma = s.find(',');
+    if (comma == std::string_view::npos)
+    {
+        if (!parse_interval_bound(s, lo, lo_inf))
         {
             return false;
         }
-        const std::string_view a = trim(s.substr(0, comma));
-        const std::string_view b = trim(s.substr(comma + 1));
-        if (parse_core_id_key(a, lo) && parse_core_id_key(b, hi))
-        {
-            return true;
-        }
-        return false;
-    }
-    if (parse_core_id_key(s, lo))
-    {
         hi = lo;
-        return true;
+        hi_inf = lo_inf;
     }
-    return false;
+    else
+    {
+        if (!parse_interval_bound(s.substr(0, comma), lo, lo_inf) ||
+            !parse_interval_bound(s.substr(comma + 1), hi, hi_inf))
+        {
+            return false;
+        }
+    }
+
+    out.lo_inf = lo_inf;
+    out.hi_inf = hi_inf;
+    out.eff_lo = lo_inf ? 0 : (left_open ? lo + 1 : lo);
+    out.eff_hi = hi_inf ? 0 : (right_open ? hi - 1 : hi);
+    return true;
+}
+
+/// Normalizes an explicit segment kind/type string into `tdg::SegmentKind`.
+tdg::SegmentKind parse_segment_kind(std::string_view raw) noexcept
+{
+    if (raw == "compute" || raw == "exec")
+    {
+        return tdg::SegmentKind::Compute;
+    }
+    if (raw == "suspend" || raw == "io" || raw == "wait" || raw == "sleep")
+    {
+        return tdg::SegmentKind::Suspend;
+    }
+    if (raw == "acquire" || raw == "lock")
+    {
+        return tdg::SegmentKind::Acquire;
+    }
+    if (raw == "release" || raw == "unlock")
+    {
+        return tdg::SegmentKind::Release;
+    }
+    return tdg::SegmentKind::Unknown;
 }
 
 void emit_syntax_error(Diagnostics *diagnostics, const std::string &code, const std::string &msg,
@@ -477,6 +619,7 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             graph.raw_policy = cfg["policy"].get<std::string>();
             graph.policy = tdg::parse_schedule_policy(graph.raw_policy);
         }
+        std::vector<std::string> string_shared_locks;
         if (cfg.contains("shared_locks"))
         {
             if (!cfg["shared_locks"].is_array())
@@ -488,13 +631,21 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             {
                 if (lock.is_string())
                 {
-                    graph.shared_locks.push_back(lock.get<std::string>());
+                    const std::string lock_name = lock.get<std::string>();
+                    if (lock_name.empty())
+                    {
+                        return fail_schema("string entries in 'configuration.shared_locks' must be non-empty",
+                                           "config:shared_locks",
+                                           "use non-empty lock names like \"mutex1\", \"spin1\", or \"sem1\"");
+                    }
+                    string_shared_locks.push_back(lock_name);
+                    graph.shared_locks.push_back(lock_name);
                 }
                 else if (lock.is_object())
                 {
-                    if (!lock.contains("id") || !lock["id"].is_string())
+                    if (!lock.contains("id") || !lock["id"].is_string() || lock["id"].get<std::string>().empty())
                     {
-                        return fail_schema("object entries in 'configuration.shared_locks' require string 'id'",
+                        return fail_schema("object entries in 'configuration.shared_locks' require non-empty string 'id'",
                                            "config:shared_locks",
                                            "provide {\"id\": \"...\", \"kind\": \"mutex|spin\"}");
                     }
@@ -650,6 +801,20 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 }
                 graph.shared_locks.push_back(res.id);
                 graph.resources.push_back(std::move(res));
+            }
+        }
+        // Validate string-only entries in `configuration.shared_locks` after parsing
+        // `configuration.resources` so locks whose kind is supplied in `resources`
+        // remain accepted while invalid/untyped lock strings fail closed with E-VAL-033.
+        for (const std::string &lock_name : string_shared_locks)
+        {
+            if (graph.lock_kind_of(lock_name) == tdg::LockKind::Unknown)
+            {
+                return fail_schema("invalid lock name '" + lock_name +
+                                       "' in 'configuration.shared_locks': must start with 'mutex', 'spin', or 'sem', "
+                                       "or declare kind in 'configuration.resources'",
+                                   "lock:" + lock_name,
+                                   "rename the lock with a valid prefix or declare its kind in 'configuration.resources'");
             }
         }
         if (cfg.contains("core_policies"))
@@ -835,26 +1000,64 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 tdg::PeriodicBinding binding;
                 binding.task = entry["task"].get<std::string>();
                 binding.sporadic = true;
-                if (entry.contains("min_inter_arrival"))
+
+                const bool has_min1 = entry.contains("min_inter_arrival");
+                const bool has_min2 = entry.contains("min_interarrival");
+                const bool has_period = entry.contains("period");
+                int m1 = 0;
+                int m2 = 0;
+                int p = 0;
+                if (has_min1 && !checked_int(entry["min_inter_arrival"], m1))
                 {
-                    if (!checked_int(entry["min_inter_arrival"], binding.period))
-                    {
-                        return fail_schema("'configuration.sporadic.min_inter_arrival' must be an integer",
-                                           "config:sporadic", "set min_inter_arrival to a positive integer");
-                    }
+                    return fail_schema("'configuration.sporadic.min_inter_arrival' must be an integer",
+                                       "config:sporadic", "set min_inter_arrival to a positive integer");
                 }
-                else if (entry.contains("period"))
+                if (has_min2 && !checked_int(entry["min_interarrival"], m2))
                 {
-                    if (!checked_int(entry["period"], binding.period))
-                    {
-                        return fail_schema("'configuration.sporadic.period' must be an integer", "config:sporadic",
-                                           "set period to a positive integer");
-                    }
+                    return fail_schema("'configuration.sporadic.min_interarrival' must be an integer",
+                                       "config:sporadic", "set min_interarrival to a positive integer");
                 }
-                else
+                if (has_period && !checked_int(entry["period"], p))
                 {
-                    return fail_schema("'configuration.sporadic' entries require 'min_inter_arrival' or 'period'",
-                                       "config:sporadic", "provide {task, min_inter_arrival}");
+                    return fail_schema("'configuration.sporadic.period' must be an integer", "config:sporadic",
+                                       "set period to a positive integer");
+                }
+                if (has_min1 && has_min2 && m1 != m2)
+                {
+                    return fail_schema(
+                        "'configuration.sporadic' entry specifies conflicting 'min_inter_arrival' and "
+                        "'min_interarrival'",
+                        "config:sporadic", "specify only 'min_inter_arrival' (or matching values)");
+                }
+                const bool has_min = has_min1 || has_min2;
+                const int min_val = has_min1 ? m1 : m2;
+                if (has_min && has_period && min_val != p)
+                {
+                    return fail_schema(
+                        "'configuration.sporadic' entry specifies conflicting 'min_inter_arrival' and 'period'",
+                        "config:sporadic", "specify only 'min_inter_arrival' (or matching values)");
+                }
+                if (!has_min && !has_period)
+                {
+                    return fail_schema(
+                        "'configuration.sporadic' entries require 'min_inter_arrival', 'min_interarrival', or 'period'",
+                        "config:sporadic", "provide {task, min_inter_arrival}");
+                }
+                binding.period = has_min ? min_val : p;
+
+                if (entry.contains("sporadic"))
+                {
+                    if (!entry["sporadic"].is_boolean())
+                    {
+                        return fail_schema("'configuration.sporadic.sporadic' must be a boolean", "config:sporadic",
+                                           "remove 'sporadic' or set it to true");
+                    }
+                    if (!entry["sporadic"].get<bool>())
+                    {
+                        return fail_schema("'configuration.sporadic' entry cannot set 'sporadic: false'",
+                                           "config:sporadic",
+                                           "move periodic bindings to 'configuration.periodic' or set 'sporadic: true'");
+                    }
                 }
                 if (entry.contains("offset"))
                 {
@@ -966,36 +1169,39 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 return Result<void>::failure("node '" + owner_id + "' entries in 'segments' must be objects");
             }
             tdg::TaskSegment step;
-            const char *kind_key =
-                step_json.contains("kind") ? "kind" : (step_json.contains("type") ? "type" : nullptr);
-            if (kind_key != nullptr)
+            const bool has_kind = step_json.contains("kind");
+            const bool has_type = step_json.contains("type");
+            if (has_kind || has_type)
             {
-                if (!step_json[kind_key].is_string())
+                std::string raw_k;
+                std::string raw_t;
+                tdg::SegmentKind sk_k = tdg::SegmentKind::Unknown;
+                tdg::SegmentKind sk_t = tdg::SegmentKind::Unknown;
+                if (has_kind)
                 {
-                    return Result<void>::failure("node '" + owner_id + "' segment 'kind' must be a string");
+                    if (!step_json["kind"].is_string())
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' segment 'kind' must be a string");
+                    }
+                    raw_k = step_json["kind"].get<std::string>();
+                    sk_k = parse_segment_kind(raw_k);
                 }
-                step.raw_kind = step_json[kind_key].get<std::string>();
-                if (step.raw_kind == "compute" || step.raw_kind == "exec")
+                if (has_type)
                 {
-                    step.kind = tdg::SegmentKind::Compute;
+                    if (!step_json["type"].is_string())
+                    {
+                        return Result<void>::failure("node '" + owner_id + "' segment 'type' must be a string");
+                    }
+                    raw_t = step_json["type"].get<std::string>();
+                    sk_t = parse_segment_kind(raw_t);
                 }
-                else if (step.raw_kind == "suspend" || step.raw_kind == "io" || step.raw_kind == "wait" ||
-                         step.raw_kind == "sleep")
+                if (has_kind && has_type &&
+                    (sk_k != sk_t || (sk_k == tdg::SegmentKind::Unknown && raw_k != raw_t)))
                 {
-                    step.kind = tdg::SegmentKind::Suspend;
+                    return Result<void>::failure("node '" + owner_id + "' segment specifies conflicting 'kind' and 'type'");
                 }
-                else if (step.raw_kind == "acquire" || step.raw_kind == "lock")
-                {
-                    step.kind = tdg::SegmentKind::Acquire;
-                }
-                else if (step.raw_kind == "release" || step.raw_kind == "unlock")
-                {
-                    step.kind = tdg::SegmentKind::Release;
-                }
-                else
-                {
-                    step.kind = tdg::SegmentKind::Unknown;
-                }
+                step.raw_kind = has_kind ? raw_k : raw_t;
+                step.kind = has_kind ? sk_k : sk_t;
             }
             else if (step_json.contains("min") || step_json.contains("max") || step_json.contains("time"))
             {
@@ -1009,26 +1215,54 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
 
             if (step.kind == tdg::SegmentKind::Compute || step.kind == tdg::SegmentKind::Suspend)
             {
-                if (step_json.contains("time"))
+                if (step_json.contains("lock") || step_json.contains("resource"))
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' timed segment cannot specify 'lock' or 'resource'");
+                }
+                const bool has_time = step_json.contains("time");
+                const bool has_min = step_json.contains("min");
+                const bool has_max = step_json.contains("max");
+                if (has_min != has_max)
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' timed segment must specify both 'min' and 'max'");
+                }
+                int tmin = 0;
+                int tmax = 0;
+                int mmin = 0;
+                int mmax = 0;
+                if (has_time)
                 {
                     const auto &tarr = step_json["time"];
-                    if (!tarr.is_array() || tarr.size() != 2 || !checked_int(tarr[0], step.min) ||
-                        !checked_int(tarr[1], step.max))
+                    if (!tarr.is_array() || tarr.size() != 2 || !checked_int(tarr[0], tmin) ||
+                        !checked_int(tarr[1], tmax))
                     {
-                        return Result<void>::failure("node '" + owner_id + "' segment 'time' must be [min, max] integers");
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' segment 'time' must be [min, max] integers");
                     }
                 }
-                else if (step_json.contains("min") && step_json.contains("max"))
+                if (has_min && has_max)
                 {
-                    if (!checked_int(step_json["min"], step.min) || !checked_int(step_json["max"], step.max))
+                    if (!checked_int(step_json["min"], mmin) || !checked_int(step_json["max"], mmax))
                     {
-                        return Result<void>::failure("node '" + owner_id + "' segment 'min' and 'max' must be integers");
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' segment 'min' and 'max' must be integers");
                     }
                 }
-                else
+                if (has_time && has_min && (tmin != mmin || tmax != mmax))
                 {
-                    return Result<void>::failure("node '" + owner_id + "' timed segment requires 'min'/'max' or 'time'");
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' timed segment specifies conflicting 'time' and 'min'/'max'");
                 }
+                if (!has_time && !has_min)
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' timed segment requires 'min'/'max' or 'time'");
+                }
+                step.min = has_time ? tmin : mmin;
+                step.max = has_time ? tmax : mmax;
+
                 if (step_json.contains("disable_irq"))
                 {
                     if (!step_json["disable_irq"].is_boolean())
@@ -1043,7 +1277,8 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                     {
                         if (!step_json["preemptible"].is_boolean())
                         {
-                            return Result<void>::failure("node '" + owner_id + "' segment 'preemptible' must be boolean");
+                            return Result<void>::failure("node '" + owner_id +
+                                                         "' segment 'preemptible' must be boolean");
                         }
                         step.preemptible = step_json["preemptible"].get<bool>();
                     }
@@ -1057,23 +1292,85 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                         step.priority = sp;
                     }
                 }
+                else
+                {
+                    // Off-CPU Suspend segments run on kControlCore and have no CPU
+                    // preemption or execution-priority semantics; reject misplaced keys.
+                    if (step_json.contains("preemptible"))
+                    {
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' suspend segment cannot specify 'preemptible'");
+                    }
+                    if (step_json.contains("priority"))
+                    {
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' suspend segment cannot specify 'priority'");
+                    }
+                }
             }
             else if (step.kind == tdg::SegmentKind::Acquire || step.kind == tdg::SegmentKind::Release)
             {
-                const char *lk_key = step_json.contains("lock")
-                                         ? "lock"
-                                         : (step_json.contains("resource") ? "resource" : nullptr);
-                if (lk_key == nullptr || !step_json[lk_key].is_string())
+                if (step_json.contains("disable_irq"))
                 {
-                    return Result<void>::failure("node '" + owner_id + "' acquire/release segment requires string 'lock'");
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' acquire/release segment cannot specify 'disable_irq'");
                 }
-                step.lock = step_json[lk_key].get<std::string>();
-                if (step.kind == tdg::SegmentKind::Acquire && step_json.contains("priority"))
+                if (step_json.contains("preemptible"))
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' acquire/release segment cannot specify 'preemptible'");
+                }
+                if (step_json.contains("time") || step_json.contains("min") || step_json.contains("max"))
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' acquire/release segment cannot specify 'time', 'min', or 'max'");
+                }
+                const bool has_lock = step_json.contains("lock");
+                const bool has_resource = step_json.contains("resource");
+                std::string lk1;
+                std::string lk2;
+                if (has_lock)
+                {
+                    if (!step_json["lock"].is_string())
+                    {
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' acquire/release segment 'lock' must be a string");
+                    }
+                    lk1 = step_json["lock"].get<std::string>();
+                }
+                if (has_resource)
+                {
+                    if (!step_json["resource"].is_string())
+                    {
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' acquire/release segment 'resource' must be a string");
+                    }
+                    lk2 = step_json["resource"].get<std::string>();
+                }
+                if (!has_lock && !has_resource)
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' acquire/release segment requires string 'lock'");
+                }
+                if (has_lock && has_resource && lk1 != lk2)
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' acquire/release segment specifies conflicting 'lock' and 'resource'");
+                }
+                step.lock = has_lock ? std::move(lk1) : std::move(lk2);
+                if (step.lock.empty())
+                {
+                    return Result<void>::failure("node '" + owner_id +
+                                                 "' acquire/release segment 'lock' must be non-empty");
+                }
+                // Both Acquire and non-fused Release honor explicit step.priority in lower.cpp.
+                if (step_json.contains("priority"))
                 {
                     int sp = 0;
                     if (!checked_int(step_json["priority"], sp))
                     {
-                        return Result<void>::failure("node '" + owner_id + "' acquire segment 'priority' must be integer");
+                        return Result<void>::failure("node '" + owner_id +
+                                                     "' acquire/release segment 'priority' must be integer");
                     }
                     step.priority = sp;
                 }
@@ -1108,6 +1405,17 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             }
             task.has_priority = true;
         }
+        if (!is_isr)
+        {
+            for (const char *isr_field : {"irq_priority", "irq_level", "maskable", "nested"})
+            {
+                if (node_json.contains(isr_field))
+                {
+                    return Result<void>::failure("task node '" + id + "' cannot specify ISR-only field '" + isr_field +
+                                                 "' (use \"type\": \"isr\" for interrupts)");
+                }
+            }
+        }
         if (node_json.contains("irq_priority") || node_json.contains("irq_level"))
         {
             int ip1 = 0;
@@ -1126,6 +1434,11 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             }
             task.irq_priority = node_json.contains("irq_priority") ? ip1 : ip2;
             task.has_irq_priority = true;
+            if (is_isr && task.has_priority && task.priority != task.irq_priority)
+            {
+                return Result<void>::failure("ISR node '" + id +
+                                             "' specifies conflicting 'priority' and 'irq_priority'/'irq_level'");
+            }
             if (is_isr && !task.has_priority)
             {
                 task.priority = task.irq_priority;
@@ -1413,27 +1726,52 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             }
             task.preemptible = node_json["preemptible"].get<bool>();
         }
-        const char *join_key =
-            node_json.contains("join_policy") ? "join_policy" : (node_json.contains("join") ? "join" : nullptr);
-        if (join_key != nullptr)
-        {
-            if (!node_json[join_key].is_string())
+        const auto parse_join_policy = [&](const nlohmann::json &val, const char *key,
+                                           tdg::JoinPolicy &out_jp) -> Result<void> {
+            if (!val.is_string())
             {
-                return Result<void>::failure("node '" + id + "' field '" + join_key + "' must be a string");
+                return Result<void>::failure("node '" + id + "' field '" + key + "' must be a string");
             }
-            const std::string jp = node_json[join_key].get<std::string>();
+            const std::string jp = val.get<std::string>();
             if (jp == "and" || jp == "all")
             {
-                task.join_policy = tdg::JoinPolicy::And;
+                out_jp = tdg::JoinPolicy::And;
+                return Result<void>::success();
             }
-            else if (jp == "or" || jp == "any")
+            if (jp == "or" || jp == "any")
             {
-                task.join_policy = tdg::JoinPolicy::Or;
+                out_jp = tdg::JoinPolicy::Or;
+                return Result<void>::success();
             }
-            else
+            return Result<void>::failure("node '" + id + "' unknown " + key + ": '" + jp + "'");
+        };
+        const bool has_join_policy = node_json.contains("join_policy");
+        const bool has_join = node_json.contains("join");
+        if (has_join_policy || has_join)
+        {
+            tdg::JoinPolicy jp1 = tdg::JoinPolicy::Or;
+            tdg::JoinPolicy jp2 = tdg::JoinPolicy::Or;
+            if (has_join_policy)
             {
-                return Result<void>::failure("node '" + id + "' unknown join_policy: '" + jp + "'");
+                auto r = parse_join_policy(node_json["join_policy"], "join_policy", jp1);
+                if (!r)
+                {
+                    return r;
+                }
             }
+            if (has_join)
+            {
+                auto r = parse_join_policy(node_json["join"], "join", jp2);
+                if (!r)
+                {
+                    return r;
+                }
+            }
+            if (has_join_policy && has_join && jp1 != jp2)
+            {
+                return Result<void>::failure("node '" + id + "' specifies conflicting 'join_policy' and 'join'");
+            }
+            task.join_policy = has_join_policy ? jp1 : jp2;
         }
 
         // Optional inline triggers (e.g. ISR triggering deferred bottom-half tasks).
@@ -1521,8 +1859,11 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             }
             graph.periodic_bindings.push_back(std::move(pb));
         }
-        else if (node_json.contains("offset") || node_json.contains("jitter") ||
-                 (node_json.contains("sporadic") && node_json["sporadic"].is_boolean()))
+        else if (node_json.contains("sporadic") && !node_json["sporadic"].is_boolean())
+        {
+            return Result<void>::failure("node '" + id + "' field 'sporadic' must be a boolean");
+        }
+        else if (node_json.contains("offset") || node_json.contains("jitter") || node_json.contains("sporadic"))
         {
             return Result<void>::failure("node '" + id +
                                          "' specifies inline 'offset'/'jitter'/'sporadic' without 'period' or "
@@ -1568,10 +1909,10 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                 return fail_schema("each entry in 'nodes' must be a JSON object", "config:nodes",
                                    "represent each node as a JSON object");
             }
-            if (!node_json.contains("id") || !node_json["id"].is_string())
+            if (!node_json.contains("id") || !node_json["id"].is_string() || node_json["id"].get<std::string>().empty())
             {
-                return fail_schema("each node must have a string 'id'", "config:nodes",
-                                   "add a string 'id' field to every node");
+                return fail_schema("each node must have a non-empty string 'id'", "config:nodes",
+                                   "add a non-empty string 'id' field to every node");
             }
             const std::string id = node_json["id"].get<std::string>();
             if (!node_json.contains("type") || !node_json["type"].is_string())
@@ -1676,9 +2017,10 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
         }
         for (const auto &irq_json : irqs_json)
         {
-            if (!irq_json.is_object() || !irq_json.contains("id") || !irq_json["id"].is_string())
+            if (!irq_json.is_object() || !irq_json.contains("id") || !irq_json["id"].is_string() ||
+                irq_json["id"].get<std::string>().empty())
             {
-                return Result<void>::failure("each entry in 'interrupts' must be an object with string 'id'");
+                return Result<void>::failure("each entry in 'interrupts' must be an object with non-empty string 'id'");
             }
             const std::string id = irq_json["id"].get<std::string>();
             std::vector<tdg::TimeSegment> parsed_time;
@@ -1749,12 +2091,23 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
             tdg::EdgeSpec edge;
             edge.source = edge_json["source"].get<std::string>();
             edge.target = edge_json["target"].get<std::string>();
-            if (edge_json.contains("label") && edge_json["label"].is_string())
+            const std::string edge_subject = "edge:" + edge.source + "->" + edge.target;
+            if (edge_json.contains("label"))
             {
+                if (!edge_json["label"].is_string())
+                {
+                    return fail_schema("edge '" + edge.source + " -> " + edge.target + "' field 'label' must be a string",
+                                       edge_subject, "set edge 'label' to a string (e.g. \"[min, max]\")");
+                }
                 edge.label = edge_json["label"].get<std::string>();
             }
-            if (edge_json.contains("style") && edge_json["style"].is_string())
+            if (edge_json.contains("style"))
             {
+                if (!edge_json["style"].is_string())
+                {
+                    return fail_schema("edge '" + edge.source + " -> " + edge.target + "' field 'style' must be a string",
+                                       edge_subject, "set edge 'style' to a string (e.g. \"dashed\")");
+                }
                 edge.style = edge_json["style"].get<std::string>();
             }
             if (edge_json.contains("kind"))
@@ -1810,15 +2163,20 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
                     edge.delay_min = d;
                     edge.delay_max = d;
                 }
-                int lmin = 0;
-                int lmax = 0;
-                if (!edge.label.empty() && try_parse_numeric_interval_label(edge.label, lmin, lmax) &&
-                    (lmin != *edge.delay_min || lmax != *edge.delay_max))
+                ParsedIntervalLabel parsed_label;
+                if (!edge.label.empty() && try_parse_numeric_interval_label(edge.label, parsed_label))
                 {
-                    return fail_schema("edge '" + edge.source + " -> " + edge.target +
-                                           "' specifies conflicting 'delay' and numeric 'label'",
-                                       "edge:" + edge.source + "->" + edge.target,
-                                       "use only 'delay' or ensure 'label' matches 'delay'");
+                    const bool conflicts = parsed_label.lo_inf || parsed_label.hi_inf ||
+                                           parsed_label.eff_lo > parsed_label.eff_hi ||
+                                           parsed_label.eff_lo != static_cast<std::int64_t>(*edge.delay_min) ||
+                                           parsed_label.eff_hi != static_cast<std::int64_t>(*edge.delay_max);
+                    if (conflicts)
+                    {
+                        return fail_schema("edge '" + edge.source + " -> " + edge.target +
+                                               "' specifies conflicting 'delay' and numeric 'label'",
+                                           "edge:" + edge.source + "->" + edge.target,
+                                           "use only 'delay' or ensure 'label' matches 'delay'");
+                    }
                 }
             }
             if (edge_json.contains("buffer_size") || edge_json.contains("capacity"))
@@ -1961,6 +2319,85 @@ Result<tdg::Graph> read_tdg_json_string(std::string_view json_text, std::string_
 
     if (options.policy_override.has_value())
     {
+        // Validate raw policy names, per-core policy ranges, and core_policies vs
+        // configuration.cores[].policy consistency BEFORE clearing/overwriting them
+        // so --policy never silently masks invalid policy fields in the source JSON.
+        std::string first_policy_error;
+        const auto record_policy_error = [&](const std::string &code, const std::string &msg,
+                                             const std::string &subject, const std::string &fix) {
+            if (first_policy_error.empty())
+            {
+                first_policy_error = msg;
+            }
+            emit_syntax_error(diagnostics, code, msg, subject, SourceLocation{src_file, 0, 0, 0}, fix);
+        };
+        constexpr const char *kPolicyFix =
+            "use fixed, fixed_prior_with_restart, fixed_prior_with_resume, fifo, rm, dm, edf, "
+            "llf, pip, pcp, or srp";
+
+        if (graph.has_policy && graph.policy == tdg::SchedulePolicy::Unknown)
+        {
+            record_policy_error("E-VAL-034", "Unknown scheduling policy: '" + graph.raw_policy + "'", "config:policy",
+                                kPolicyFix);
+        }
+
+        const int max_core = std::max(0, graph.platform.num_cpus - 1);
+        for (const tdg::CoreSpec &cs : graph.platform.cores)
+        {
+            if (!cs.policy.has_value())
+            {
+                continue;
+            }
+            if (*cs.policy == tdg::SchedulePolicy::Unknown)
+            {
+                record_policy_error("E-VAL-034",
+                                    "Unknown scheduling policy for core " + std::to_string(cs.id) + ": '" +
+                                        cs.raw_policy + "'",
+                                    "config:cores", kPolicyFix);
+            }
+            else if (const auto cp_it = graph.core_policies.find(cs.id);
+                     cp_it != graph.core_policies.end() && cp_it->second != *cs.policy)
+            {
+                record_policy_error("E-VAL-034",
+                                    "Core " + std::to_string(cs.id) +
+                                        " policy conflicts between configuration.cores and configuration.core_policies",
+                                    "config:cores", "specify consistent per-core policies");
+            }
+        }
+
+        std::vector<int> sorted_core_ids;
+        sorted_core_ids.reserve(graph.core_policies.size());
+        for (const auto &[core_id, cp] : graph.core_policies)
+        {
+            (void)cp;
+            sorted_core_ids.push_back(core_id);
+        }
+        std::sort(sorted_core_ids.begin(), sorted_core_ids.end());
+        for (const int core_id : sorted_core_ids)
+        {
+            const tdg::SchedulePolicy cp = graph.core_policies.at(core_id);
+            if (core_id < 0 || core_id > max_core)
+            {
+                record_policy_error("E-VAL-006",
+                                    "Invalid core number in core_policies: " + std::to_string(core_id) +
+                                        " (valid range: 0-" + std::to_string(max_core) + ")",
+                                    "config:core_policies", "set core keys to integers in [0, num_cpus-1]");
+            }
+            if (cp == tdg::SchedulePolicy::Unknown)
+            {
+                const auto raw_it = graph.raw_core_policies.find(core_id);
+                const std::string raw = raw_it != graph.raw_core_policies.end() ? raw_it->second : "unknown";
+                record_policy_error("E-VAL-034",
+                                    "Unknown scheduling policy in core_policies[" + std::to_string(core_id) + "]: '" +
+                                        raw + "'",
+                                    "config:core_policies", kPolicyFix);
+            }
+        }
+        if (!first_policy_error.empty())
+        {
+            return Result<tdg::Graph>::failure(first_policy_error);
+        }
+
         graph.policy = *options.policy_override;
         graph.has_policy = true;
         graph.raw_policy = tdg::to_string(*options.policy_override);
