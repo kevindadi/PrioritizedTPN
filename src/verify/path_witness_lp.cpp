@@ -416,6 +416,7 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
 
     const std::vector<std::size_t> *prev_priority_enabled = nullptr;
     const std::vector<std::size_t> *prev_interrupted_running = nullptr;
+    const std::vector<int> *prev_marking = nullptr;
     std::size_t prev_fired = static_cast<std::size_t>(-1);
     for (std::size_t step = 0; step < n_steps; ++step)
     {
@@ -479,7 +480,8 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
             {
                 const tdg::SchedulePolicy cp = ctx.task_policy[winner_ti];
                 const bool continued_from_prev =
-                    prev_fired != winner_trans &&
+                    prev_marking != nullptr && prev_fired < ctx.n_trans &&
+                    net.is_persistently_enabled(*prev_marking, TransitionId{prev_fired}, TransitionId{winner_trans}) &&
                     ((prev_priority_enabled != nullptr && contains_sorted(*prev_priority_enabled, winner_trans)) ||
                      (prev_interrupted_running != nullptr &&
                       contains_sorted(*prev_interrupted_running, winner_trans)));
@@ -613,7 +615,8 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
         // Only touch transitions that were structurally enabled in src or are structurally enabled in dst.
         for (const std::size_t u : src_disc.struct_enabled)
         {
-            if (u != fired && !contains_sorted(dst_disc.struct_enabled, u))
+            if (u != fired && (!contains_sorted(dst_disc.struct_enabled, u) ||
+                               !net.is_persistently_enabled(src_disc.marking, TransitionId{fired}, TransitionId{u})))
             {
                 ctx.exec_expr[u] = ClockExpr{};
             }
@@ -672,6 +675,7 @@ ScgPathLpContext build_scg_path_lp(const petri::Net &net, const engine::ZoneGrap
         }
         prev_priority_enabled = &src_disc.priority_enabled;
         prev_interrupted_running = &src_disc.interrupted_running;
+        prev_marking = &src_disc.marking;
         prev_fired = fired;
     }
 
@@ -889,7 +893,7 @@ PathTimingResult verify_path_timing_lp(const petri::Net &net, const std::vector<
         }
         base.rows.push_back(std::move(fire_row));
 
-        // Fire transition and update clock persistence.
+        // Fire transition and update clock persistence under intermediate-marking semantics.
         const petri::Marking next_marking = net.fire(marking, TransitionId{fired});
         active_steps[fired].clear();
         for (std::size_t t = 0; t < n_trans; ++t)
@@ -898,7 +902,8 @@ PathTimingResult verify_path_timing_lp(const petri::Net &net, const std::vector<
             {
                 continue;
             }
-            if (!net.is_enabled(next_marking, TransitionId{t}))
+            if (!net.is_enabled(next_marking, TransitionId{t}) ||
+                !net.is_persistently_enabled(marking, TransitionId{fired}, TransitionId{t}))
             {
                 active_steps[t].clear();
             }
@@ -906,7 +911,8 @@ PathTimingResult verify_path_timing_lp(const petri::Net &net, const std::vector<
         prev_active.clear();
         for (const std::size_t t : active_now)
         {
-            if (t != fired && net.is_enabled(next_marking, TransitionId{t}))
+            if (t != fired && net.is_enabled(next_marking, TransitionId{t}) &&
+                net.is_persistently_enabled(marking, TransitionId{fired}, TransitionId{t}))
             {
                 prev_active.push_back(t);
             }
@@ -1194,6 +1200,7 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
     bool has_prev_step = false;
     const std::vector<std::size_t> *prev_priority_enabled = nullptr;
     const std::vector<std::size_t> *prev_interrupted_running = nullptr;
+    const std::vector<int> *prev_marking = nullptr;
     std::size_t prev_fired = static_cast<std::size_t>(-1);
     auto step_replay = [&](const ScgPathStep &st, double raw_delay) -> bool {
         if (!std::isfinite(raw_delay) || raw_delay < -1e-7)
@@ -1239,7 +1246,8 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
                 }
                 const int core = trace->tasks[winner_ti].core;
                 const bool continued_from_prev =
-                    has_prev_step && prev_fired != active_t &&
+                    has_prev_step && prev_marking != nullptr && prev_fired < n_trans &&
+                    net.is_persistently_enabled(*prev_marking, TransitionId{prev_fired}, TransitionId{active_t}) &&
                     ((prev_priority_enabled != nullptr && contains_sorted(*prev_priority_enabled, active_t)) ||
                      (prev_interrupted_running != nullptr && contains_sorted(*prev_interrupted_running, active_t)));
                 const bool running_at_start = !has_prev_step && exec_clock[active_t] > kTol;
@@ -1342,7 +1350,8 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
         exec_active[fired] = contains_sorted(dst_disc.struct_enabled, fired);
         for (const std::size_t u : src_disc.struct_enabled)
         {
-            if (u != fired && !contains_sorted(dst_disc.struct_enabled, u))
+            if (u != fired && (!contains_sorted(dst_disc.struct_enabled, u) ||
+                               !net.is_persistently_enabled(src_disc.marking, TransitionId{fired}, TransitionId{u})))
             {
                 exec_clock[u] = 0.0;
                 exec_active[u] = false;
@@ -1397,6 +1406,7 @@ bool verify_periodic_cycle_replay(const petri::Net &net, const engine::ZoneGraph
         has_prev_step = true;
         prev_priority_enabled = &src_disc.priority_enabled;
         prev_interrupted_running = &src_disc.interrupted_running;
+        prev_marking = &src_disc.marking;
         prev_fired = fired;
         return true;
     };

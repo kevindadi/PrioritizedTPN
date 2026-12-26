@@ -765,12 +765,21 @@ StateClass StateClassExplorer::time_elapse(const StateClass &state) const
 
 bool StateClassExplorer::is_firable(const StateClass &elapsed, std::size_t t) const
 {
-    if (!contains(elapsed.priority_enabled, t) || !elapsed.has_exec_clock(t))
+    if (!contains(elapsed.priority_enabled, t) || !elapsed.has_exec_clock(t) || elapsed.zone.is_empty())
     {
         return false;
     }
     const std::size_t idx = static_cast<std::size_t>(elapsed.exec_index(t));
-    const int max_h = elapsed.zone.get_constraint(idx, 0);
+    int max_h = elapsed.zone.get_constraint(idx, 0);
+    if (!elapsed.zone.is_canonical())
+    {
+        DBM copy = elapsed.zone;
+        if (!copy.minimize_and_check())
+        {
+            return false;
+        }
+        max_h = copy.get_constraint(idx, 0);
+    }
     if (max_h == INF_TIME)
     {
         return true;
@@ -834,7 +843,8 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
         }
         else if (var.kind == ClockKind::Execution)
         {
-            if (t != fired_transition && source.has_exec_clock(t))
+            if (source.has_exec_clock(t) &&
+                net_.is_persistently_enabled(source.marking, TransitionId{fired_transition}, TransitionId{t}))
             {
                 const bool preempted_restart = firing_rule_->resets_on_preemption(net_, t) &&
                                                net_.transition(TransitionId{t}).suspendable &&
@@ -847,7 +857,8 @@ void StateClassExplorer::build_successor_zone(StateClass &successor, const DBM &
         }
         else
         {
-            if (t != fired_transition && source.has_susp_clock(t))
+            if (source.has_susp_clock(t) &&
+                net_.is_persistently_enabled(source.marking, TransitionId{fired_transition}, TransitionId{t}))
             {
                 source_index[i] = source.susp_index(t);
             }
@@ -916,7 +927,7 @@ void StateClassExplorer::force_completed_transitions(StateClass &state) const
             continue;
         }
         const int cap = effective_latest(candidate);
-        if (cap == INF_TIME)
+        if (cap <= 0 || cap == INF_TIME)
         {
             continue;
         }
@@ -1016,14 +1027,18 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     }
     const TransitionSet struct_enabled = structural_enabled(net_, marking);
 
+    const auto persists_across_fire = [&](std::size_t u) -> bool {
+        return contains(struct_enabled, u) &&
+               net_.is_persistently_enabled(elapsed.marking, TransitionId{t}, TransitionId{u});
+    };
+
     TransitionSet base_recovery_pending;
     if (!elapsed.recovery_pending.empty())
     {
         const std::optional<std::size_t> finished_recovery_target = net_.transition(TransitionId{t}).recovery_for;
         for (const std::size_t u : elapsed.recovery_pending)
         {
-            if (u != t && (!finished_recovery_target.has_value() || *finished_recovery_target != u) &&
-                contains(struct_enabled, u))
+            if ((!finished_recovery_target.has_value() || *finished_recovery_target != u) && persists_across_fire(u))
             {
                 base_recovery_pending.push_back(u);
             }
@@ -1033,8 +1048,7 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     TransitionSet just_preempted_recoverable;
     for (const std::size_t u : elapsed.priority_enabled)
     {
-        if (u == t || !contains(struct_enabled, u) || !net_.recovery_transition_of(u).has_value() ||
-            !elapsed.has_exec_clock(u))
+        if (!persists_across_fire(u) || !net_.recovery_transition_of(u).has_value() || !elapsed.has_exec_clock(u))
         {
             continue;
         }
@@ -1053,12 +1067,12 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     continuing_running.reserve(elapsed.priority_enabled.size() + elapsed.interrupted_running.size());
     for (const std::size_t u : elapsed.priority_enabled)
     {
-        if (u != t && contains(struct_enabled, u))
+        if (persists_across_fire(u))
         {
             continuing_running.push_back(u);
         }
         else if (const std::optional<std::size_t> rec_target = net_.transition(TransitionId{u}).recovery_for;
-                 rec_target.has_value() && contains(struct_enabled, *rec_target))
+                 rec_target.has_value() && persists_across_fire(*rec_target))
         {
             // Keep FIFO running stickiness for a recovery transition still in progress
             // and for the target transition immediately resuming once recovery completes.
@@ -1067,12 +1081,12 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     }
     for (const std::size_t u : elapsed.interrupted_running)
     {
-        if (u != t && contains(struct_enabled, u))
+        if (persists_across_fire(u))
         {
             continuing_running.push_back(u);
         }
         else if (const std::optional<std::size_t> rec_target = net_.transition(TransitionId{u}).recovery_for;
-                 rec_target.has_value() && contains(struct_enabled, *rec_target))
+                 rec_target.has_value() && persists_across_fire(*rec_target))
         {
             continuing_running.push_back(*rec_target);
         }
@@ -1096,7 +1110,7 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
     const std::vector<PolicyBranch> branches = firing_rule_->branches(struct_enabled, net_, context);
 
     const int h_lower = safe_negate_lower(elapsed.zone.get_constraint(0, idx));
-    const int firing_instant = std::max(lower, h_lower);
+    const int min_step_dwell = std::max(0, lower - std::max(0, h_lower));
 
     result.reserve(branches.size());
     for (const PolicyBranch &branch : branches)
@@ -1179,14 +1193,19 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
             const bool fired_obs =
                 std::find(config_.suspension_observer_transitions.begin(), config_.suspension_observer_transitions.end(),
                           t) != config_.suspension_observer_transitions.end();
-            if (!fired_obs && contains_any(successor.struct_enabled))
+            const bool any_obs_persists =
+                std::any_of(config_.suspension_observer_transitions.begin(),
+                            config_.suspension_observer_transitions.end(),
+                            [&](std::size_t obs_t) { return persists_across_fire(obs_t); });
+            if (!fired_obs && any_obs_persists && contains_any(successor.struct_enabled))
             {
                 bool pos_service = elapsed.observer_phase >= 1;
                 if (!pos_service)
                 {
                     for (const std::size_t obs_t : config_.suspension_observer_transitions)
                     {
-                        if (contains(elapsed.priority_enabled, obs_t) && elapsed.has_exec_clock(obs_t) &&
+                        if (persists_across_fire(obs_t) && contains(elapsed.priority_enabled, obs_t) &&
+                            elapsed.has_exec_clock(obs_t) &&
                             fired.get_constraint(static_cast<std::size_t>(elapsed.exec_index(obs_t)), 0) > 0)
                         {
                             pos_service = true;
@@ -1214,7 +1233,7 @@ std::vector<StateClass> StateClassExplorer::fire_all(const StateClass &elapsed, 
         {
             continue;
         }
-        successor.elapsed_time = elapsed.elapsed_time + std::max(0, firing_instant);
+        successor.elapsed_time = elapsed.elapsed_time + min_step_dwell;
         force_completed_transitions(successor);
         result.push_back(std::move(successor));
     }
@@ -1520,7 +1539,9 @@ bool StateClassExplorer::check_stop_on_miss_edge(SCVertex source_vertex, const S
                 const auto &next_disc = graph_.discrete(chain_vertices[step + 1]);
                 for (std::size_t u = 0; u < nt; ++u)
                 {
-                    if (u != fired_t && !contains(next_disc.struct_enabled, u))
+                    if (u != fired_t && (!contains(next_disc.struct_enabled, u) ||
+                                         !net_.is_persistently_enabled(disc.marking, TransitionId{fired_t},
+                                                                       TransitionId{u})))
                     {
                         clocks[u] = 0;
                     }
@@ -1745,6 +1766,25 @@ StateClassExplorer::ExpandResult StateClassExplorer::expand_vertex(SCVertex u, s
         }
     }
 
+    // Exact maximum feasible dwell time in state `u` across all active transitions:
+    //   delta_max = min_{act in E_pri, latest(act) < inf} (latest(act) - entry_low(act)).
+    int state_max_dwell = INF_TIME;
+    for (std::size_t j = 0; j < enabled.size(); ++j)
+    {
+        const int u_up = effective_latest(enabled[j]);
+        if (u_up == INF_TIME || !entry_bounds[j].has_clock ||
+            entry_bounds[j].low == std::numeric_limits<int>::min())
+        {
+            continue;
+        }
+        const long long diff = static_cast<long long>(u_up) - static_cast<long long>(entry_bounds[j].low);
+        const int bound = diff >= INF_TIME ? INF_TIME : static_cast<int>(std::max<long long>(0, diff));
+        if (bound < state_max_dwell)
+        {
+            state_max_dwell = bound;
+        }
+    }
+
     for (std::size_t k = 0; k < enabled.size(); ++k)
     {
         const std::size_t t = enabled[k];
@@ -1780,6 +1820,10 @@ StateClassExplorer::ExpandResult StateClassExplorer::expand_vertex(SCVertex u, s
                 const long long diff = static_cast<long long>(fire_max) - static_cast<long long>(entry_low);
                 dwell_max = diff >= INF_TIME ? INF_TIME : static_cast<int>(std::max<long long>(0, diff));
             }
+        }
+        if (state_max_dwell != INF_TIME && (dwell_max == INF_TIME || state_max_dwell < dwell_max))
+        {
+            dwell_max = std::max(dwell_min, state_max_dwell);
         }
         FiringEdge edge(static_cast<int>(t), fire_min, fire_max);
         edge.dwell_min = dwell_min;

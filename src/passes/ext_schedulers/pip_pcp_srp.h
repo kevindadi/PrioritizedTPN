@@ -34,12 +34,12 @@ class PipRule final : public engine::ISchedulerRule
     }
 
   private:
-    const std::vector<int> &effective_priorities(const petri::Net &net, std::span<const int> marking) const;
+    const std::vector<int> &inherited_priorities(const petri::Net &net, std::span<const int> marking) const;
 
     LockTopology index_;
     mutable const petri::Net *cached_net_ = nullptr;
     mutable petri::Marking cached_marking_;
-    mutable std::vector<int> cached_effective_;
+    mutable std::vector<int> cached_inherited_;
     mutable bool cache_valid_ = false;
 };
 
@@ -68,6 +68,7 @@ class PcpRule final : public engine::ISchedulerRule
     struct DynamicState
     {
         std::vector<int> effective;
+        std::vector<int> inherited;
         LockTopology::MarkingState layout;
     };
 

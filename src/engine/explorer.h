@@ -19,7 +19,9 @@
 namespace ptpn::engine
 {
 
-/// Zone canonicalization strategy applied to stopwatch clocks after firing.
+/// Zone deduplication / canonicalization strategy for symbolic state classes.
+/// `Equality` performs exact DBM matching; `MaxLowerBound` and `Intersection`
+/// currently share sound zone-inclusion deduplication (`cand ⊆ existing`).
 enum class CanonicalizationMode
 {
     Equality,

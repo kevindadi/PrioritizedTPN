@@ -52,15 +52,16 @@ void DBM::extrapolate(int k)
         }
     }
     bool changed = false;
+    const auto is_fixed = [this](std::size_t idx) { return idx == 0 || is_frozen(idx); };
     for (std::size_t i = 0; i < clock_count_; ++i)
     {
-        if (is_frozen(i))
-        {
-            continue;
-        }
         for (std::size_t j = 0; j < clock_count_; ++j)
         {
-            if (i == j || is_frozen(j))
+            // Keep unary bounds of frozen clocks (0, f) / (f, 0) and frozen-to-frozen
+            // differences (f1, f2) untouched, while still extrapolating any entry touching
+            // an unfrozen clock (including unfrozen-vs-frozen diagonals) so unbounded running
+            // clocks converge finitely in the presence of frozen stopwatches.
+            if (i == j || (is_fixed(i) && is_fixed(j)))
             {
                 continue;
             }
@@ -84,6 +85,7 @@ void DBM::extrapolate(int k)
     }
     if (changed)
     {
+        canonical_ = false;
         minimize();
     }
 }

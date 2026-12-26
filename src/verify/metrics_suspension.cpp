@@ -374,7 +374,11 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
                 {
                     const bool fired_self = (e.transition_id == static_cast<int>(t));
                     const engine::DiscreteLayout *nxt_dl = discrete_of_[e.target];
-                    const bool still_enabled = !fired_self && engine::contains(nxt_dl->struct_enabled, t);
+                    const bool still_enabled =
+                        !fired_self && engine::contains(nxt_dl->struct_enabled, t) && e.transition_id >= 0 &&
+                        net_.is_persistently_enabled(cur_dl->marking,
+                                                     TransitionId{static_cast<std::size_t>(e.transition_id)},
+                                                     TransitionId{t});
                     bool reset_on_preempt = false;
                     if (still_enabled && trace_ != nullptr && !topo.is_isr &&
                         net_.transition(TransitionId{t}).suspendable &&
@@ -687,7 +691,11 @@ void MetricsAnalyzer::compute_suspension_metrics(MetricsReport &report)
 
                         const engine::DiscreteLayout *nxt_dl = discrete_of_[e.target];
                         const bool fired_self = (e.transition_id == static_cast<int>(t));
-                        const bool still_struct = !fired_self && engine::contains(nxt_dl->struct_enabled, t);
+                        const bool still_struct =
+                            !fired_self && engine::contains(nxt_dl->struct_enabled, t) && e.transition_id >= 0 &&
+                            net_.is_persistently_enabled(discrete_of_[v]->marking,
+                                                         TransitionId{static_cast<std::size_t>(e.transition_id)},
+                                                         TransitionId{t});
 
                         if (!still_struct)
                         {

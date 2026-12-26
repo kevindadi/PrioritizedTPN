@@ -10,8 +10,10 @@
 namespace ptpn::petri
 {
 
-/// Static firing time interval `[earliest, latest]` (or open-ended variants) for
-/// a P-TPN transition, supporting `kInfTime` as an unbounded upper bound.
+/// Static firing time interval `[earliest, latest]` (with `kInfTime` for an
+/// unbounded upper bound). Note: the symbolic DBM uses closed integer inequalities
+/// (`x_i - x_j <= c`), so open endpoints (`left_open`/`right_open`) are projected
+/// onto their tightest integer bounds `[earliest + 1, latest - 1]`.
 struct TimeInterval
 {
     int earliest = 0;

@@ -149,6 +149,12 @@ class Net
     /// Returns true if all pre-arcs of `transition` are satisfied by `marking`.
     [[nodiscard]] bool is_enabled(std::span<const int> marking, TransitionId transition) const;
 
+    /// Returns true if `candidate` remains persistently enabled across firing `fired`
+    /// from `marking` under intermediate-marking semantics (`M_int = M - Pre(., fired)`).
+    /// A self-looping fired transition (`candidate == fired`) is always newly enabled.
+    [[nodiscard]] bool is_persistently_enabled(std::span<const int> marking, TransitionId fired,
+                                               TransitionId candidate) const;
+
     /// Fires `transition` on `marking`, clamping places at `capacity`.
     /// Places that overflow with `saturate == false` are recorded in `non_sat_overflows`.
     [[nodiscard]] Marking fire(std::span<const int> marking, TransitionId transition,

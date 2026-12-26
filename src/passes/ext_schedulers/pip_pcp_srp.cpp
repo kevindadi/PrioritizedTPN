@@ -1,6 +1,7 @@
 #include "passes/ext_schedulers/pip_pcp_srp.h"
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 #include "passes/ext_schedulers/policy_common.h"
@@ -13,12 +14,12 @@ PipRule::PipRule(const petri::Net &net, const lower::LoweringTrace &trace)
     index_.build(net, trace);
 }
 
-const std::vector<int> &PipRule::effective_priorities(const petri::Net &net, std::span<const int> marking) const
+const std::vector<int> &PipRule::inherited_priorities(const petri::Net &net, std::span<const int> marking) const
 {
     if (cache_valid_ && cached_net_ == &net &&
         std::equal(cached_marking_.begin(), cached_marking_.end(), marking.begin(), marking.end()))
     {
-        return cached_effective_;
+        return cached_inherited_;
     }
 
     const std::size_t task_count = index_.tasks().size();
@@ -49,11 +50,22 @@ const std::vector<int> &PipRule::effective_priorities(const petri::Net &net, std
     }
     inherit_priorities(effective, wait_edges, task_count);
 
-    cached_effective_ = std::move(effective);
+    std::vector<int> inherited(task_count, std::numeric_limits<int>::min());
+    for (const auto &[waiter, holder] : wait_edges)
+    {
+        if (waiter >= 0 && holder >= 0 && static_cast<std::size_t>(waiter) < task_count &&
+            static_cast<std::size_t>(holder) < task_count)
+        {
+            inherited[static_cast<std::size_t>(holder)] =
+                std::max(inherited[static_cast<std::size_t>(holder)], effective[static_cast<std::size_t>(waiter)]);
+        }
+    }
+
+    cached_inherited_ = std::move(inherited);
     cached_marking_.assign(marking.begin(), marking.end());
     cached_net_ = &net;
     cache_valid_ = true;
-    return cached_effective_;
+    return cached_inherited_;
 }
 
 int PipRule::effective_priority(const engine::PolicyContext &context, std::size_t transition) const
@@ -69,12 +81,11 @@ int PipRule::effective_priority(const engine::PolicyContext &context, std::size_
         const int task = index_.task_of_transition()[transition];
         if (task >= 0 && context.state != nullptr)
         {
-            const auto &effective = effective_priorities(context.net, context.state->marking);
+            const auto &inherited = inherited_priorities(context.net, context.state->marking);
             const std::size_t ordinal = static_cast<std::size_t>(task);
-            if (ordinal < effective.size())
+            if (ordinal < inherited.size())
             {
-                const int base = index_.tasks()[ordinal].base_priority;
-                return effective[ordinal] > base ? std::max(tr_prio, effective[ordinal]) : tr_prio;
+                return std::max(tr_prio, inherited[ordinal]);
             }
         }
     }
@@ -176,6 +187,18 @@ const PcpRule::DynamicState &PcpRule::dynamic_state(const petri::Net &net, std::
 
     inherit_priorities(state.effective, wait_edges, task_count);
 
+    state.inherited.assign(task_count, std::numeric_limits<int>::min());
+    for (const auto &[waiter, holder] : wait_edges)
+    {
+        if (waiter >= 0 && holder >= 0 && static_cast<std::size_t>(waiter) < task_count &&
+            static_cast<std::size_t>(holder) < task_count)
+        {
+            state.inherited[static_cast<std::size_t>(holder)] =
+                std::max(state.inherited[static_cast<std::size_t>(holder)],
+                         state.effective[static_cast<std::size_t>(waiter)]);
+        }
+    }
+
     cached_dynamic_ = std::move(state);
     cached_marking_.assign(marking.begin(), marking.end());
     cached_net_ = &net;
@@ -198,10 +221,9 @@ int PcpRule::effective_priority(const engine::PolicyContext &context, std::size_
         {
             const DynamicState &state = dynamic_state(context.net, context.state->marking);
             const std::size_t ordinal = static_cast<std::size_t>(task);
-            if (ordinal < state.effective.size())
+            if (ordinal < state.inherited.size())
             {
-                const int base = index_.tasks()[ordinal].base_priority;
-                return state.effective[ordinal] > base ? std::max(tr_prio, state.effective[ordinal]) : tr_prio;
+                return std::max(tr_prio, state.inherited[ordinal]);
             }
         }
     }

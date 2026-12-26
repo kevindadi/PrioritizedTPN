@@ -304,6 +304,42 @@ bool Net::is_enabled(std::span<const int> marking, TransitionId transition) cons
     return true;
 }
 
+bool Net::is_persistently_enabled(std::span<const int> marking, TransitionId fired, TransitionId candidate) const
+{
+    if (fired.index() >= transitions_.size() || candidate.index() >= transitions_.size())
+    {
+        throw std::out_of_range("Invalid transition index");
+    }
+    if (marking.size() != places_.size())
+    {
+        throw std::invalid_argument("Marking size must match number of places");
+    }
+    if (candidate == fired)
+    {
+        return false;
+    }
+    TransitionId check_t = candidate;
+    if (const std::optional<std::size_t> rec_target = transitions_[candidate.index()].recovery_for;
+        rec_target.has_value())
+    {
+        if (*rec_target == fired.index())
+        {
+            return false;
+        }
+        check_t = TransitionId{*rec_target};
+    }
+    const auto fired_pre = pre_arcs(fired);
+    for (const PlaceArc &arc : pre_arcs(check_t))
+    {
+        const int consumed = lookup_arc_weight(fired_pre, arc.place);
+        if (marking[arc.place.index()] - consumed < arc.weight)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 Marking Net::fire(std::span<const int> marking, TransitionId transition, std::vector<PlaceId> *non_sat_overflows) const
 {
     if (transition.index() >= transitions_.size())
