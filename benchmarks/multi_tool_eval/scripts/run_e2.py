@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 
 from harness import (
     CSV_DIR,
+    INPUTS_DIR,
     JSON_DIR,
     MODELS_DIR,
     PTOPNER_BIN,
@@ -34,12 +35,12 @@ from model_gen import (
 )
 
 C1_VARIANTS = [
-    ("P1", "initial", ROOT / "benchmarks/fixtures/p-bench/initial.json"),
-    ("P2", "no_period", ROOT / "benchmarks/fixtures/p-bench/no-period.json"),
-    ("P3", "same_priority", ROOT / "benchmarks/fixtures/p-bench/same-priority.json"),
-    ("P4", "same_core", ROOT / "benchmarks/fixtures/p-bench/same-core.json"),
-    ("P5", "single_core_same_prio", ROOT / "benchmarks/fixtures/p-bench/single-core-same-priority.json"),
-    ("P6", "single_core_diff_prio", ROOT / "benchmarks/fixtures/p-bench/single-core-diff-priority.json"),
+    ("P1", "initial", INPUTS_DIR / "p-bench" / "initial.json"),
+    ("P2", "no_period", INPUTS_DIR / "p-bench" / "no-period.json"),
+    ("P3", "same_priority", INPUTS_DIR / "p-bench" / "same-priority.json"),
+    ("P4", "same_core", INPUTS_DIR / "p-bench" / "same-core.json"),
+    ("P5", "single_core_same_prio", INPUTS_DIR / "p-bench" / "single-core-same-priority.json"),
+    ("P6", "single_core_diff_prio", INPUTS_DIR / "p-bench" / "single-core-diff-priority.json"),
 ]
 
 
@@ -199,7 +200,7 @@ def run_c1_structural_coupling() -> List[Dict[str, Any]]:
 def run_c2_mixed_preemption() -> List[Dict[str, Any]]:
     print("\n=== Running E2 C2: Mixed T2 <-> T1 Preemption Toggling on S-Bench a ===", flush=True)
     rows: List[Dict[str, Any]] = []
-    base = json.loads((ROOT / "benchmarks/fixtures/s-bench/a.json").read_text(encoding="utf-8"))
+    base = json.loads((INPUTS_DIR / "s-bench" / "a.json").read_text(encoding="utf-8"))
 
     configs = [
         ("C2_all_T2", set()),
@@ -481,7 +482,7 @@ def run_c3_c4_c6_c7() -> List[Dict[str, Any]]:
         })
 
     # C3 Clock Dimension Compression 3-tier comparison (3-task W2 and 6-task S-Bench a)
-    for cname, src_p in [("W2_hw", ROOT / "benchmarks/fixtures/motivating-examples/hw.json"), ("S_Bench_a", ROOT / "benchmarks/fixtures/s-bench/a.json")]:
+    for cname, src_p in [("W2_hw", INPUTS_DIR / "hw" / "hw.json"), ("S_Bench_a", INPUTS_DIR / "s-bench" / "a.json")]:
         tel_dyn_p = JSON_DIR / f"E2_C3_clk_{cname}_dyn.json"
         tel_kept_p = JSON_DIR / f"E2_C3_clk_{cname}_kept.json"
         res_dyn = run_ptpn(src_p, RAW_LOGS_DIR / "E2" / f"E2_C3_clk_{cname}_dyn", tel_dyn_p)
@@ -519,9 +520,9 @@ def run_c3_c4_c6_c7() -> List[Dict[str, Any]]:
     # ----------------------------------------------------------------------
     # C4: Lifecycle Decomposition + Recovery Cost delta in {0, 0.5, 1.0} (x2 scaled)
     # ----------------------------------------------------------------------
-    for cname, src_p, targ in [("W2_hw", ROOT / "benchmarks/fixtures/motivating-examples/hw.json", "F"),
-                               ("S_Bench_a", ROOT / "benchmarks/fixtures/s-bench/a.json", "F"),
-                               ("S_Bench_a", ROOT / "benchmarks/fixtures/s-bench/a.json", "C")]:
+    for cname, src_p, targ in [("W2_hw", INPUTS_DIR / "hw" / "hw.json", "F"),
+                               ("S_Bench_a", INPUTS_DIR / "s-bench" / "a.json", "F"),
+                               ("S_Bench_a", INPUTS_DIR / "s-bench" / "a.json", "C")]:
         tel_p = JSON_DIR / f"E2_C4_decomp_{cname}.json"
         res = run_ptpn(src_p, RAW_LOGS_DIR / "E2" / f"E2_C4_decomp_{cname}", tel_p)
         tel = res["telemetry"]

@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from harness import (
     CSV_DIR,
+    INPUTS_DIR,
     JSON_DIR,
     MODELS_DIR,
     PTOPNER_BIN,
@@ -38,12 +39,12 @@ from model_gen import (
 )
 
 E1_WORKLOADS = [
-    ("W1", "hw_zero_comm", ROOT / "benchmarks/hw_comparison/cases/hw_zero_comm.json", "F"),
-    ("W2", "hw", ROOT / "benchmarks/fixtures/motivating-examples/hw.json", "F"),
-    ("W3", "hw_comm2", ROOT / "benchmarks/hw_comparison/cases/hw_comm2.json", "F"),
-    ("W4", "hw_multi_preempt", ROOT / "benchmarks/hw_comparison/cases/hw_multi_preempt.json", "F"),
-    ("W5", "hw_prio_swap", ROOT / "benchmarks/hw_comparison/cases/hw_prio_swap.json", "F"),
-    ("W6", "hw_jitter_cancel", ROOT / "benchmarks/hw_comparison/cases/hw_jitter_cancel.json", "L"),
+    ("W1", "hw_zero_comm", INPUTS_DIR / "hw" / "hw_zero_comm.json", "F"),
+    ("W2", "hw", INPUTS_DIR / "hw" / "hw.json", "F"),
+    ("W3", "hw_comm2", INPUTS_DIR / "hw" / "hw_comm2.json", "F"),
+    ("W4", "hw_multi_preempt", INPUTS_DIR / "hw" / "hw_multi_preempt.json", "F"),
+    ("W5", "hw_prio_swap", INPUTS_DIR / "hw" / "hw_prio_swap.json", "F"),
+    ("W6", "hw_jitter_cancel", INPUTS_DIR / "hw" / "hw_jitter_cancel.json", "L"),
 ]
 
 
@@ -456,7 +457,7 @@ def main():
         # 2. PToPNer (upper_point)
         # ------------------------------------------------------------------
         ppn_model = MODELS_DIR / "ptopn" / f"E1_{wid}_{cname}.ppn"
-        ppn_ref = ROOT / "benchmarks/hw_comparison/ptopner" / f"{cname}.ppn"
+        ppn_ref = ROOT / "benchmarks/multi_tool_hw/ptopner" / f"{cname}.ppn"
         ppn_model.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ppn_ref, ppn_model)
         if not tool_available("ptopner"):
@@ -637,7 +638,7 @@ def main():
         up_xml = MODELS_DIR / "uppaal" / f"E1_{wid}.xml"
         up_q = MODELS_DIR / "uppaal" / f"E1_{wid}.q"
         up_xml.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "benchmarks/hw_comparison/uppaal" / f"{cname}.xml", up_xml)
+        shutil.copy2(ROOT / "benchmarks/multi_tool_hw/uppaal" / f"{cname}.xml", up_xml)
         loc_q = f"Task{target}.Done"
         resp_v = f"Task{target}.resp{target}"
         up_q.write_text(

@@ -1,10 +1,10 @@
 # Linux TINA 4.0.0 runtime image for cross-tool benchmarks (avoids Windows -W crash)
 #
 # Build example (with tina-4.0.0-amd64-linux.tgz placed in benchmarks/tools/tina/):
-#   docker build -f benchmarks/hw_comparison/tina/Dockerfile -t ptpn-tina:4.0.0 benchmarks/tools/tina
+#   docker build -f benchmarks/multi_tool_hw/tina/Dockerfile -t ptpn-tina:4.0.0 benchmarks/tools/tina
 #
 # Or install directly into the shared `ubuntu-test` container via:
-#   powershell -ExecutionPolicy Bypass -File benchmarks\hw_comparison\tina\setup_ubuntu_test.ps1
+#   powershell -ExecutionPolicy Bypass -File benchmarks\multi_tool_hw\tina\setup_ubuntu_test.ps1
 
 FROM ubuntu:latest
 

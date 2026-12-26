@@ -9,8 +9,10 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-R3 = Path(os.environ.get("PTPN_RESULTS_DIR", Path(__file__).resolve().parent)).resolve()
 ROOT = Path(os.environ.get("PTPN_ROOT", Path(__file__).resolve().parents[2])).resolve()
+R3 = Path(
+    os.environ.get("PTPN_RESULTS_DIR", ROOT / "out" / "benchmarks" / "multi_tool_eval")
+).resolve()
 CSV_DIR = R3 / "csv"
 JSON_DIR = R3 / "json"
 MODELS_DIR = R3 / "models"

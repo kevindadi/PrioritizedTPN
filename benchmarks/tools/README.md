@@ -1,6 +1,6 @@
 # External Comparison Tools Directory
 
-Third-party tool binaries, installers, and JAR bundles are **excluded from Git** (`.gitignore` and `.dockerignore` ignore everything inside `benchmarks/tools/*/` except `.gitkeep`). Place the pinned tool distributions into the corresponding folders below, or override any path via environment variables when running [`../../run.py`](../../run.py), [`../hw_comparison/run_benchmarks.ps1`](../hw_comparison/run_benchmarks.ps1), or [`../round3_evaluation/run_all.py`](../round3_evaluation/run_all.py).
+Third-party tool binaries, installers, and JAR bundles are **excluded from Git** (`.gitignore` and `.dockerignore` ignore everything inside `benchmarks/tools/*/` except `.gitkeep`). Place the pinned tool distributions into the corresponding folders below, or override any path via environment variables when running [`../../run.py`](../../run.py), [`../multi_tool_hw/run_benchmarks.ps1`](../multi_tool_hw/run_benchmarks.ps1), or [`../multi_tool_eval/run_all.py`](../multi_tool_eval/run_all.py).
 
 > **Platform Note (Windows Local vs. Linux Docker):** Local installations placed here on Windows are **Windows x64** binaries (`verifyta.exe`, `romeo-cli.exe`, `tina.exe`, `ptopner.exe`), plus `tina-4.0.0-amd64-linux.tgz` for Docker TINA. They are **not** copied into the Linux Docker image; inside Docker, mount Linux tool builds and configure tool paths explicitly via environment variables or `PTPN_TOOLS_CONFIG`.
 
@@ -12,7 +12,7 @@ benchmarks/tools/
 ├── oris/       # Oris 2.x / Sirio 2.0.5 JAR bundle (contains sirio-2.0.5.jar)
 ├── romeo/      # Roméo 3.10.13 (contains bin/romeo-cli.exe or bin/romeo-cli)
 ├── tina/       # TINA 4.0.0 (contains bin/tina.exe / bin/tina and/or tina-4.0.0-amd64-linux.tgz)
-└── ptopner/    # Vendored PToPNer C++17 source (built locally into build/ via run.py or CMake)
+└── ptopner/    # Vendored PToPNer C++17 source (built locally into builds/ptopner/ via run.py --with-ptopner)
 ```
 
 > **Note:** GUI-only `CPN Tools` is excluded from automated CLI benchmarks.
@@ -26,8 +26,8 @@ Benchmark parsers and command templates are validated against the **pinned versi
 | **UPPAAL** | `benchmarks/tools/uppaal/` | **5.0.0** | <https://uppaal.org/downloads/> | Free academic/non-commercial license key required from <https://uppaal.org/>; activate locally via `uppaal.jar` GUI or `bin/lease-update.ps1`. |
 | **Oris / Sirio** | `benchmarks/tools/oris/` | **Sirio 2.0.5** (Oris 2.x) | Oris GUI + libs: <https://www.oris-tool.org/><br>Sirio library: <https://github.com/oris-tool/sirio><br>Maven Central: <https://central.sonatype.com/artifact/org.oristool/sirio> | Prebuilt JARs target **Java 24+** (`class version 68`). Install JDK 24+ from <https://adoptium.net/> or <https://bell-sw.com/pages/downloads/> and set `JDK24_HOME` (or `JAVA_HOME`). |
 | **Roméo** | `benchmarks/tools/romeo/` | **3.10.13** (`3.10.x`) | <https://romeo.ls2n.fr/download.php><br>Project home: <https://romeo.ls2n.fr/> | Native CLI (`bin/romeo-cli.exe` / `bin/romeo-cli`) runs `.cts` scripts headlessly; `.xml` files are for the GUI (`romeo.exe`). |
-| **TINA** | `benchmarks/tools/tina/` | **4.0.0** | <https://projects.laas.fr/tina/download.php><br>Project home: <https://projects.laas.fr/tina/> | Windows `tina.exe -W` crashes on polyhedral stopwatch mode; for full `-W`/`-S` benchmarks on Windows, place `tina-4.0.0-amd64-linux.tgz` here and deploy into Docker container `ubuntu-test` via `benchmarks/hw_comparison/tina/setup_ubuntu_test.ps1`. |
-| **PToPNer** | `benchmarks/tools/ptopner/` | **Vendored local C++17 source** | <https://github.com/kevindadi/PToPNer> | Detached local source copy vendored in `benchmarks/tools/ptopner/`; built offline via `python run.py build` or `cmake -S benchmarks/tools/ptopner -B benchmarks/tools/ptopner/build -DPTOPNER_BUILD_TESTING=OFF && cmake --build benchmarks/tools/ptopner/build --config Release`. |
+| **TINA** | `benchmarks/tools/tina/` | **4.0.0** | <https://projects.laas.fr/tina/download.php><br>Project home: <https://projects.laas.fr/tina/> | Windows `tina.exe -W` crashes on polyhedral stopwatch mode; for full `-W`/`-S` benchmarks on Windows, place `tina-4.0.0-amd64-linux.tgz` here and deploy into Docker container `ubuntu-test` via `benchmarks/multi_tool_hw/tina/setup_ubuntu_test.ps1`. |
+| **PToPNer** | `benchmarks/tools/ptopner/` | **Vendored local C++17 source** | <https://github.com/kevindadi/PToPNer> | Detached local source copy vendored in `benchmarks/tools/ptopner/`; built offline via `python run.py build --with-ptopner`. |
 
 ## Environment Variable Overrides
 
@@ -59,4 +59,4 @@ docker run --rm \
   prioritized-tpn:bench --all
 ```
 
-See [../README.md](../README.md) and [../round3_evaluation/README.md](../round3_evaluation/README.md) for full CLI flags and environment configuration.
+See [../README.md](../README.md) and [../multi_tool_eval/README.md](../multi_tool_eval/README.md) for full CLI flags and environment configuration.

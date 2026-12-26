@@ -1,4 +1,4 @@
-# Round-3 Comprehensive Evaluation (`benchmarks/round3_evaluation`)
+# Multi-Tool Comprehensive Evaluation (`benchmarks/multi_tool_eval`)
 
 Portable benchmark suite, automated model generators, verification gates (`verify_results.py`), and report/table generator for **PrioritizedTPN**.
 
@@ -7,7 +7,8 @@ Portable benchmark suite, automated model generators, verification gates (`verif
 - [run_all.py](./run_all.py): Unified CLI entrypoint (`--probe`, `--batches E1,E2,E3,E4`, `--all`, `--verify-only`).
 - [verify_results.py](./verify_results.py): Automated verification Gates 1–6 and report generator (produces `SUMMARY_REPORT.md` and `PAPER_TABLES_READY.md` after a full run).
 - `scripts/`: `harness.py`, `stage0_probe.py`, `model_gen.py`, `RunR3Sirio.java`, `run_e1.py`..`run_e4.py`.
-- Generated outputs (untracked by Git, created under `PTPN_RESULTS_DIR`, default `benchmarks/round3_evaluation/` or `out/round3/` via root `run.py`): `manifest.json`, `csv/`, `json/`, `models/`, `raw_logs/`, `SUMMARY_REPORT.md`, `PAPER_TABLES_READY.md`.
+- `inputs/`: Self-contained pinned JSON input snapshot (`hw/`, `p-bench/`, `s-bench/`, `t-bench/`, `l-bench/`), isolated from other benchmarks.
+- Generated outputs (untracked by Git, created under `PTPN_RESULTS_DIR`, default `out/benchmarks/multi_tool_eval/`): `manifest.json`, `csv/`, `json/`, `models/`, `raw_logs/`, `SUMMARY_REPORT.md`, `PAPER_TABLES_READY.md`.
 
 ## Tool Path Configuration
 
@@ -36,7 +37,7 @@ All scripts discover `ptpn` and optional external comparison tools automatically
 Missing external tools never abort execution: scripts still archive generated models and record `"status": "missing_binary"`.
 
 Additional runner environment variables:
-- `PTPN_RESULTS_DIR`: output directory (default: `benchmarks/round3_evaluation`)
+- `PTPN_RESULTS_DIR`: output directory (default: `out/benchmarks/multi_tool_eval`)
 - `PTPN_MEMLIMIT_GB`: per-run virtual memory cap in GiB (default: `12`)
 - `PTPN_TIMEOUT_SEC` / `PTPN_E4_EXT_TIMEOUT_SEC`: per-run timeouts in seconds (defaults: `600` / `300`)
 - `PTPN_REPEAT_UNDER_MS`: threshold below which runs repeat 3x for median (default: `2000`)
@@ -44,9 +45,9 @@ Additional runner environment variables:
 ## Running Locally
 
 ```bash
-python3 benchmarks/round3_evaluation/run_all.py --probe
-python3 benchmarks/round3_evaluation/run_all.py --batches E1,E2 --verify-only
-python3 benchmarks/round3_evaluation/run_all.py --verify-only
+python3 benchmarks/multi_tool_eval/run_all.py --probe
+python3 benchmarks/multi_tool_eval/run_all.py --batches E1,E2 --verify-only
+python3 benchmarks/multi_tool_eval/run_all.py --verify-only
 ```
 
 ## Running in Docker

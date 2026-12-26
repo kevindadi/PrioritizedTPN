@@ -33,7 +33,7 @@ function Resolve-PtpnBinary {
         if (-not (Test-Path $PtpnBin)) { throw "PTPN_BIN not found: $PtpnBin" }
         return (Resolve-Path $PtpnBin).Path
     }
-    foreach ($cand in @("build-vs\Release\ptpn.exe", "build\Release\ptpn.exe", "build\ptpn.exe")) {
+    foreach ($cand in @("builds\release\bin\ptpn.exe", "builds\debug\bin\ptpn.exe", "builds\release\ptpn.exe", "build-vs\Release\ptpn.exe", "build\Release\ptpn.exe", "build\ptpn.exe")) {
         if (Test-Path $cand) { return (Resolve-Path $cand).Path }
     }
     throw "ptpn.exe not found. Build PrioritizedTPN first or set `$env:PTPN_BIN."
@@ -70,12 +70,12 @@ if (-not $ToolsRoot) {
 }
 
 $Cases = @(
-    @{ Name = "hw_zero_comm";     Tdg = "benchmarks\hw_comparison\cases\hw_zero_comm.json";     Net = "hw_zero_comm.net" },
-    @{ Name = "hw";               Tdg = "benchmarks\fixtures\motivating-examples\hw.json";      Net = "hw_bounded.net" },
-    @{ Name = "hw_comm2";         Tdg = "benchmarks\hw_comparison\cases\hw_comm2.json";         Net = "hw_comm2_bounded.net" },
-    @{ Name = "hw_multi_preempt"; Tdg = "benchmarks\hw_comparison\cases\hw_multi_preempt.json"; Net = "hw_multi_preempt_bounded.net" },
-    @{ Name = "hw_prio_swap";     Tdg = "benchmarks\hw_comparison\cases\hw_prio_swap.json";     Net = "hw_prio_swap_bounded.net" },
-    @{ Name = "hw_jitter_cancel"; Tdg = "benchmarks\hw_comparison\cases\hw_jitter_cancel.json"; Net = "hw_jitter_cancel_bounded.net" }
+    @{ Name = "hw_zero_comm";     Tdg = "benchmarks\multi_tool_hw\cases\hw_zero_comm.json";     Net = "hw_zero_comm.net" },
+    @{ Name = "hw";               Tdg = "benchmarks\multi_tool_hw\cases\hw.json";               Net = "hw_bounded.net" },
+    @{ Name = "hw_comm2";         Tdg = "benchmarks\multi_tool_hw\cases\hw_comm2.json";         Net = "hw_comm2_bounded.net" },
+    @{ Name = "hw_multi_preempt"; Tdg = "benchmarks\multi_tool_hw\cases\hw_multi_preempt.json"; Net = "hw_multi_preempt_bounded.net" },
+    @{ Name = "hw_prio_swap";     Tdg = "benchmarks\multi_tool_hw\cases\hw_prio_swap.json";     Net = "hw_prio_swap_bounded.net" },
+    @{ Name = "hw_jitter_cancel"; Tdg = "benchmarks\multi_tool_hw\cases\hw_jitter_cancel.json"; Net = "hw_jitter_cancel_bounded.net" }
 )
 
 if ($Case -ne "all") {
@@ -102,9 +102,9 @@ try {
 
     $javac = Join-Path $JdkDir "bin\javac.exe"
     $java = Join-Path $JdkDir "bin\java.exe"
-    $orisOut = "build-bench\oris_classes"
+    $orisOut = "builds\bench\oris_classes"
     New-Item -ItemType Directory -Force $orisOut | Out-Null
-    cmd /c "`"$javac`" -cp `"$OrisDir\*`" -d `"$orisOut`" benchmarks\hw_comparison\oris\RunHwSirio.java 2>&1"
+    cmd /c "`"$javac`" -cp `"$OrisDir\*`" -d `"$orisOut`" benchmarks\multi_tool_hw\oris\RunHwSirio.java 2>&1"
     if ($LASTEXITCODE -ne 0) { throw "javac RunHwSirio failed ($LASTEXITCODE)" }
 
     docker start $TinaContainer | Out-Null
@@ -122,7 +122,7 @@ try {
         }
 
         Invoke-Timed "UPPAAL 5.0.0 [$n]" {
-            cmd /c "`"$VerifytaExe`" -s -u `"benchmarks\hw_comparison\uppaal\$n.xml`" `"benchmarks\hw_comparison\uppaal\$n.q`" 2>&1"
+            cmd /c "`"$VerifytaExe`" -s -u `"benchmarks\multi_tool_hw\uppaal\$n.xml`" `"benchmarks\multi_tool_hw\uppaal\$n.q`" 2>&1"
             if ($LASTEXITCODE -ne 0) { throw "verifyta failed on $n ($LASTEXITCODE)" }
         }
 
@@ -132,18 +132,18 @@ try {
         }
 
         Invoke-Timed "Romeo 3.10.13 CLI [$n]" {
-            cmd /c "`"$RomeoExe`" `"benchmarks\hw_comparison\romeo\$n.cts`" 2>&1"
+            cmd /c "`"$RomeoExe`" `"benchmarks\multi_tool_hw\romeo\$n.cts`" 2>&1"
             if ($LASTEXITCODE -ne 0) { throw "romeo-cli failed on $n ($LASTEXITCODE)" }
         }
 
         Invoke-Timed "PToPNer [$n]" {
-            cmd /c "`"$PtopnerExe`" verify `"benchmarks\hw_comparison\ptopner\$n.ppn`" --json 2>&1"
+            cmd /c "`"$PtopnerExe`" verify `"benchmarks\multi_tool_hw\ptopner\$n.ppn`" --json 2>&1"
             if ($LASTEXITCODE -ne 0) { throw "ptopner failed on $n ($LASTEXITCODE)" }
         }
 
         Invoke-Timed "Tina 4.0.0 Docker ($TinaContainer) [$n]" {
             $netName = $c.Net
-            docker cp "benchmarks\hw_comparison\tina\$netName" "${TinaContainer}:/workspace/tina/$netName"
+            docker cp "benchmarks\multi_tool_hw\tina\$netName" "${TinaContainer}:/workspace/tina/$netName"
             docker exec $TinaContainer bash -lc "sed -i 's/\r\$//' `"/workspace/tina/$netName`""
             Write-Host "--- tina -W ($netName) ---"
             docker exec $TinaContainer bash -lc "tina -W -s 0 -c 100 -q `"/workspace/tina/$netName`" 2>&1"

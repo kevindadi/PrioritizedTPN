@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI entrypoint for PrioritizedTPN Round-3 benchmark suite."""
+"""Unified CLI entrypoint for PrioritizedTPN multi-tool evaluation suite (E1-E4)."""
 
 import argparse
 import os
@@ -21,7 +21,7 @@ def _run_py(script: Path, env: dict, desc: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Unified runner for PrioritizedTPN Round-3 benchmarks and verification gates."
+        description="Unified runner for PrioritizedTPN multi-tool evaluation (E1-E4) and verification gates."
     )
     parser.add_argument(
         "--probe",
@@ -46,7 +46,7 @@ def main() -> None:
     parser.add_argument(
         "--results-dir",
         default="",
-        help="Override output archive directory (sets PTPN_RESULTS_DIR; default: benchmarks/round3_evaluation).",
+        help="Override output archive directory (sets PTPN_RESULTS_DIR; default: out/benchmarks/multi_tool_eval).",
     )
     parser.add_argument(
         "--tools-root",
@@ -68,7 +68,7 @@ def main() -> None:
     if args.results_dir:
         env["PTPN_RESULTS_DIR"] = str(Path(args.results_dir).expanduser().resolve())
     else:
-        env.setdefault("PTPN_RESULTS_DIR", str(EVAL_DIR))
+        env.setdefault("PTPN_RESULTS_DIR", str(REPO_ROOT / "out" / "benchmarks" / "multi_tool_eval"))
     if args.tools_root:
         env["BENCH_TOOLS_ROOT"] = str(Path(args.tools_root).expanduser().resolve())
     if args.tools_config:

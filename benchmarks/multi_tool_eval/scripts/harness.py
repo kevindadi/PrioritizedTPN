@@ -13,8 +13,12 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+EVAL_DIR = Path(__file__).resolve().parents[1]
+INPUTS_DIR = EVAL_DIR / "inputs"
 ROOT = Path(os.environ.get("PTPN_ROOT", Path(__file__).resolve().parents[3])).resolve()
-RESULTS_DIR = Path(os.environ.get("PTPN_RESULTS_DIR", Path(__file__).resolve().parents[1])).resolve()
+RESULTS_DIR = Path(
+    os.environ.get("PTPN_RESULTS_DIR", ROOT / "out" / "benchmarks" / "multi_tool_eval")
+).resolve()
 RAW_LOGS_DIR = RESULTS_DIR / "raw_logs"
 JSON_DIR = RESULTS_DIR / "json"
 CSV_DIR = RESULTS_DIR / "csv"
@@ -149,7 +153,18 @@ def _read_build_dir_candidates() -> List[Path]:
         if raw:
             p = Path(raw).expanduser()
             cands.append((ROOT / p).resolve() if not p.is_absolute() else p.resolve())
-    cands.extend([ROOT / "build", ROOT / "build-vs", ROOT / "build-r3-linux", ROOT / "build-debug"])
+    cands.extend([
+        ROOT / "builds" / "release" / "bin",
+        ROOT / "builds" / "release",
+        ROOT / "builds" / "debug" / "bin",
+        ROOT / "builds" / "debug",
+        ROOT / "builds" / "r3-linux" / "bin",
+        ROOT / "builds" / "r3-linux",
+        ROOT / "build",
+        ROOT / "build-vs",
+        ROOT / "build-r3-linux",
+        ROOT / "build-debug",
+    ])
     if not _IS_WIN:
         cands.append(Path("/usr/local/bin"))
     return cands
@@ -177,15 +192,21 @@ PTPN_BIN = _resolve_tool(
     _plat_which(["ptpn"], ["ptpn.exe"]),
     _read_build_dir_candidates(),
     _plat_patterns(
-        ["ptpn", "Release/ptpn", "**/ptpn"],
-        ["ptpn.exe", "Release/ptpn.exe", "Debug/ptpn.exe", "**/ptpn.exe"],
+        ["bin/ptpn", "ptpn", "Release/ptpn", "**/ptpn"],
+        ["bin/ptpn.exe", "ptpn.exe", "Release/ptpn.exe", "Debug/ptpn.exe", "**/ptpn.exe"],
     ),
 )
 PTOPNER_BIN = _resolve_tool(
     ["PTOPNER_BIN"],
     "ptopner",
     _plat_which(["ptopner"], ["ptopner.exe"]),
-    [BENCH_TOOLS_ROOT / "ptopner", ROOT / "build-r3-linux" / "ptopner", Path("/opt/ptopner")],
+    [
+        BENCH_TOOLS_ROOT / "ptopner",
+        ROOT / "builds" / "ptopner",
+        ROOT / "builds" / "r3-linux" / "ptopner",
+        ROOT / "build-r3-linux" / "ptopner",
+        Path("/opt/ptopner"),
+    ],
     _plat_patterns(
         ["ptopner", "bin/ptopner", "**/ptopner"],
         ["ptopner.exe", "bin/ptopner.exe", "**/ptopner.exe"],
@@ -212,7 +233,12 @@ ROMEO_BIN = _resolve_tool(
     ["ROMEO_CLI", "ROMEO_BIN", "ROMEO_HOME"],
     "romeo",
     _plat_which(["romeo-cli"], ["romeo-cli.exe"]),
-    [BENCH_TOOLS_ROOT / "romeo", ROOT / "build-r3-linux" / "romeo-src", Path("/opt/romeo")],
+    [
+        BENCH_TOOLS_ROOT / "romeo",
+        ROOT / "builds" / "r3-linux" / "romeo-src",
+        ROOT / "build-r3-linux" / "romeo-src",
+        Path("/opt/romeo"),
+    ],
     _plat_patterns(
         ["romeo-cli", "bin/romeo-cli", "**/romeo-cli"],
         ["bin/romeo-cli.exe", "romeo-cli.exe", "**/romeo-cli.exe"],
@@ -251,10 +277,10 @@ def ensure_oris_classpath() -> Optional[str]:
     if not ORIS_JAR or not ORIS_JAR.is_file() or not JAVA_BIN:
         return None
     jar_glob = f"{ORIS_JAR.parent}/*"
-    precompiled = ROOT / "build-r3-linux" / "oris_classes"
-    if (precompiled / "RunR3Sirio.class").is_file():
-        _ORIS_CP_CACHE = f"{precompiled}{os.pathsep}{jar_glob}"
-        return _ORIS_CP_CACHE
+    for precompiled in (ROOT / "builds" / "r3-linux" / "oris_classes", ROOT / "build-r3-linux" / "oris_classes"):
+        if (precompiled / "RunR3Sirio.class").is_file():
+            _ORIS_CP_CACHE = f"{precompiled}{os.pathsep}{jar_glob}"
+            return _ORIS_CP_CACHE
     java_src = Path(__file__).resolve().parent / "RunR3Sirio.java"
     cache_classes = RESULTS_DIR / ".cache" / "oris_classes"
     cls_file = cache_classes / "RunR3Sirio.class"
