@@ -5,6 +5,18 @@ option(BUILD_TESTING "Build tests" ON)
 option(PTPN_ENABLE_AVX2 "Enable AVX2 SIMD instructions on x86_64/MSVC" ON)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Unified per-variant output directories under the chosen build folder
+# (e.g., builds/release/bin, builds/debug/bin, builds/<variant>/lib).
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+foreach(_ptpn_cfg DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${_ptpn_cfg} "${CMAKE_BINARY_DIR}/bin")
+  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_${_ptpn_cfg} "${CMAKE_BINARY_DIR}/lib")
+  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_${_ptpn_cfg} "${CMAKE_BINARY_DIR}/lib")
+endforeach()
 
 # Vendored submodules (must be added before target-level C++20 features so
 # third-party C++11 subprojects like HiGHS keep their own compile settings).

@@ -5,8 +5,10 @@
 
 __pycache__/
 
+builds/
 build*/
 cmake-build-*/
+cmake_test_discovery_*.json
 vcpkg_installed/
 .idea/
 .ptpn-build-dir
@@ -28,26 +30,28 @@ paper/
 **.pdf
 **.log
 
-# Golden fixtures are committed despite the generated-artifact patterns above.
-!test/golden/**
-
-# Unified benchmark fixtures & comparison models are tracked.
-!benchmarks/fixtures/**
-benchmarks/fixtures/**/bench-summary.csv
-benchmarks/fixtures/**/bench-summary.json
-!benchmarks/hw_comparison/**/*.ppn
-!benchmarks/hw_comparison/**/*.json
+# Isolated benchmark suites, examples & multi-tool models are tracked despite the global *.json/*.ppn ignores above.
+!benchmarks/examples/**
+!benchmarks/tdg_to_ptpn/**
+!benchmarks/lock_protocols/**
+!benchmarks/scheduling_policies/**
+!benchmarks/scalability/**
+!benchmarks/hw_mutations/**
+!benchmarks/multi_tool_hw/**/*.ppn
+!benchmarks/multi_tool_hw/**/*.json
+!benchmarks/multi_tool_eval/inputs/**
 
 # Generated benchmark outputs, caches, and archives stay untracked.
 *.tar.gz
-benchmarks/round3_evaluation/csv/
-benchmarks/round3_evaluation/json/
-benchmarks/round3_evaluation/models/
-benchmarks/round3_evaluation/raw_logs/
-benchmarks/round3_evaluation/.cache/
-benchmarks/round3_evaluation/manifest.json
-benchmarks/round3_evaluation/SUMMARY_REPORT.md
-benchmarks/round3_evaluation/PAPER_TABLES_READY.md
+benchmarks/**/__pycache__/
+benchmarks/multi_tool_eval/csv/
+benchmarks/multi_tool_eval/json/
+benchmarks/multi_tool_eval/models/
+benchmarks/multi_tool_eval/raw_logs/
+benchmarks/multi_tool_eval/.cache/
+benchmarks/multi_tool_eval/manifest.json
+benchmarks/multi_tool_eval/SUMMARY_REPORT.md
+benchmarks/multi_tool_eval/PAPER_TABLES_READY.md
 
 # External tool installations placed under benchmarks/tools/<tool>/ remain untracked.
 benchmarks/tools/*/*

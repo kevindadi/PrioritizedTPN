@@ -7,36 +7,54 @@
   },
   "configurePresets": [
     {
-      "name": "windows-base",
+      "name": "base",
       "hidden": true,
-      "displayName": "Windows Ninja (Offline Submodules)",
-      "description": "Ninja build using local third_party/ Git submodules with zero network/vcpkg dependencies.",
+      "displayName": "Ninja (Offline Submodules)",
+      "description": "Ninja build under builds/ using local third_party/ Git submodules with zero network dependencies.",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build",
+      "binaryDir": "${sourceDir}/builds/release",
       "cacheVariables": {
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
     },
     {
-      "name": "windows-debug",
-      "displayName": "Windows Debug (Ninja)",
-      "inherits": "windows-base",
-      "binaryDir": "${sourceDir}/build-debug",
+      "name": "debug",
+      "displayName": "Debug (builds/debug)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/builds/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
       }
     },
     {
-      "name": "windows-release",
-      "displayName": "Windows Release (Ninja)",
-      "inherits": "windows-base",
-      "binaryDir": "${sourceDir}/build",
+      "name": "release",
+      "displayName": "Release (builds/release)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/builds/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "windows-debug",
+      "displayName": "Windows Debug (builds/debug)",
+      "inherits": "debug"
+    },
+    {
+      "name": "windows-release",
+      "displayName": "Windows Release (builds/release)",
+      "inherits": "release"
     }
   ],
   "buildPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
     {
       "name": "windows-debug",
       "configurePreset": "windows-debug"
@@ -47,6 +65,20 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
     {
       "name": "windows-debug",
       "configurePreset": "windows-debug",
@@ -64,19 +96,36 @@
   ],
   "workflowPresets": [
     {
-      "name": "windows-debug",
+      "name": "release",
       "steps": [
         {
           "type": "configure",
-          "name": "windows-debug"
+          "name": "release"
         },
         {
           "type": "build",
-          "name": "windows-debug"
+          "name": "release"
         },
         {
           "type": "test",
-          "name": "windows-debug"
+          "name": "release"
+        }
+      ]
+    },
+    {
+      "name": "debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "debug"
+        },
+        {
+          "type": "build",
+          "name": "debug"
+        },
+        {
+          "type": "test",
+          "name": "debug"
         }
       ]
     }

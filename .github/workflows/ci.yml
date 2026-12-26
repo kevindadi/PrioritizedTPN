@@ -20,23 +20,10 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build
+          sudo apt-get install -y ninja-build python3
 
-      - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build & run core tests via run.py
+        run: python3 run.py build --build-type Release --test
 
-      - name: Build
-        run: cmake --build build
-
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-
-      - name: CLI smoke test
-        run: |
-          ./build/ptpn analyze -f benchmarks/fixtures/motivating-examples/hw.json --no-analysis \
-            --export-tdg /tmp/hw.tdg.mmd --export-ptpn /tmp/hw.ptpn.dot --export-wcet /tmp/hw.wcet.json
-          ./build/ptpn check -f benchmarks/fixtures/introduction/demo-pending.json --diagnostics json
-          ./build/ptpn inspect -f benchmarks/fixtures/introduction/demo.json
-          ./build/ptpn analyze -f benchmarks/fixtures/introduction/demo.json --no-analysis \
-            --export-tdg /tmp/demo.tdg.mmd
-          ./build/ptpn explain E-VAL-015
+      - name: CLI smoke check via run.py
+        run: python3 run.py smoke
